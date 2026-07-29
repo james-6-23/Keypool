@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = ["crates/orp-core", "crates/orp-cli"]
+# NOTE: "src-tauri" is added to members at Phase 8. Keeping it out until then
+# means `cargo build` does not pull the whole Tauri toolchain, which keeps the
+# backend edit-compile-curl loop fast.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+authors = ["kyx"]
+
+# All third-party versions live here so member crates say `workspace = true`.
+# Frozen on main: worktrees should not need to edit this file.
+[workspace.dependencies]
+# runtime
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+async-stream = "0.3"
+bytes = "1"
+
+# http server
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+http = "1"
+http-body-util = "0.1"
+
+# http client (upstream = OpenRouter)
+reqwest = { version = "0.12", default-features = false, features = [
+  "rustls-tls",
+  "json",
+  "stream",
+  "http2",
+] }
+
+# serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# storage
+rusqlite = { version = "0.31", features = ["bundled", "chrono"] }
+
+# concurrency
+dashmap = "6"
+arc-swap = "1"
+
+# errors / logging
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# misc
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+# internal
+orp-core = { path = "crates/orp-core" }
+
+[profile.dev]
+# Faster incremental builds during Phase 0-7 iteration.
+opt-level = 0
+debug = 1
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"

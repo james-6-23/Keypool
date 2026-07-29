@@ -1,0 +1,20 @@
+[package]
+name = "orp-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Headless runner for orp-core. `cargo run -p orp-cli` + curl = the dev loop."
+
+[[bin]]
+name = "orp"
+path = "src/main.rs"
+
+[dependencies]
+orp-core = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
