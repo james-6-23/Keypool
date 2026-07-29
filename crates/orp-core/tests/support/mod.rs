@@ -1,0 +1,210 @@
+//! A fake OpenRouter, plus a helper to stand up the proxy in front of it.
+//!
+//! We have no real OpenRouter key and must never call `openrouter.ai` from the
+//! test suite, so everything the proxy talks to lives in this file. Both
+//! servers bind to port 0 (an ephemeral port the OS picks), which is what lets
+//! the tests run in parallel without fighting over 3100.
+
+#![allow(dead_code)] // each test file uses a different subset of these helpers
+
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::response::Response;
+use axum::Router;
+use bytes::Bytes;
+use http::{HeaderMap, StatusCode};
+use orp_core::proxy::{router, AppState, KeySource};
+use orp_core::Config;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+/// Everything the mock saw on one request, kept verbatim for assertions.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+impl Recorded {
+    /// `None` if absent; panics only on a non-ASCII value, which no test sends.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|v| v.to_str().unwrap())
+    }
+
+    pub fn has_header(&self, name: &str) -> bool {
+        self.headers.contains_key(name)
+    }
+}
+
+/// What the mock should answer with. Swappable at runtime so one mock instance
+/// can play several roles across a test.
+#[derive(Debug, Clone)]
+pub enum Behavior {
+    /// 200 + a JSON description of the request that arrived. Lets a test assert
+    /// on headers from the client side as well as via `requests()`.
+    Echo,
+    /// A canned response with an arbitrary status — covers both the happy
+    /// non-streaming completion and the "return error code on demand" case.
+    Json { status: u16, body: String },
+    /// A real `text/event-stream`: each frame, then `data: [DONE]`.
+    /// `gap` is slept *after* each frame, so frame 1 goes out immediately and
+    /// the total response takes `frames.len() * gap`. That difference is what
+    /// the streaming test measures.
+    Sse { frames: Vec<String>, gap: Duration },
+}
+
+#[derive(Clone)]
+struct MockState {
+    behavior: Arc<Mutex<Behavior>>,
+    requests: Arc<Mutex<Vec<Recorded>>>,
+}
+
+pub struct MockUpstream {
+    /// Pass this to the proxy as `upstream_base`.
+    pub base: String,
+    state: MockState,
+}
+
+impl MockUpstream {
+    pub async fn start(behavior: Behavior) -> Self {
+        let state = MockState {
+            behavior: Arc::new(Mutex::new(behavior)),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        };
+        // `fallback` catches every method and path, so the mock records
+        // whatever the proxy sends rather than 404ing on a wrong path — that
+        // is how the routing tests can assert on the path that arrived.
+        let app = Router::new().fallback(handle).with_state(state.clone());
+        let base = spawn(app).await;
+        Self { base, state }
+    }
+
+    pub fn set_behavior(&self, behavior: Behavior) {
+        *self.state.behavior.lock().unwrap() = behavior;
+    }
+
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.state.requests.lock().unwrap().clone()
+    }
+
+    /// The single request this mock received. Panics otherwise, which is the
+    /// assertion we want in nearly every test.
+    pub fn only_request(&self) -> Recorded {
+        let all = self.requests();
+        assert_eq!(all.len(), 1, "expected exactly one upstream request");
+        all.into_iter().next().unwrap()
+    }
+}
+
+async fn handle(State(state): State<MockState>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = axum::body::to_bytes(body, 64 * 1024 * 1024).await.unwrap();
+
+    state.requests.lock().unwrap().push(Recorded {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_string(),
+        query: parts.uri.query().map(str::to_string),
+        headers: parts.headers.clone(),
+        body: body.clone(),
+    });
+
+    // Clone out of the lock: the guard is not `Send` and must not be held
+    // across the `.await`s below.
+    let behavior = state.behavior.lock().unwrap().clone();
+
+    match behavior {
+        Behavior::Echo => {
+            let mut headers = serde_json::Map::new();
+            for name in parts.headers.keys() {
+                let values: Vec<Value> = parts
+                    .headers
+                    .get_all(name)
+                    .iter()
+                    .map(|v| json!(v.to_str().unwrap_or("<non-ascii>")))
+                    .collect();
+                headers.insert(name.as_str().to_string(), Value::Array(values));
+            }
+            let payload = json!({
+                "method": parts.method.as_str(),
+                "path": parts.uri.path(),
+                "query": parts.uri.query(),
+                "headers": headers,
+                "bodyLen": body.len(),
+            });
+            json_response(StatusCode::OK, payload.to_string())
+        }
+
+        Behavior::Json { status, body } => json_response(
+            StatusCode::from_u16(status).expect("valid status in test"),
+            body,
+        ),
+
+        Behavior::Sse { frames, gap } => {
+            // `async_stream::stream!` writes a generator as straight-line code:
+            // each `yield` becomes one item of the stream, and the `.await`s in
+            // between suspend it. Without it this would be a hand-written
+            // `Stream` impl with a state machine.
+            let s = async_stream::stream! {
+                for f in frames {
+                    yield Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {f}\n\n")));
+                    tokio::time::sleep(gap).await;
+                }
+                yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .header("cache-control", "no-cache")
+                .body(Body::from_stream(s))
+                .unwrap()
+        }
+    }
+}
+
+fn json_response(status: StatusCode, body: String) -> Response {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Start the proxy under test in front of `upstream_base`. Returns its base URL.
+pub async fn start_proxy(upstream_base: &str, keys: Arc<dyn KeySource>) -> String {
+    let config = Config {
+        // `port` is ignored: we bind the listener ourselves so the OS can pick
+        // a free one. Only `upstream_base` matters to the forwarding core.
+        port: 0,
+        upstream_base: upstream_base.to_string(),
+        ..Config::default()
+    };
+    let state = AppState::with_key_source(config, keys).expect("build AppState");
+    spawn(router(state)).await
+}
+
+async fn spawn(app: Router) -> String {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// A plain client for talking *to the proxy*. No timeout, so the streaming test
+/// can take as long as the mock's sleeps require.
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+pub const TEST_KEY: &str = "sk-or-v1-testkey0123456789abcdef";
