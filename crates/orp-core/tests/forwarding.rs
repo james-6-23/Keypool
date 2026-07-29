@@ -163,10 +163,14 @@ async fn upstream_error_statuses_are_relayed_untouched() {
     // 403 is in the list deliberately. §2.2 moved it off the 401 row because
     // OpenRouter's 403 is a moderation/policy refusal — a property of the
     // *request*, not the key — and killing a key per 403 walks the whole pool
-    // dead on one bad prompt. 501/505 stand in for the "everything unlisted"
-    // catch-all row.
+    // dead on one bad prompt.
+    //
+    // This is every status the committed §2.2 table names, plus 501/505/507
+    // standing in for its "everything unlisted" catch-all row. Whatever a
+    // status comes to mean for the *key* in Phase 5, the body and code reach
+    // the client untouched.
     for status in [
-        400, 401, 402, 403, 404, 413, 422, 429, 500, 501, 502, 503, 505,
+        400, 401, 402, 403, 404, 408, 413, 422, 429, 500, 501, 502, 503, 504, 505, 507,
     ] {
         let body = format!(r#"{{"error":{{"code":{status}}}}}"#);
         let mock = MockUpstream::start(Behavior::Json {
