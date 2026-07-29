@@ -249,6 +249,44 @@ pub fn mask_key(key: &str) -> String {
     format!("{head}...{tail}")
 }
 
+/// CONTRACT.md §3.1 `usage_summary`.
+///
+/// Token columns are nullable in the schema and stay `NULL` until Phase 10
+/// learns to read `usage` out of a response body, so `tokens` is honestly 0
+/// rather than absent for now. Request counts and the error rate are already
+/// real, which is what makes the screen worth having before then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageByKey {
+    pub key_id: String,
+    pub key_masked: String,
+    pub requests: u64,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageByModel {
+    pub model: String,
+    pub requests: u64,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    pub range_from: DateTime<Utc>,
+    pub range_to: DateTime<Utc>,
+    pub total_requests: u64,
+    pub total_tokens: u64,
+    /// Share of requests in range with a non-null `error_kind`, 0.0..=1.0.
+    pub error_rate: f64,
+    /// `noKeys` failures have no key to attribute, so they raise `error_rate`
+    /// while appearing in neither breakdown. The UI says so explicitly.
+    pub by_key: Vec<UsageByKey>,
+    pub by_model: Vec<UsageByModel>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

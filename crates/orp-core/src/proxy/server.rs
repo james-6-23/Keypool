@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 use crate::keypool::Prober;
 use crate::proxy::forward;
 use crate::proxy::keysource::{EnvKeySource, KeySource};
-use crate::proxy::observer::{RequestObserver, TracingKeyObserver, TracingObserver};
+use crate::proxy::observer::{KeyObserver, RequestObserver, TracingKeyObserver, TracingObserver};
 use crate::store::{DbKeySource, SqliteObserver, Store};
 use crate::{Config, Error, Result};
 
@@ -91,7 +91,7 @@ impl AppState {
 /// upstream that has gone silent trips it, while a slow-but-alive stream keeps
 /// resetting it. That is the right shape for a proxy that mostly carries
 /// streams.
-fn build_http_client() -> Result<reqwest::Client> {
+pub fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
@@ -154,12 +154,56 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
+/// A server that is running right now, and the two tasks keeping it up.
+///
+/// Phase 8 needs start/stop from the UI, which `serve`'s run-until-killed shape
+/// could not offer. Dropping this does **not** stop anything — the tasks are
+/// detached — so a caller that loses the handle leaks a listening socket. Call
+/// [`ServerHandle::shutdown`].
+pub struct ServerHandle {
+    pub port: u16,
+    /// Consumed by `shutdown`. `None` only after that has happened.
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    server: tokio::task::JoinHandle<()>,
+    prober: tokio::task::JoinHandle<()>,
+}
+
+impl ServerHandle {
+    /// Stops accepting, lets in-flight requests finish, then stops the prober.
+    ///
+    /// Graceful rather than an abort because an in-flight request holds an
+    /// upstream connection we have already paid for; tearing it down mid-stream
+    /// would bill the user for tokens they never see.
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.server.await;
+        // The prober has no shutdown channel: it is a `select!`-free sleep loop
+        // and aborting between ticks cannot corrupt anything, since every state
+        // change it makes is a committed sqlite write.
+        self.prober.abort();
+    }
+}
+
+/// Starts the proxy and returns immediately.
+///
+/// The observers are parameters rather than constructed here because the GUI
+/// needs them to emit Tauri events *and* persist, while the CLI wants tracing
+/// only. `orp-core` stays free of any Tauri dependency — that separation is what
+/// keeps the whole proxy debuggable with `cargo run -p orp-cli` and `curl`.
+///
 /// Binds to loopback only — CONTRACT.md §1 says no auth, so the address is the
 /// security boundary. Do not change this to 0.0.0.0 without adding a token.
-pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
+pub async fn spawn(
+    config: Config,
+    store: Store,
+    observer: Arc<dyn RequestObserver>,
+    key_observer: Arc<dyn KeyObserver>,
+) -> anyhow::Result<ServerHandle> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let total_keys = store.keys_count()?;
-    let state = AppState::with_store(config, store.clone())?;
+    let state = AppState::build(config, Arc::new(DbKeySource::new(store.clone())), observer)?;
 
     if state.keys.next(&[]).is_none() {
         tracing::warn!(
@@ -167,6 +211,12 @@ pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
              will return 503 until one is imported"
         );
     }
+
+    // Bind before spawning so a port clash is reported to the caller as an
+    // error it can show the user, rather than dying inside a detached task
+    // where the UI would only see "started" followed by silence.
+    let listener = TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
 
     // §2.3's prober. Spawning this is unrelated to §2.2's `tokio::spawn` ban:
     // that protects the ownership chain between a client's connection and the
@@ -176,12 +226,43 @@ pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         store.clone(),
         state.http.clone(),
         state.config.clone(),
-        Arc::new(TracingKeyObserver),
+        key_observer,
     );
-    tokio::spawn(prober.run_forever());
+    let prober = tokio::spawn(prober.run_forever());
 
-    let listener = TcpListener::bind(addr).await?;
-    tracing::info!("or-proxy listening on http://{addr}");
-    axum::serve(listener, router(state)).await?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let router = router(state);
+    let server = tokio::spawn(async move {
+        tracing::info!("or-proxy listening on http://127.0.0.1:{port}");
+        let served = axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+        if let Err(e) = served {
+            tracing::error!("proxy server stopped: {e}");
+        }
+    });
+
+    Ok(ServerHandle {
+        port,
+        shutdown: Some(tx),
+        server,
+        prober,
+    })
+}
+
+/// Run until the process is killed. The CLI's entry point; a thin wrapper over
+/// [`spawn`] so there is only one place that knows how to assemble the server.
+pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
+    let handle = spawn(
+        config,
+        store.clone(),
+        Arc::new(SqliteObserver::new(store)),
+        Arc::new(TracingKeyObserver),
+    )
+    .await?;
+    // Never resolves; the process exits via signal.
+    let _ = handle.server.await;
     Ok(())
 }

@@ -45,8 +45,11 @@ export function createRealIpc(): IpcApi {
     keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),
 
     settingsGet: () => invoke<Settings>('settings_get'),
+    // Wrapped in `{ patch }` per CONTRACT.md §3.2: an invoke payload's keys map
+    // to a command's parameter names, so a bare partial would need one Rust
+    // parameter per setting. The other twelve commands are flat.
     settingsUpdate: (patch: Partial<Settings>) =>
-      invoke<Settings>('settings_update', patch),
+      invoke<Settings>('settings_update', { patch }),
 
     logsList: (args: LogsListArgs) => invoke<LogsListResult>('logs_list', args),
     usageSummary: (args: UsageSummaryArgs) =>

@@ -1,9 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/orp-core", "crates/orp-cli"]
-# NOTE: "src-tauri" is added to members at Phase 8. Keeping it out until then
-# means `cargo build` does not pull the whole Tauri toolchain, which keeps the
-# backend edit-compile-curl loop fast.
+members = ["crates/orp-core", "crates/orp-cli", "src-tauri"]
+# `src-tauri` joined at Phase 8. Until then it was deliberately excluded so
+# `cargo build` did not pull the whole Tauri toolchain — that kept the
+# edit-compile-curl loop at seconds, which is most of why the proxy got built
+# before the shell. `cargo test -p orp-core` still avoids it.
 
 [workspace.package]
 version = "0.1.0"

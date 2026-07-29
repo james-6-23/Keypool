@@ -317,9 +317,15 @@ export interface UsageSummary {
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
 | `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作） | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
-| `settings_update` | `Partial<Settings>` | `Settings` |
+| `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
+
+> **`settings_update` 的入参必须包一层 `patch`，不能直接传 partial 本身。**
+> 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
+> payload 的**键映射到命令的参数名**，所以一个裸 partial 会要求 Rust 侧
+> 每个设置项各有一个参数——而 partial 的键在编译期是未知的，做不到。
+> 其余 12 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。

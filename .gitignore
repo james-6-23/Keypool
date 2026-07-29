@@ -32,3 +32,4 @@ keys.txt
 .vscode/*
 !.vscode/extensions.json
 .idea
+.gstack/

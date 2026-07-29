@@ -11,4 +11,4 @@ pub use observer::{
     TracingObserver,
 };
 pub use policy::{Disposition, KeyAction};
-pub use server::{router, serve, AppState};
+pub use server::{build_http_client, router, serve, spawn, AppState, ServerHandle};

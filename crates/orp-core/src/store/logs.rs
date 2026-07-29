@@ -3,7 +3,9 @@
 use rusqlite::{params_from_iter, types::Value as SqlValue, Row};
 
 use super::{decode_ts, encode_ts, Store};
-use crate::types::{ErrorKind, ErrorKindFilter, RequestLog, RequestOrigin};
+use crate::types::{
+    ErrorKind, ErrorKindFilter, RequestLog, RequestOrigin, UsageByKey, UsageByModel, UsageSummary,
+};
 use crate::{Error, Result};
 
 /// Opaque page cursor over `(ts, id)`.
@@ -295,6 +297,97 @@ impl Store {
             items,
             total: total as usize,
             next_before,
+        })
+    }
+}
+
+impl Store {
+    /// CONTRACT.md §3.2 `usage_summary`. A read-only aggregate over `requests`.
+    ///
+    /// Tokens come from the `prompt_tokens`/`completion_tokens` columns, which
+    /// stay NULL until Phase 10 can read `usage` out of a response body. So the
+    /// token figures are honestly zero for now while the request counts and the
+    /// error rate are already real — which is the useful half, and why the
+    /// screen exists before Phase 10 rather than after.
+    ///
+    /// Rows with no `key_id` are excluded from `by_key` rather than bucketed
+    /// under a placeholder: a `noKeys` failure never had a key, so attributing
+    /// it to one would be a fiction. Same for `model` on a request that never
+    /// reached the upstream. Both still count towards `error_rate`, which is
+    /// why the totals do not equal the sum of either breakdown.
+    pub fn usage_summary(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<UsageSummary> {
+        let (lo, hi) = (encode_ts(from), encode_ts(to));
+        let conn = self.lock();
+
+        let (total_requests, total_tokens, errors) = conn.query_row(
+            "SELECT COUNT(*), \
+                    COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0), \
+                    COALESCE(SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END), 0) \
+             FROM requests WHERE ts >= ?1 AND ts <= ?2",
+            rusqlite::params![&lo, &hi],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+
+        let mut by_key_stmt = conn.prepare(
+            "SELECT key_id, \
+                    COALESCE(MAX(key_masked), ''), \
+                    COUNT(*), \
+                    COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
+             FROM requests \
+             WHERE ts >= ?1 AND ts <= ?2 AND key_id IS NOT NULL \
+             GROUP BY key_id ORDER BY 3 DESC",
+        )?;
+        let by_key = by_key_stmt
+            .query_map(rusqlite::params![&lo, &hi], |r| {
+                Ok(UsageByKey {
+                    key_id: r.get(0)?,
+                    key_masked: r.get(1)?,
+                    requests: r.get::<_, i64>(2)? as u64,
+                    tokens: r.get::<_, i64>(3)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut by_model_stmt = conn.prepare(
+            "SELECT model, \
+                    COUNT(*), \
+                    COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
+             FROM requests \
+             WHERE ts >= ?1 AND ts <= ?2 AND model IS NOT NULL \
+             GROUP BY model ORDER BY 2 DESC",
+        )?;
+        let by_model = by_model_stmt
+            .query_map(rusqlite::params![&lo, &hi], |r| {
+                Ok(UsageByModel {
+                    model: r.get(0)?,
+                    requests: r.get::<_, i64>(1)? as u64,
+                    tokens: r.get::<_, i64>(2)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(UsageSummary {
+            range_from: from,
+            range_to: to,
+            total_requests: total_requests as u64,
+            total_tokens: total_tokens as u64,
+            error_rate: if total_requests == 0 {
+                0.0
+            } else {
+                errors as f64 / total_requests as f64
+            },
+            by_key,
+            by_model,
         })
     }
 }
