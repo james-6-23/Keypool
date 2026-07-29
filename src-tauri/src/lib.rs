@@ -7,16 +7,19 @@
 
 mod commands;
 mod events;
+mod i18n;
 mod settings;
 mod state;
 
 use std::sync::Arc;
 
 use orp_core::store::Store;
+use orp_core::Language;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WindowEvent};
 
+use i18n::{t, M};
 use state::Shared;
 
 pub fn run() {
@@ -42,7 +45,7 @@ pub fn run() {
             let shared = Arc::new(Shared::new(data_dir, store, cfg));
             app.manage(shared.clone());
 
-            build_tray(app.handle())?;
+            build_tray(app.handle(), shared.settings().language)?;
 
             if autostart {
                 let handle = app.handle().clone();
@@ -98,12 +101,26 @@ pub fn run() {
         });
 }
 
-fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open or-proxy", true, None::<&str>)?;
-    let start = MenuItem::with_id(app, "start", "Start proxy", true, None::<&str>)?;
-    let stop = MenuItem::with_id(app, "stop", "Stop proxy", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &start, &stop, &quit])?;
+/// Built separately so a language change can swap it without rebuilding the
+/// tray icon itself — otherwise switching to Chinese leaves an English menu bar
+/// until the next launch, which is a half-applied setting and reads like a bug.
+fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", t(lang, M::TrayOpen), true, None::<&str>)?;
+    let start = MenuItem::with_id(app, "start", t(lang, M::TrayStart), true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", t(lang, M::TrayStop), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", t(lang, M::TrayQuit), true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &start, &stop, &quit])
+}
+
+/// Re-labels the existing tray after `settings_update` changes the language.
+pub fn relabel_tray(app: &tauri::AppHandle, lang: Language) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(app, lang)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
+    let menu = tray_menu(app, lang)?;
 
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().unwrap().clone())

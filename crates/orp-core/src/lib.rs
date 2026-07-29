@@ -21,5 +21,5 @@ pub mod proxy;
 pub mod store;
 pub mod types;
 
-pub use config::Config;
+pub use config::{Config, Language};
 pub use error::{Error, Result};

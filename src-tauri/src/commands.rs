@@ -20,10 +20,10 @@ use tauri::{AppHandle, Emitter, State};
 use crate::events::{EmitKeyObserver, EmitObserver, EV_SERVER_STATUS, EV_SETTINGS_UPDATED};
 use crate::state::{Running, Shared};
 
-/// `orp_core::Error` already formats as a user-facing sentence; this is just the
-/// conversion §3.2 asks for, in one place rather than at 13 call sites.
-fn ui(e: impl std::fmt::Display) -> String {
-    e.to_string()
+/// CONTRACT.md §3.2 wants a sentence, §3.2.0 wants it in the user's language.
+/// One helper so no call site has to remember either.
+fn ui(shared: &Shared, e: orp_core::Error) -> String {
+    crate::i18n::core_error(shared.settings().language, &e)
 }
 
 // ── server ──────────────────────────────────────────────────────────────────
@@ -75,7 +75,10 @@ pub async fn start(app: &AppHandle, shared: Arc<Shared>) -> Result<(), String> {
     .map_err(|e| {
         // Port clashes are the common case and the message reqwest/hyper gives
         // is not something to show a user unedited.
-        let msg = format!("could not start the proxy: {e}");
+        let msg = crate::i18n::t(
+            shared.settings().language,
+            crate::i18n::M::ProxyStartFailed(&e.to_string()),
+        );
         shared.set_last_error(Some(msg.clone()));
         msg
     })?;
@@ -98,7 +101,7 @@ pub async fn stop(shared: &Arc<Shared>) {
 
 #[tauri::command]
 pub fn keys_list(shared: State<'_, Arc<Shared>>) -> Result<Vec<ApiKey>, String> {
-    shared.store.keys_list().map_err(ui)
+    shared.store.keys_list().map_err(|e| ui(&shared, e))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -107,7 +110,10 @@ pub fn keys_add_bulk(
     shared: State<'_, Arc<Shared>>,
     raw: String,
 ) -> Result<BulkImportResult, String> {
-    let result = shared.store.keys_add_bulk(&raw).map_err(ui)?;
+    let result = shared
+        .store
+        .keys_add_bulk(&raw)
+        .map_err(|e| ui(&shared, e))?;
     // The pool size is part of `ServerStatus`, so an import changes it.
     emit_status(&app, shared.inner());
     Ok(result)
@@ -119,7 +125,7 @@ pub fn keys_delete(
     shared: State<'_, Arc<Shared>>,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    shared.store.keys_delete(&ids).map_err(ui)?;
+    shared.store.keys_delete(&ids).map_err(|e| ui(&shared, e))?;
     emit_status(&app, shared.inner());
     Ok(())
 }
@@ -131,7 +137,10 @@ pub fn keys_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<ApiKey, String> {
-    let key = shared.store.keys_set_enabled(&id, enabled).map_err(ui)?;
+    let key = shared
+        .store
+        .keys_set_enabled(&id, enabled)
+        .map_err(|e| ui(&shared, e))?;
     let _ = app.emit(crate::events::EV_KEY_UPDATED, &key);
     emit_status(&app, shared.inner());
     Ok(key)
@@ -144,7 +153,10 @@ pub fn keys_set_label(
     id: String,
     label: String,
 ) -> Result<ApiKey, String> {
-    let key = shared.store.keys_set_label(&id, &label).map_err(ui)?;
+    let key = shared
+        .store
+        .keys_set_label(&id, &label)
+        .map_err(|e| ui(&shared, e))?;
     let _ = app.emit(crate::events::EV_KEY_UPDATED, &key);
     Ok(key)
 }
@@ -168,7 +180,7 @@ pub async fn keys_probe(
     // proxy is stopped, which is exactly when a user is trying to work out why.
     // Built by `orp-core` so the timeout and redirect policy stay in one place —
     // a second copy here would drift from §2.2's no-redirect rule silently.
-    let http = orp_core::proxy::build_http_client().map_err(ui)?;
+    let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
     let prober = Prober::new(
         shared.store.clone(),
         http,
@@ -176,7 +188,10 @@ pub async fn keys_probe(
         EmitKeyObserver::new(app.clone()),
     );
 
-    let updated = prober.probe(ids.as_deref()).await.map_err(ui)?;
+    let updated = prober
+        .probe(ids.as_deref())
+        .await
+        .map_err(|e| ui(&shared, e))?;
     emit_status(&app, &shared);
     Ok(updated)
 }
@@ -215,6 +230,11 @@ pub async fn settings_update(
         start(&app, shared.clone()).await?;
     }
 
+    // The tray lives outside the webview, so it does not re-render with the UI.
+    if next.language != current.language {
+        crate::relabel_tray(&app, next.language);
+    }
+
     let _ = app.emit(EV_SETTINGS_UPDATED, &next);
     emit_status(&app, &shared);
     Ok(next)
@@ -250,7 +270,7 @@ pub fn logs_list(
             error_kind,
             only_errors: only_errors.unwrap_or(false),
         })
-        .map_err(ui)?;
+        .map_err(|e| ui(&shared, e))?;
 
     Ok(LogsListResult {
         items: page.items,
@@ -265,7 +285,10 @@ pub fn usage_summary(
     range_from: DateTime<Utc>,
     range_to: DateTime<Utc>,
 ) -> Result<UsageSummary, String> {
-    shared.store.usage_summary(range_from, range_to).map_err(ui)
+    shared
+        .store
+        .usage_summary(range_from, range_to)
+        .map_err(|e| ui(&shared, e))
 }
 
 // ── shared helpers ──────────────────────────────────────────────────────────

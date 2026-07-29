@@ -8,7 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use orp_core::Config;
+use orp_core::{Config, Language};
+
+use crate::i18n::{t, M};
 
 pub fn settings_path(data_dir: &Path) -> PathBuf {
     data_dir.join("settings.json")
@@ -34,12 +36,12 @@ pub fn load(data_dir: &Path) -> Config {
 }
 
 pub fn save(data_dir: &Path, cfg: &Config) -> Result<(), String> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|e| format!("could not create the data directory: {e}"))?;
+    let lang = cfg.language;
+    std::fs::create_dir_all(data_dir).map_err(|e| t(lang, M::DataDirFailed(&e.to_string())))?;
     let json = serde_json::to_string_pretty(cfg)
-        .map_err(|e| format!("could not serialise the settings: {e}"))?;
+        .map_err(|e| t(lang, M::SettingsSerialiseFailed(&e.to_string())))?;
     std::fs::write(settings_path(data_dir), json)
-        .map_err(|e| format!("could not write the settings file: {e}"))
+        .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
 }
 
 /// Applies a `Partial<Settings>` patch (CONTRACT.md §3.2 `settings_update`).
@@ -52,25 +54,33 @@ pub fn save(data_dir: &Path, cfg: &Config) -> Result<(), String> {
 /// look like a successful save whose value silently never took effect, which is
 /// the same class of invisible failure CONTRACT.md §3.2.2 is about.
 pub fn apply_patch(current: &Config, patch: &serde_json::Value) -> Result<Config, String> {
+    // Messages use the language in force *before* the patch. Switching to
+    // Chinese and hitting a validation error in the same save should not report
+    // it in English, so the incoming `language` wins where it is present.
+    let lang = patch
+        .get("language")
+        .and_then(|v| serde_json::from_value::<Language>(v.clone()).ok())
+        .unwrap_or(current.language);
+
     let patch = patch
         .as_object()
-        .ok_or_else(|| "the settings patch must be an object".to_string())?;
+        .ok_or_else(|| t(lang, M::PatchNotObject))?;
 
     let mut merged = serde_json::to_value(current)
         .map_err(|e| e.to_string())?
         .as_object()
         .cloned()
-        .ok_or_else(|| "settings did not serialise to an object".to_string())?;
+        .ok_or_else(|| t(lang, M::PatchNotObject))?;
 
     for (k, v) in patch {
         if !merged.contains_key(k) {
-            return Err(format!("unknown setting: {k}"));
+            return Err(t(lang, M::UnknownSetting(k)));
         }
         merged.insert(k.clone(), v.clone());
     }
 
     let cfg: Config = serde_json::from_value(serde_json::Value::Object(merged))
-        .map_err(|e| format!("invalid settings: {e}"))?;
+        .map_err(|e| t(lang, M::InvalidSettings(&e.to_string())))?;
     validate(&cfg)?;
     Ok(cfg)
 }
@@ -78,27 +88,21 @@ pub fn apply_patch(current: &Config, patch: &serde_json::Value) -> Result<Config
 /// Ports below 1024 need root on macOS, so offering them would be offering a
 /// setting that cannot work.
 fn validate(cfg: &Config) -> Result<(), String> {
+    let lang = cfg.language;
     if cfg.port < 1024 {
-        return Err(format!(
-            "port {} is reserved; choose something between 1024 and 65535",
-            cfg.port
-        ));
+        return Err(t(lang, M::PortReserved(cfg.port)));
     }
     if cfg.retry_max == 0 {
-        return Err("retryMax is the total number of attempts, so it must be at least 1".into());
+        return Err(t(lang, M::RetryMaxZero));
     }
     if !cfg.upstream_base.starts_with("http://") && !cfg.upstream_base.starts_with("https://") {
-        return Err("upstreamBase must start with http:// or https://".into());
+        return Err(t(lang, M::UpstreamBaseScheme));
     }
     // CONTRACT.md §1: the base URL must NOT end in /v1 — both routed paths are
     // `/v1/*` under it, and a trailing /v1 produces `/v1/v1/messages`, which is
     // the single most common misconfiguration this proxy sees.
     if cfg.upstream_base.trim_end_matches('/').ends_with("/v1") {
-        return Err(
-            "upstreamBase must not end in /v1 — the proxy appends /v1/... itself, \
-             so use https://openrouter.ai/api"
-                .into(),
-        );
+        return Err(t(lang, M::UpstreamBaseEndsInV1));
     }
     Ok(())
 }
@@ -107,9 +111,21 @@ fn validate(cfg: &Config) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// These assert on wording, so they pin the English locale explicitly
+    /// rather than riding on whatever the default happens to be.
+    fn en() -> Config {
+        Config {
+            language: Language::En,
+            ..Config::default()
+        }
+    }
+
     #[test]
     fn patch_touches_only_the_named_fields() {
-        let base = Config::default();
+        let base = Config {
+            language: Language::En,
+            ..Config::default()
+        };
         let got = apply_patch(&base, &serde_json::json!({ "port": 4000 })).unwrap();
         assert_eq!(got.port, 4000);
         assert_eq!(got.upstream_base, base.upstream_base);
@@ -118,14 +134,13 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_rejected_not_ignored() {
-        let err =
-            apply_patch(&Config::default(), &serde_json::json!({ "prot": 4000 })).unwrap_err();
+        let err = apply_patch(&en(), &serde_json::json!({ "prot": 4000 })).unwrap_err();
         assert!(err.contains("unknown setting"), "{err}");
     }
 
     #[test]
     fn reserved_ports_are_refused() {
-        let err = apply_patch(&Config::default(), &serde_json::json!({ "port": 80 })).unwrap_err();
+        let err = apply_patch(&en(), &serde_json::json!({ "port": 80 })).unwrap_err();
         assert!(err.contains("reserved"), "{err}");
     }
 
@@ -134,7 +149,7 @@ mod tests {
     #[test]
     fn an_upstream_base_ending_in_v1_is_refused() {
         let err = apply_patch(
-            &Config::default(),
+            &en(),
             &serde_json::json!({ "upstreamBase": "https://openrouter.ai/api/v1" }),
         )
         .unwrap_err();
@@ -143,8 +158,7 @@ mod tests {
 
     #[test]
     fn zero_attempts_is_refused() {
-        let err =
-            apply_patch(&Config::default(), &serde_json::json!({ "retryMax": 0 })).unwrap_err();
+        let err = apply_patch(&en(), &serde_json::json!({ "retryMax": 0 })).unwrap_err();
         assert!(err.contains("at least 1"), "{err}");
     }
 }

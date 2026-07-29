@@ -214,6 +214,13 @@ export interface ServerStatus {
 
 export type RotationStrategy = 'roundRobin';   // v1 只有这一种，留 enum 位
 
+/**
+ * 界面语言。**不跟随系统**，因为系统语言和「我想用什么语言看这个工具」
+ * 不是一回事——开发者常把 macOS 设成英文却更想看中文技术界面。
+ * 默认由前端首次启动时读 `navigator.language` 猜一次，之后完全由用户说了算。
+ */
+export type Language = 'zh-CN' | 'en';
+
 export interface Settings {
   port: number;                  // 默认 3100
   upstreamBase: string;          // 默认 "https://openrouter.ai/api"
@@ -225,6 +232,7 @@ export interface Settings {
   probeIntervalSecs: number;     // 默认 60
   autostartServer: boolean;      // app 启动时自动起代理，默认 true
   launchAtLogin: boolean;        // 开机自启，默认 false
+  language: Language;            // 默认 'zh-CN'
 }
 
 /** 这笔失败该怪谁。UI 必须基于这个字段分支，不得基于 `error` 自由文本。 */
@@ -400,6 +408,28 @@ mock 是 JS，区分在那里是真实存在的。
 **规则：任何需要「缺失」和「空值」表达不同含义的地方，都必须用一个显式的字面量
 取代空值**（如 `ErrorKindFilter` 用 `'success'` 取代 `null`），
 让坏状态在类型层面**无法表达**，而不是靠两边约定回避。
+
+### 3.2.0 文案与语言
+
+界面语言由 `Settings.language` 决定，**前后端都要遵守**。
+
+**后端返回的错误文案也要按语言渲染。** §3.2 规定 command 失败返回的是
+「可直接展示给用户的句子」——如果那些句子固定是英文，界面就会在**最需要看懂的地方**
+中英混杂。翻译发生在 `src-tauri` 的 IPC 边界，不在 `orp-core`：后者是库，
+`orp-cli` 的无头模式下英文才是对的。
+
+**什么该翻、什么绝对不能翻：**
+
+| 翻 | 不翻 |
+|---|---|
+| 界面标签、按钮、提示、错误句子 | `errorKind` / `origin` / `status` 等**判别值** |
+| 状态的**显示名**（如 `cooling` → 「冷却中」） | 模型名、endpoint 路径、key 掩码、游标 |
+
+判别值是**数据**不是文案。翻了它，UI 就得靠翻译后的字符串分支——
+正是 §3.1 明令禁止的「基于自由文本分支」。
+
+**日期与数字必须跟着语言走**（`toLocaleString(lang)`），
+否则中文界面里会出现 `Jul 29, 2026`。
 
 ### 3.2.1 key 解析规则（前后端必须逐条一致）
 

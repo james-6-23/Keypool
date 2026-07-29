@@ -23,6 +23,30 @@ pub struct Config {
     pub probe_interval_secs: u64,
     pub autostart_server: bool,
     pub launch_at_login: bool,
+    /// UI language. Lives here rather than only in the GUI because
+    /// CONTRACT.md §3.2.0 makes the *backend's* error sentences follow it too —
+    /// an English "no usable key" popup inside a Chinese UI lands in exactly the
+    /// place a user most needs to understand.
+    ///
+    /// `orp-core` itself stays English regardless: it is a library, and the
+    /// headless `orp-cli` should log in one predictable language. The rendering
+    /// happens at the IPC boundary in `src-tauri`.
+    pub language: Language,
+}
+
+/// CONTRACT.md §3.1.
+///
+/// Deliberately **not** derived from the OS locale at runtime. System language
+/// and "what language do I want to read this tool in" are different questions —
+/// plenty of developers run macOS in English while preferring a Chinese
+/// technical UI. The frontend guesses once on first launch; after that the
+/// setting is the only authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en")]
+    En,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +68,7 @@ impl Default for Config {
             probe_interval_secs: 60,
             autostart_server: true,
             launch_at_login: false,
+            language: Language::ZhCn,
         }
     }
 }
