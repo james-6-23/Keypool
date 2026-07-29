@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use std::time::Duration;
+
 use chrono::Utc;
 use rusqlite::{params, Row};
 use uuid::Uuid;
@@ -11,6 +13,21 @@ use crate::keyparse::parse_bulk;
 use crate::proxy::{KeyAction, KeyLease, KeySource};
 use crate::types::{mask_key, ApiKey, BulkImportResult, KeyStatus};
 use crate::{Error, Result};
+
+/// §2.3's ceiling. A key that has been failing for half an hour is not going to
+/// be rescued by probing it every 30 seconds, and the interval must not grow
+/// without bound or a recovered key would wait days to be noticed.
+pub const MAX_PROBE_BACKOFF: Duration = Duration::from_secs(30 * 60);
+
+/// `base * 2^(failures - 1)`, capped. Saturating throughout: `failures` is
+/// unbounded in principle and a naive shift overflows at 64.
+pub fn probe_backoff(base: Duration, failures: u32) -> Duration {
+    let exp = failures.saturating_sub(1).min(32);
+    let secs = base
+        .as_secs()
+        .saturating_mul(1u64.checked_shl(exp).unwrap_or(u64::MAX));
+    Duration::from_secs(secs).min(MAX_PROBE_BACKOFF)
+}
 
 const SELECT_COLUMNS: &str = "id, label, secret, status, cooldown_until, consecutive_failures, \
                               last_error, last_used_at, total_requests, total_tokens, created_at";
@@ -244,6 +261,89 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Cooling keys whose cooldown has elapsed, as `(id, secret)`.
+    ///
+    /// `dead` is excluded deliberately — §2.3 says a dead key is never probed
+    /// automatically, only by an explicit user re-check. `disabled` is excluded
+    /// too: the user parked it, and quietly probing it would be the first step
+    /// towards quietly un-parking it.
+    pub fn keys_due_for_probe(&self) -> Result<Vec<(String, String)>> {
+        let now = encode_ts(Utc::now());
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, secret FROM keys \
+             WHERE status = 'cooling' AND cooldown_until IS NOT NULL AND cooldown_until <= ?1 \
+             ORDER BY cooldown_until",
+        )?;
+        let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `(id, secret)` for an explicit probe. Includes `dead` and `disabled`,
+    /// because a manual re-check is exactly how a user rescues those.
+    pub fn keys_for_manual_probe(&self, ids: Option<&[String]>) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        match ids {
+            None => {
+                let mut stmt = conn.prepare("SELECT id, secret FROM keys ORDER BY rowid")?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            }
+            Some(ids) => {
+                let mut out = Vec::new();
+                let mut stmt = conn.prepare("SELECT id, secret FROM keys WHERE id = ?1")?;
+                for id in ids {
+                    if let Ok(row) = stmt.query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?))) {
+                        out.push(row);
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// §2.3: a successful probe returns the key to service.
+    pub fn mark_probe_success(&self, id: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE keys SET status = 'active', cooldown_until = NULL, \
+                 consecutive_failures = 0, last_error = NULL WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
+    /// §2.3: a failed probe re-cools with the interval doubled, capped at 30
+    /// minutes. The doubling is derived from `consecutive_failures` rather than
+    /// stored separately, so there is only one counter to keep honest.
+    pub fn mark_probe_failure(&self, id: &str, base: Duration, error: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            let failures: u32 = conn.query_row(
+                "SELECT consecutive_failures FROM keys WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            let backoff = probe_backoff(base, failures + 1);
+            let until = Utc::now() + chrono::Duration::from_std(backoff).unwrap_or_default();
+            conn.execute(
+                "UPDATE keys SET status = CASE WHEN status = 'disabled' THEN status \
+                 ELSE 'cooling' END, \
+                 cooldown_until = ?1, consecutive_failures = ?2, last_error = ?3 WHERE id = ?4",
+                params![encode_ts(until), failures + 1, error, id],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
+    /// Mark a key dead directly. Test-only; production reaches this through
+    /// §2.2's 401/402 rows.
+    pub fn mark_dead_for_test(&self, id: &str) -> Result<()> {
+        self.apply_key_action(id, KeyAction::Kill)
     }
 
     /// Park a key in `cooling` directly. Test-only: production code reaches

@@ -18,9 +18,10 @@ use http::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use crate::keypool::Prober;
 use crate::proxy::forward;
 use crate::proxy::keysource::{EnvKeySource, KeySource};
-use crate::proxy::observer::{RequestObserver, TracingObserver};
+use crate::proxy::observer::{RequestObserver, TracingKeyObserver, TracingObserver};
 use crate::store::{DbKeySource, SqliteObserver, Store};
 use crate::{Config, Error, Result};
 
@@ -158,7 +159,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let total_keys = store.keys_count()?;
-    let state = AppState::with_store(config, store)?;
+    let state = AppState::with_store(config, store.clone())?;
 
     if state.keys.next(&[]).is_none() {
         tracing::warn!(
@@ -166,6 +167,18 @@ pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
              will return 503 until one is imported"
         );
     }
+
+    // §2.3's prober. Spawning this is unrelated to §2.2's `tokio::spawn` ban:
+    // that protects the ownership chain between a client's connection and the
+    // upstream response body, and nothing here touches a proxied request.
+    // Without it, cooling is a one-way door and the pool drains over time.
+    let prober = Prober::new(
+        store.clone(),
+        state.http.clone(),
+        state.config.clone(),
+        Arc::new(TracingKeyObserver),
+    );
+    tokio::spawn(prober.run_forever());
 
     let listener = TcpListener::bind(addr).await?;
     tracing::info!("or-proxy listening on http://{addr}");

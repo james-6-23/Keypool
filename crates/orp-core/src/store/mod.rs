@@ -33,7 +33,7 @@ use rusqlite::Connection;
 
 use crate::{Error, Result};
 
-pub use keys::DbKeySource;
+pub use keys::{probe_backoff, DbKeySource, MAX_PROBE_BACKOFF};
 pub use logs::{LogPage, LogQuery};
 pub use observer::SqliteObserver;
 

@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::types::{RequestLog, RequestStarted};
+use crate::types::{ApiKey, RequestLog, RequestStarted};
 
 /// `Send + Sync` because one instance is shared by every concurrent request.
 pub trait RequestObserver: Send + Sync {
@@ -53,6 +53,50 @@ impl RequestObserver for TracingObserver {
             attempts = log.attempted_key_ids.len(),
             "request finished"
         );
+    }
+}
+
+/// CONTRACT.md §3.3 `key:updated`.
+///
+/// Separate from [`RequestObserver`] because the producers are unrelated: this
+/// one fires from the prober and from key CRUD, not from the request path.
+///
+/// §3.3 makes per-key emission a hard guarantee, not a nicety: `keys_probe`
+/// resolves only when the whole batch finishes, and 300 keys can take minutes.
+/// Without progress the UI can only show an opaque spinner for that whole time.
+pub trait KeyObserver: Send + Sync {
+    fn on_key_updated(&self, key: ApiKey);
+}
+
+/// The default: log and drop.
+pub struct TracingKeyObserver;
+
+impl KeyObserver for TracingKeyObserver {
+    fn on_key_updated(&self, key: ApiKey) {
+        tracing::debug!(key = %key.key_masked, status = ?key.status, "key updated");
+    }
+}
+
+/// Collects `key:updated` payloads so tests can assert they arrived *during* a
+/// batch rather than only at the end.
+#[derive(Default)]
+pub struct RecordingKeyObserver {
+    updates: std::sync::Mutex<Vec<ApiKey>>,
+}
+
+impl RecordingKeyObserver {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn updates(&self) -> Vec<ApiKey> {
+        self.updates.lock().unwrap().clone()
+    }
+}
+
+impl KeyObserver for RecordingKeyObserver {
+    fn on_key_updated(&self, key: ApiKey) {
+        self.updates.lock().unwrap().push(key);
     }
 }
 

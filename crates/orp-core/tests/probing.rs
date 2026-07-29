@@ -1,0 +1,224 @@
+//! Phase 6-7: cooldown recovery and probing. CONTRACT.md §2.3.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use orp_core::keypool::Prober;
+use orp_core::proxy::{KeySource, RecordingKeyObserver};
+use orp_core::store::{DbKeySource, Store};
+use orp_core::types::KeyStatus;
+use orp_core::Config;
+use support::{temp_db, Behavior, MockUpstream};
+
+fn prober(mock_base: &str, store: Store, config: Config) -> (Prober, Arc<RecordingKeyObserver>) {
+    let obs = RecordingKeyObserver::new();
+    let config = Config {
+        upstream_base: mock_base.to_string(),
+        ..config
+    };
+    let p = Prober::new(store, reqwest::Client::new(), Arc::new(config), obs.clone());
+    (p, obs)
+}
+
+#[tokio::test]
+async fn a_sweep_returns_a_recovered_key_to_service() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+    // Cool it, then let the cooldown lapse.
+    store
+        .apply_key_action_for_test(&id, Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Cooling);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    assert_eq!(p.sweep().await.unwrap(), 1);
+
+    let key = store.key_by_id(&id).unwrap();
+    assert_eq!(key.status, KeyStatus::Active);
+    assert!(key.cooldown_until.is_none());
+    assert_eq!(key.consecutive_failures, 0);
+    assert!(key.last_error.is_none());
+
+    // §3.3: the recovery is announced, not just recorded.
+    assert_eq!(obs.updates().len(), 1);
+    assert_eq!(obs.updates()[0].status, KeyStatus::Active);
+}
+
+#[tokio::test]
+async fn a_key_still_cooling_is_left_alone() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+    store
+        .apply_key_action_for_test(&id, Duration::from_secs(300))
+        .unwrap();
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    assert_eq!(p.sweep().await.unwrap(), 0, "probed a key before its time");
+    assert!(mock.requests().is_empty());
+    assert!(obs.updates().is_empty());
+    assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Cooling);
+}
+
+#[tokio::test]
+async fn a_failed_probe_doubles_the_cooldown() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 429,
+        body: "{}".into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+    store
+        .apply_key_action_for_test(&id, Duration::from_millis(1))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let config = Config {
+        cooldown_server_error_secs: 10,
+        ..Config::default()
+    };
+    let (p, _) = prober(&mock.base, store.clone(), config);
+
+    p.sweep().await.unwrap();
+    let after_first = store.key_by_id(&id).unwrap();
+    assert_eq!(after_first.status, KeyStatus::Cooling);
+    assert_eq!(
+        after_first.consecutive_failures, 2,
+        "one prior + this probe"
+    );
+    assert!(after_first.last_error.is_some());
+
+    // The interval grew, so the next attempt is further out than the last.
+    let first_until = after_first.cooldown_until.unwrap();
+    assert!(first_until > chrono::Utc::now() + chrono::Duration::seconds(9));
+}
+
+#[tokio::test]
+async fn dead_keys_are_never_probed_automatically() {
+    // §2.3 is explicit. It is also the safety net under the 403 fix: if a bug
+    // ever kills keys wrongly, the pool must not silently keep hammering
+    // OpenRouter with credentials it has already judged invalid.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let ids = store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap()
+        .added;
+
+    // One dead, one disabled — neither may be touched by a sweep.
+    store.mark_dead_for_test(&ids[0]).unwrap();
+    store.keys_set_enabled(&ids[1], false).unwrap();
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    assert_eq!(p.sweep().await.unwrap(), 0);
+    assert!(mock.requests().is_empty(), "a sweep contacted the upstream");
+    assert!(obs.updates().is_empty());
+
+    assert_eq!(store.key_by_id(&ids[0]).unwrap().status, KeyStatus::Dead);
+    assert_eq!(
+        store.key_by_id(&ids[1]).unwrap().status,
+        KeyStatus::Disabled
+    );
+}
+
+#[tokio::test]
+async fn a_manual_probe_can_rescue_a_dead_key() {
+    // The only route back from `dead`, and the reason the button exists.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+    store.mark_dead_for_test(&id).unwrap();
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    let probed = p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+
+    assert_eq!(probed.len(), 1);
+    assert_eq!(probed[0].status, KeyStatus::Active);
+    assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Active);
+    assert_eq!(obs.updates().len(), 1);
+}
+
+#[tokio::test]
+async fn a_manual_probe_emits_progress_per_key_not_only_at_the_end() {
+    // §3.3 makes this a hard guarantee: `keys_probe` resolves once, at the end,
+    // and 300 keys can take minutes. Without per-key emission the UI can only
+    // show an opaque spinner for the whole run.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let raw: String = (0..5)
+        .map(|i| format!("sk-or-v1-key{i:05}000"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    store.keys_add_bulk(&raw).unwrap();
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    let probed = p.probe(None).await.unwrap();
+
+    assert_eq!(probed.len(), 5);
+    assert_eq!(
+        obs.updates().len(),
+        5,
+        "one key:updated per key, not one for the batch"
+    );
+    // Every emission carries a masked key, never plaintext.
+    for u in obs.updates() {
+        assert!(u.key_masked.contains("..."), "{}", u.key_masked);
+        assert!(!u.key_masked.contains("00000"), "{}", u.key_masked);
+    }
+}
+
+#[tokio::test]
+async fn a_recovered_key_is_selectable_again_end_to_end() {
+    // The whole point of §2.3: cooling without probing is a slow leak that
+    // empties the pool.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+    store
+        .apply_key_action_for_test(&id, Duration::from_secs(600))
+        .unwrap();
+    let src = DbKeySource::new(store.clone());
+    assert!(
+        src.next(&[]).is_none(),
+        "a cooling key must not be selectable"
+    );
+
+    // Simulate the cooldown expiring, then let the prober confirm.
+    store
+        .apply_key_action_for_test(&id, Duration::from_millis(1))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+    p.sweep().await.unwrap();
+
+    assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Active);
+    assert_eq!(src.next(&[]).unwrap().id.as_deref(), Some(id.as_str()));
+}

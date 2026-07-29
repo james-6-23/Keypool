@@ -16,6 +16,7 @@
 pub mod config;
 pub mod error;
 pub mod keyparse;
+pub mod keypool;
 pub mod proxy;
 pub mod store;
 pub mod types;
