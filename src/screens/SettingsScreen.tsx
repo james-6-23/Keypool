@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import {
   useForm,
   Controller,
@@ -150,8 +149,13 @@ function NumberField({
   );
 }
 
-export function SettingsScreen() {
-  const settings = useSettings();
+/**
+ * Split from `SettingsScreen` so the form only ever mounts once real settings
+ * exist. Passing a possibly-undefined `values` to useForm instead would leave
+ * every field undefined on first render and flip each input from uncontrolled
+ * to controlled a render later, which React logs as an error.
+ */
+function SettingsForm({ initial }: { initial: Settings }) {
   const update = useUpdateSettings();
 
   const {
@@ -161,18 +165,13 @@ export function SettingsScreen() {
     formState: { errors, isDirty },
   } = useForm<SettingsForm>({
     resolver: zodResolver(settingsSchema),
-    values: settings.data as SettingsForm | undefined,
+    defaultValues: initial,
   });
 
-  // Keep the form in sync if the backend pushes a settings change.
-  useEffect(() => {
-    if (settings.data) reset(settings.data as SettingsForm);
-  }, [settings.data, reset]);
-
   const onSubmit = (values: SettingsForm) => {
-    update.mutate(values as Partial<Settings>, {
+    update.mutate(values, {
       onSuccess: (saved) => {
-        reset(saved as SettingsForm);
+        reset(saved);
         toast.success('Settings saved', {
           description: 'Port and upstream changes apply on next server start.',
         });
@@ -182,7 +181,20 @@ export function SettingsScreen() {
     });
   };
 
-  if (settings.isLoading) {
+  return renderForm({
+    control,
+    errors,
+    isDirty,
+    isPending: update.isPending,
+    onSubmit: handleSubmit(onSubmit),
+    onReset: () => reset(initial),
+  });
+}
+
+export function SettingsScreen() {
+  const settings = useSettings();
+
+  if (settings.isLoading || settings.data === undefined) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />
@@ -199,12 +211,26 @@ export function SettingsScreen() {
     );
   }
 
+  return <SettingsForm initial={settings.data} />;
+}
+
+function renderForm({
+  control,
+  errors,
+  isDirty,
+  isPending,
+  onSubmit,
+  onReset,
+}: {
+  control: Control<SettingsForm>;
+  errors: FieldErrors<SettingsForm>;
+  isDirty: boolean;
+  isPending: boolean;
+  onSubmit: React.FormEventHandler<HTMLFormElement>;
+  onReset: () => void;
+}) {
   return (
-    <form
-      onSubmit={handleSubmit(onSubmit)}
-      className="flex h-full flex-col"
-      noValidate
-    >
+    <form onSubmit={onSubmit} className="flex h-full flex-col" noValidate>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 py-2">
           <NumberField
@@ -345,20 +371,14 @@ export function SettingsScreen() {
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() =>
-              settings.data && reset(settings.data as SettingsForm)
-            }
-            disabled={!isDirty || update.isPending}
+            onClick={onReset}
+            disabled={!isDirty || isPending}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
           </Button>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={!isDirty || update.isPending}
-          >
-            {update.isPending ? (
+          <Button type="submit" size="sm" disabled={!isDirty || isPending}>
+            {isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Save className="h-3.5 w-3.5" />
