@@ -19,12 +19,26 @@
 //! detect — it will try to gunzip plaintext and fail with something
 //! unrecognisable.
 //!
-//! A `#[cfg(feature = ...)]` guard here cannot catch that: those are
-//! *reqwest's* features, not `orp-core`'s, and cargo feature unification means
-//! any crate in the graph can turn them on without this crate's own feature
-//! set changing. So the guard is a behavioural test instead —
-//! `compressed_bodies_are_relayed_without_re_encoding` in
-//! `tests/forwarding.rs` fails loudly the moment decompression is enabled.
+//! A `#[cfg(feature = "gzip")] compile_error!(..)` guard here does **not**
+//! work, and this was measured rather than assumed. Adding `features =
+//! ["gzip"]` to this crate's own `reqwest` dependency and then building:
+//!
+//!   * the guard does not fire — the build succeeds. `feature = "gzip"` names
+//!     an `orp-core` feature, not a `reqwest` one, so it is simply never set.
+//!     rustc says as much via `unexpected_cfg_value`, suggesting we declare a
+//!     `zstd` feature of our own.
+//!   * worse, those `unexpected_cfgs` warnings fire whether or not
+//!     decompression is on, so the guard breaks `clippy -- -D warnings`
+//!     unconditionally: a tripwire that is always tripped and never right.
+//!
+//! Cargo feature unification also means any crate in the graph can enable
+//! `reqwest/gzip` without this crate's feature set changing at all, so even a
+//! passthrough feature would leave the hole open.
+//!
+//! The guard is therefore behavioural, and it was verified to catch the real
+//! regression the compile guard missed: with `reqwest/gzip` enabled,
+//! `compressed_bodies_are_relayed_without_re_encoding` in `tests/forwarding.rs`
+//! fails with "content-encoding was dropped — reqwest decompressed the body".
 
 use std::time::Instant;
 
