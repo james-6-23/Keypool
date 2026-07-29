@@ -92,11 +92,15 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         Err(e) => {
             let msg =
                 format!("could not read the request body (limit {MAX_BODY_BYTES} bytes): {e}");
-            // A malformed client request never touched the upstream, so it is
-            // proxy-origin like the others. It has no CONTRACT `errorKind` —
-            // §3.1's four kinds are all about reaching the upstream — so the
-            // discriminator stays `None` and `clientStatus` carries the 413.
-            rec.finish_proxy(&state, StatusCode::PAYLOAD_TOO_LARGE, None, &msg);
+            // Proxy-origin: the upstream was never touched. v3 added
+            // `BadRequest` for exactly this case, so `errorKind: null` now
+            // means success and nothing else.
+            rec.finish_proxy(
+                &state,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some(ErrorKind::BadRequest),
+                &msg,
+            );
             return error_response(StatusCode::PAYLOAD_TOO_LARGE, dialect, INVALID_REQUEST, msg);
         }
     };

@@ -10,7 +10,14 @@ pub struct Config {
     /// `{upstream_base}/v1/chat/completions`.
     pub upstream_base: String,
     pub rotation: RotationStrategy,
+    /// Total attempts against the upstream, not extra retries: 3 means at most
+    /// three requests (one initial + two retries). CONTRACT.md §1.
     pub retry_max: u32,
+    /// Wall-clock ceiling on retrying. Once it elapses, stop and return
+    /// `retriesExhausted` regardless of remaining attempts — otherwise
+    /// `retry_max` × the connect timeout can exceed the client's own patience
+    /// and Claude Code times out first, which is miserable to diagnose.
+    pub retry_budget_secs: u64,
     pub cooldown_rate_limit_secs: u64,
     pub cooldown_server_error_secs: u64,
     pub probe_interval_secs: u64,
@@ -31,6 +38,7 @@ impl Default for Config {
             upstream_base: "https://openrouter.ai/api".to_string(),
             rotation: RotationStrategy::RoundRobin,
             retry_max: 3,
+            retry_budget_secs: 20,
             cooldown_rate_limit_secs: 60,
             cooldown_server_error_secs: 15,
             probe_interval_secs: 60,

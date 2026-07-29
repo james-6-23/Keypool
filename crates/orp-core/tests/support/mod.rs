@@ -8,7 +8,7 @@
 #![allow(dead_code)] // each test file uses a different subset of these helpers
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use axum::response::Response;
 use axum::Router;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
-use orp_core::proxy::{router, AppState, KeySource, RecordingObserver};
+use orp_core::proxy::{router, AppState, KeyLease, KeySource, RecordingObserver};
 use orp_core::Config;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -276,3 +276,41 @@ pub fn client() -> reqwest::Client {
 }
 
 pub const TEST_KEY: &str = "sk-or-v1-testkey0123456789abcdef";
+
+/// A pool of distinct keys that counts how many were handed out.
+///
+/// Phase 1-3 keys have no mutable status, so "the 403 left the key alone"
+/// cannot be checked by inspecting key state — there is none yet. What *can* be
+/// checked, and what stays meaningful once Phase 5 adds real state, is how many
+/// keys the request consumed. A status code wrongly treated as retryable shows
+/// up here immediately as a second lease.
+pub struct CountingKeySource {
+    secrets: Vec<String>,
+    handed_out: AtomicUsize,
+}
+
+impl CountingKeySource {
+    pub fn with_keys(n: usize) -> Arc<Self> {
+        Arc::new(Self {
+            secrets: (0..n)
+                .map(|i| format!("sk-or-v1-poolkey{i:04}0000"))
+                .collect(),
+            handed_out: AtomicUsize::new(0),
+        })
+    }
+
+    /// How many keys this request consumed. 1 means no rotation happened.
+    pub fn handed_out(&self) -> usize {
+        self.handed_out.load(Ordering::SeqCst)
+    }
+}
+
+impl KeySource for CountingKeySource {
+    fn next(&self) -> Option<KeyLease> {
+        let i = self.handed_out.fetch_add(1, Ordering::SeqCst);
+        self.secrets.get(i).map(|secret| KeyLease {
+            id: Some(format!("key-{i}")),
+            secret: secret.clone(),
+        })
+    }
+}

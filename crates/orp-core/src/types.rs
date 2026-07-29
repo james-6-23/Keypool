@@ -61,6 +61,18 @@ pub enum ErrorKind {
     ConnectFailed,
     /// The upstream returned an error status, which was relayed verbatim.
     UpstreamStatus,
+    /// The proxy rejected the request before reaching the upstream (oversized
+    /// body and the like). Distinct from `NoKeys` so that `None` unambiguously
+    /// means success.
+    BadRequest,
+    /// The response head was 200 but the body died partway through.
+    ///
+    /// §2.1 forbids retrying once the stream has started, so this is recorded
+    /// rather than repaired. Without the marker such a request has
+    /// `statusCode == clientStatus == 200` and `origin: Upstream` — identical
+    /// in the log to a request that fully succeeded. v2 fixed the ambiguity
+    /// before the head arrived; this fixes the one in the middle of the body.
+    StreamTruncated,
 }
 
 /// CONTRACT.md §3.1.
@@ -119,7 +131,15 @@ pub struct BulkImportResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidKeyLine {
-    pub index: usize,
+    /// **Physical** 0-based line number, not the segment ordinal — CONTRACT.md
+    /// §3.2.1. The two diverge as soon as one line holds comma-separated keys,
+    /// and this field's only job is to let the UI highlight the line the user
+    /// is looking at. Blank lines still consume a number; skipping them would
+    /// shift every subsequent line and highlight the wrong one.
+    ///
+    /// Several invalid segments on one line produce several entries with the
+    /// same `line`.
+    pub line: usize,
     pub reason: InvalidKeyReason,
 }
 
@@ -169,6 +189,8 @@ mod tests {
         );
         assert_eq!(json_of(&ErrorKind::ConnectFailed), "\"connectFailed\"");
         assert_eq!(json_of(&ErrorKind::UpstreamStatus), "\"upstreamStatus\"");
+        assert_eq!(json_of(&ErrorKind::BadRequest), "\"badRequest\"");
+        assert_eq!(json_of(&ErrorKind::StreamTruncated), "\"streamTruncated\"");
 
         assert_eq!(json_of(&InvalidKeyReason::BadPrefix), "\"badPrefix\"");
         assert_eq!(json_of(&InvalidKeyReason::TooShort), "\"tooShort\"");
@@ -212,5 +234,20 @@ mod tests {
         // The snake_case originals must not leak through.
         assert!(v.get("client_status").is_none());
         assert!(v.get("attempted_key_ids").is_none());
+    }
+
+    /// CONTRACT.md §3.2.1 renamed this field from `index` to `line` in v3, and
+    /// redefined it as the physical line number. The rename is the sort of
+    /// thing a hand-written TS mirror silently misses.
+    #[test]
+    fn invalid_key_line_serialises_line_not_index() {
+        let v: serde_json::Value = serde_json::from_str(&json_of(&InvalidKeyLine {
+            line: 4,
+            reason: InvalidKeyReason::TooShort,
+        }))
+        .unwrap();
+        assert_eq!(v["line"], 4);
+        assert_eq!(v["reason"], "tooShort");
+        assert!(v.get("index").is_none(), "the v2 field name must be gone");
     }
 }

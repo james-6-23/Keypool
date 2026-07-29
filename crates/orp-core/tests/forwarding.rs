@@ -11,7 +11,9 @@ use futures::StreamExt;
 use orp_core::proxy::StaticKeySource;
 use orp_core::types::{ErrorKind, RequestOrigin};
 use serde_json::Value;
-use support::{client, start_proxy, start_proxy_observed, Behavior, MockUpstream, TEST_KEY};
+use support::{
+    client, start_proxy, start_proxy_observed, Behavior, CountingKeySource, MockUpstream, TEST_KEY,
+};
 
 fn keys() -> Arc<StaticKeySource> {
     Arc::new(StaticKeySource::new(TEST_KEY))
@@ -183,6 +185,93 @@ async fn upstream_error_statuses_are_relayed_untouched() {
 
         assert_eq!(resp.status().as_u16(), status);
         assert_eq!(resp.text().await.unwrap(), body);
+    }
+}
+
+#[tokio::test]
+async fn a_403_relays_verbatim_and_consumes_exactly_one_key() {
+    // REGRESSION TEST for the pool-wipe bug. CONTRACT.md §2.2 originally filed
+    // 403 on the 401 row: key → dead, rotate, retry. But OpenRouter's 403 is a
+    // moderation/policy refusal, which is a property of the *request*. Retrying
+    // re-sends the same prompt, gets the same 403, kills the next key, and on
+    // until `retryMax` keys are dead — and §2.3 never revives a dead key. One
+    // flagged prompt, permanent manual recovery.
+    //
+    // v3 moved 403 onto the request-scoped row. This test is what stops it
+    // drifting back.
+    let upstream_body = r#"{"error":{"message":"flagged by moderation","code":403}}"#;
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 403,
+        body: upstream_body.into(),
+    })
+    .await;
+
+    // A pool of five, so rotation would be plainly visible if it happened.
+    let pool = CountingKeySource::with_keys(5);
+    let (proxy, logs) = start_proxy_observed(&mock.base, pool.clone()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(r#"{"messages":[{"role":"user","content":"something flagged"}]}"#)
+        .send()
+        .await
+        .unwrap();
+
+    // Relayed verbatim, not reshaped: it is an upstream error, not ours.
+    assert_eq!(resp.status(), 403);
+    assert_eq!(resp.text().await.unwrap(), upstream_body);
+
+    // The heart of it: one key in, one key out.
+    assert_eq!(
+        pool.handed_out(),
+        1,
+        "a 403 rotated to another key — this is the bug that kills the pool"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "the flagged prompt was re-sent upstream"
+    );
+
+    let log = logs.only();
+    assert_eq!(
+        log.attempted_key_ids,
+        vec!["key-0"],
+        "exactly one key may be attributed this failure"
+    );
+    assert_eq!(log.retry_count, 0);
+    assert_eq!(log.origin, RequestOrigin::Upstream);
+    assert_eq!(log.error_kind, Some(ErrorKind::UpstreamStatus));
+    assert_eq!(log.status_code, Some(403));
+    assert_eq!(log.client_status, 403);
+}
+
+#[tokio::test]
+async fn request_scoped_failures_never_rotate_keys() {
+    // The rest of §2.2's request-scoped row, plus the catch-all. None of these
+    // are the key's fault, so none may consume more than one key.
+    for status in [400, 403, 404, 413, 422, 501, 505, 507] {
+        let mock = MockUpstream::start(Behavior::Json {
+            status,
+            body: "{}".into(),
+        })
+        .await;
+        let pool = CountingKeySource::with_keys(5);
+        let proxy = start_proxy(&mock.base, pool.clone()).await;
+
+        let resp = client()
+            .post(format!("{proxy}/v1/chat/completions"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status().as_u16(), status);
+        assert_eq!(
+            pool.handed_out(),
+            1,
+            "status {status} consumed more than one key"
+        );
     }
 }
 
