@@ -265,10 +265,7 @@ pub fn usage_summary(
     range_from: DateTime<Utc>,
     range_to: DateTime<Utc>,
 ) -> Result<UsageSummary, String> {
-    shared
-        .store
-        .usage_summary(range_from, range_to)
-        .map_err(ui)
+    shared.store.usage_summary(range_from, range_to).map_err(ui)
 }
 
 // ── shared helpers ──────────────────────────────────────────────────────────

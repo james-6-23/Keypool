@@ -12,7 +12,10 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,css,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css,json}\"",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "tauri": "tauri",
+    "app": "tauri dev",
+    "app:build": "tauri build"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

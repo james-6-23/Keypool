@@ -1,7 +1,7 @@
 # or-proxy
 
 一个跑在 macOS 上的 **OpenRouter key 池路由器**。把一堆 `sk-or-v1-...` 丢进去，
-本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动恢复。
+本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动探活恢复。
 
 同时服务两种客户端，**不做协议转换**（OpenRouter 自带 Anthropic 兼容端点）：
 
@@ -16,64 +16,100 @@
 
 ## 状态
 
-Phase 0 ✅ — workspace 骨架，`/health` 可用。
+Phase 0–8 完成。**138 个 Rust 测试 + 111 个前端测试。**
 
-完整阶段表见 `CONTRACT.md`；前后端接口契约也在那里，**改接口先改那份文件**。
+已验证（对着真实 OpenRouter，不是 mock）：三条路由、SSE 真流式、鉴权头剥离与注入、
+LRU 轮询、状态码判定、冷却与探活恢复、SQLite 持久化、路由未命中落日志、
+桌面壳自动拉起代理。
+
+未做，按既有裁决推迟：
+
+- **`streamTruncated` 检测**（Phase 10）——需要把日志时机从「响应头」挪到「流结束」，
+  这和 token 统计是同一次重构，做两遍是最差的选项
+- **token / 成本统计**（Phase 10）——`prompt_tokens` / `completion_tokens` 列存在但为
+  NULL，所以 Usage 界面的请求数和错误率是真的，token 数诚实地为 0
+- 开机自启（`launchAtLogin` 已在设置里，尚未接系统 API）、自动更新、公证签名
+
+完整阶段表和前后端接口契约见 `CONTRACT.md`。**改接口先改那份文件。**
+
+---
+
+## 跑起来
+
+### 桌面 app
+
+```bash
+pnpm install
+pnpm app          # tauri dev：热重载前端 + Rust
+pnpm app:build    # 产出 .app / .dmg
+```
+
+首次启动会在 `~/Library/Application Support/com.kyx.or-proxy/` 建
+`orp.sqlite`（key 池 + 请求日志）和 `settings.json`。
+
+关窗口不退出，只是隐藏——这是个代理，不该因为有人整理桌面就掐断正在传输的请求。
+退出在托盘菜单里，而且会先优雅停机，让在途请求跑完（那些 token 你已经付过钱了）。
+
+### 无头模式（不需要 GUI）
+
+**这条路径是这个项目能被造出来的原因**，不是附属品：`orp-core` 零 Tauri 依赖，
+所以整个代理可以用 `cargo run` + `curl` 在几秒内验证一次改动。
+
+```bash
+cargo run -p orp-cli -- --db ~/orp.sqlite --import-keys ~/keys.txt   # 批量导入
+cargo run -p orp-cli -- --db ~/orp.sqlite                           # 起服务
+curl -s localhost:3100/health | jq
+```
+
+环境变量：`ORP_PORT`、`ORP_UPSTREAM_BASE`、`ORP_DB`、`ORP_LOG`（如 `ORP_LOG=debug`）。
+
+### 接客户端
+
+```bash
+# Claude Code —— base url 不带 /v1，Claude Code 自己会补 /v1/messages
+export ANTHROPIC_BASE_URL="http://127.0.0.1:3100"
+export ANTHROPIC_AUTH_TOKEN="dummy"   # 会被代理剥掉，写什么都行
+export ANTHROPIC_API_KEY=""           # 必须显式设空，否则会去连 Anthropic 官方
+
+# OpenAI 格式工具
+export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
+export OPENAI_API_KEY="dummy"
+```
+
+> 配错 base URL 是这个代理最常见的用户错误（`/api` 和 `/api/v1` 容易混）。
+> 配错的结果是一串 404/405，而**这些请求会照常落进日志**——所以界面显示的是
+> 「有流量，全被打回」，不是「没有流量」。这两个结论把人引向相反的排查方向。
 
 ---
 
 ## 开发
 
-### 后端（不需要启动 GUI）
-
 ```bash
-cargo run -p orp-cli            # 起在 :3100
-curl -s localhost:3100/health | jq
+cargo test                      # 138 个
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+pnpm test                       # 111 个
+pnpm typecheck && pnpm build
 ```
 
-环境变量：`ORP_PORT`、`ORP_UPSTREAM_BASE`、`ORP_LOG`（如 `ORP_LOG=debug`）。
+前端在浏览器里也能完整开发，不需要 Tauri：`src/lib/ipc/` 下 `index.ts` 按
+`window.__TAURI_INTERNALS__` 是否存在，自动在 `real.ts` 和 `mock.ts` 之间选。
 
 ```bash
-cargo test                      # 单测
-cargo clippy --all-targets      # lint
-cargo fmt                       # 格式化
+pnpm dev
+open "http://localhost:1420/?keys=500&logs=2000"   # 500 key 的虚拟化压力
+open "http://localhost:1420/?streamMs=6000"        # 预览 Phase 10 的进行中状态
+open "http://localhost:1420/?misrouted=1"          # base URL 配错的场景
 ```
-
-### 前端（Phase 8 前跑在浏览器里，对着 mock IPC）
-
-```bash
-pnpm install
-pnpm dev                        # http://localhost:5173
-pnpm typecheck
-pnpm test
-```
-
-`src/lib/ipc/` 下有 `real.ts`（Tauri `invoke`）和 `mock.ts`（内存假数据），
-`index.ts` 按 `window.__TAURI_INTERNALS__` 是否存在自动选择。所以浏览器里直接开发，
-Phase 8 装进 Tauri 后自动切到真实后端，前端代码不用改。
-
-### 桌面壳
-
-Phase 8 才引入 `src-tauri/`。在那之前根 `Cargo.toml` 的 workspace members 不含它，
-避免每次编译都拖上整套 Tauri 依赖。
-
----
-
-## 并行开发（worktree）
-
-```bash
-git worktree list
-#  /Users/kyx/Tool/or-proxy            main
-#  /Users/kyx/Tool/or-proxy-backend    feat/backend    crates/**
-#  /Users/kyx/Tool/or-proxy-frontend   feat/frontend   src/**
-```
-
-两个 worktree 的文件集零重叠（见 `CONTRACT.md` §4），合并不应有冲突。
 
 ---
 
 ## 安全
 
-- 只监听 `127.0.0.1`，**无鉴权**——地址本身就是安全边界。改成 `0.0.0.0` 之前必须先加 token。
+- 只监听 `127.0.0.1`，**无鉴权**——地址本身就是安全边界。
+  改成 `0.0.0.0` 之前必须先加 token。
+- 不跟随重定向：跟随会把注入的 `Authorization` 发到一个我们没选择的主机。
 - key 明文只存在于 SQLite 和内存中，**永不跨 IPC 边界**，前端只拿得到 `keyMasked`。
-- `.gitignore` 已屏蔽 `.env` / `*.key` / `keys.txt` / `*.sqlite`。别把 key 提交上去。
+  批量导入的失败行只回传**行号和原因，绝不回传行内容**——一个「差一点就对」的行
+  往往是被截断的真 key。
+- `.gitignore` 已屏蔽 `.env` / `*.key` / `keys.txt` / `*.sqlite`。

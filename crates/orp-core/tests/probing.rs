@@ -222,3 +222,33 @@ async fn a_recovered_key_is_selectable_again_end_to_end() {
     assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Active);
     assert_eq!(src.next(&[]).unwrap().id.as_deref(), Some(id.as_str()));
 }
+
+/// CONTRACT.md §3.7: `keys_probe` with `[]` probes **nothing**.
+///
+/// The failure this guards is concrete and embarrassing rather than theoretical:
+/// a user selects zero rows, clicks "probe selected", and a generous reading of
+/// the empty slice probes their entire pool. `None` and `Some(&[])` are already
+/// distinguishable in serde, so this is a semantics rule — and the only thing
+/// keeping the two apart is that nothing "helpfully" collapses them.
+#[tokio::test]
+async fn probing_an_empty_selection_probes_nothing() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb\nsk-or-v1-cccccccc")
+        .unwrap();
+
+    let selected = store.keys_for_manual_probe(Some(&[])).unwrap();
+    assert!(
+        selected.is_empty(),
+        "an empty selection must probe nothing, got {} keys",
+        selected.len()
+    );
+
+    // The contrast that makes the assertion meaningful: omitted still means all.
+    let everything = store.keys_for_manual_probe(None).unwrap();
+    assert_eq!(
+        everything.len(),
+        3,
+        "omitting `ids` must still mean all keys"
+    );
+}
