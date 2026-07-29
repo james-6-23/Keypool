@@ -158,7 +158,7 @@ pub struct BulkImportResult {
 /// CONTRACT.md §3.2. A near-miss line is usually a truncated or mistyped real
 /// key, so echoing it back would leak key-shaped material into the UI and logs.
 /// Only the position and the reason travel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidKeyLine {
     /// **Physical** 0-based line number, not the segment ordinal — CONTRACT.md

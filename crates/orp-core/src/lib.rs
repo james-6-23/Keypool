@@ -15,7 +15,9 @@
 
 pub mod config;
 pub mod error;
+pub mod keyparse;
 pub mod proxy;
+pub mod store;
 pub mod types;
 
 pub use config::Config;
