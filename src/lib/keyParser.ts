@@ -1,0 +1,125 @@
+/**
+ * Client-side parser for the bulk-import paste box.
+ *
+ * Implements CONTRACT.md §3.2.1 verbatim. That section is normative and the
+ * Rust side implements the same six rules, so the pre-submit preview and the
+ * post-submit result agree:
+ *
+ *   1. split on `\n` into PHYSICAL LINES, 0-based. Blank lines still consume a
+ *      line number — they are not skipped.
+ *   2. split each line on `,` into segments; one line may hold several keys
+ *   3. trim() each segment; drop empty ones (they count towards nothing and do
+ *      not affect line numbering)
+ *   4. valid iff it starts with `sk-or-v1-` AND has >= 8 **UTF-8 bytes** after
+ *      the prefix; otherwise `badPrefix` / `tooShort`
+ *   5. dedupe case-sensitively, byte for byte
+ *   6. order of checks: validity, then duplicate-within-paste, then
+ *      already-in-pool (backend only)
+ *
+ * `line` is a physical line number rather than a segment ordinal because its
+ * only job is highlighting the offending line in the textarea the user is
+ * looking at. The two numbers diverge the moment a line holds comma-separated
+ * keys, and dropping blank lines before numbering would shift every subsequent
+ * highlight onto the wrong row.
+ *
+ * Per §3.2.1 the client cannot evaluate rule 6's third step: stored keys are
+ * masked, so there is no plaintext to compare against. The import dialog says
+ * so rather than pretending otherwise.
+ */
+
+import type { InvalidKeyEntry, InvalidKeyReason } from './ipc/types';
+
+export const KEY_PREFIX = 'sk-or-v1-';
+/** §3.2.1 rule 4 — bytes, not characters. */
+export const MIN_BODY_BYTES = 8;
+
+export interface ParsedKeys {
+  /** Unique, valid keys in first-seen order. This is what gets submitted. */
+  valid: string[];
+  /**
+   * Rejected segments as {line, reason}. Never carries raw content. A line
+   * with several bad segments appears once per bad segment.
+   */
+  invalid: InvalidKeyEntry[];
+  /** Valid keys that repeated one already seen in this paste. */
+  duplicatesInPaste: number;
+  /** Non-empty segments seen, i.e. valid + duplicatesInPaste + invalid. */
+  totalSegments: number;
+}
+
+const encoder = new TextEncoder();
+
+/** UTF-8 byte length, which is what §3.2.1 rule 4 measures. */
+export function byteLength(value: string): number {
+  return encoder.encode(value).length;
+}
+
+/** Returns null when the candidate is valid. */
+export function keyRejectionReason(candidate: string): InvalidKeyReason | null {
+  if (!candidate.startsWith(KEY_PREFIX)) return 'badPrefix';
+  if (byteLength(candidate.slice(KEY_PREFIX.length)) < MIN_BODY_BYTES) {
+    return 'tooShort';
+  }
+  return null;
+}
+
+export function isValidKey(candidate: string): boolean {
+  return keyRejectionReason(candidate) === null;
+}
+
+export function parseKeys(raw: string): ParsedKeys {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  const invalid: InvalidKeyEntry[] = [];
+  let duplicatesInPaste = 0;
+  let totalSegments = 0;
+
+  // Rule 1: physical lines, blank ones included so line numbers stay aligned
+  // with what the user sees in the textarea.
+  const lines = raw.split('\n');
+
+  lines.forEach((rawLine, line) => {
+    // Rule 2 then rule 3.
+    for (const segment of rawLine.split(',')) {
+      const trimmed = segment.trim();
+      if (trimmed.length === 0) continue;
+      totalSegments += 1;
+
+      // Rule 6: validity first.
+      const reason = keyRejectionReason(trimmed);
+      if (reason !== null) {
+        invalid.push({ line, reason });
+        continue;
+      }
+      // Then duplicate-within-paste. Rule 5: exact, case-sensitive.
+      if (seen.has(trimmed)) {
+        duplicatesInPaste += 1;
+        continue;
+      }
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  });
+
+  return { valid, invalid, duplicatesInPaste, totalSegments };
+}
+
+/**
+ * Mirrors the backend's masking so mock-added keys look like real ones.
+ * CONTRACT.md §3.1 gives the shape as `"sk-or-v1-abc...xyz"`.
+ */
+export function maskKey(plaintext: string): string {
+  const body = plaintext.slice(KEY_PREFIX.length);
+  if (body.length <= 6) return `${KEY_PREFIX}${body}`;
+  return `${KEY_PREFIX}${body.slice(0, 3)}...${body.slice(-4)}`;
+}
+
+export const INVALID_REASON_LABEL: Record<InvalidKeyReason, string> = {
+  badPrefix: 'does not start with sk-or-v1-',
+  tooShort: 'too short to be a key',
+};
+
+/** Distinct line numbers, for summarising "3 lines will be skipped". */
+export function invalidLines(entries: readonly InvalidKeyEntry[]): number[] {
+  return [...new Set(entries.map((e) => e.line))].sort((a, b) => a - b);
+}

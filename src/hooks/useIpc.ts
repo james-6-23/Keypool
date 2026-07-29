@@ -1,0 +1,202 @@
+/**
+ * Every IPC call the UI makes goes through a hook in this file. Components do
+ * not call `getIpc()` themselves — that keeps cache keys in one place and
+ * means Phase 8 changes nothing here either.
+ */
+
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from '@tanstack/react-query';
+import { getIpc } from '@/lib/ipc';
+import type {
+  ApiKey,
+  BulkImportResult,
+  LogsListArgs,
+  LogsListResult,
+  ServerStatus,
+  Settings,
+  UsageSummary,
+  UsageSummaryArgs,
+} from '@/lib/ipc';
+
+export const queryKeys = {
+  serverStatus: ['server', 'status'] as const,
+  keys: ['keys'] as const,
+  settings: ['settings'] as const,
+  logs: (args: LogsListArgs, token: number) => ['logs', args, token] as const,
+  usage: (args: UsageSummaryArgs, token: number) =>
+    ['usage', args, token] as const,
+};
+
+// --- server ----------------------------------------------------------------
+
+export function useServerStatus(): UseQueryResult<ServerStatus> {
+  return useQuery({
+    queryKey: queryKeys.serverStatus,
+    queryFn: () => getIpc().serverStatus(),
+    // uptimeSecs is computed backend-side, so poll to keep the clock honest
+    // even when no events are firing.
+    refetchInterval: 1000,
+  });
+}
+
+export function useServerToggle(): UseMutationResult<
+  ServerStatus,
+  Error,
+  boolean
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (start: boolean) =>
+      start ? getIpc().serverStart() : getIpc().serverStop(),
+    onSuccess: (status) => {
+      qc.setQueryData(queryKeys.serverStatus, status);
+    },
+  });
+}
+
+// --- keys ------------------------------------------------------------------
+
+export function useKeys(): UseQueryResult<ApiKey[]> {
+  return useQuery({
+    queryKey: queryKeys.keys,
+    queryFn: () => getIpc().keysList(),
+  });
+}
+
+export function useAddKeys(): UseMutationResult<
+  BulkImportResult,
+  Error,
+  string
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (raw: string) => getIpc().keysAddBulk({ raw }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.keys });
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function useDeleteKeys(): UseMutationResult<void, Error, string[]> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => getIpc().keysDelete({ ids }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.keys });
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function useSetKeyEnabled(): UseMutationResult<
+  ApiKey,
+  Error,
+  { id: string; enabled: boolean }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { id: string; enabled: boolean }) =>
+      getIpc().keysSetEnabled(args),
+    onSuccess: (updated) => {
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+        prev?.map((k) => (k.id === updated.id ? updated : k)),
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function useSetKeyLabel(): UseMutationResult<
+  ApiKey,
+  Error,
+  { id: string; label: string }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { id: string; label: string }) =>
+      getIpc().keysSetLabel(args),
+    onSuccess: (updated) => {
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+        prev?.map((k) => (k.id === updated.id ? updated : k)),
+      );
+    },
+  });
+}
+
+export function useProbeKeys(): UseMutationResult<
+  ApiKey[],
+  Error,
+  string[] | undefined
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[] | undefined) =>
+      ids === undefined ? getIpc().keysProbe({}) : getIpc().keysProbe({ ids }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.keys });
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+// --- settings --------------------------------------------------------------
+
+export function useSettings(): UseQueryResult<Settings> {
+  return useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => getIpc().settingsGet(),
+  });
+}
+
+export function useUpdateSettings(): UseMutationResult<
+  Settings,
+  Error,
+  Partial<Settings>
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Partial<Settings>) => getIpc().settingsUpdate(patch),
+    onSuccess: (settings) => {
+      qc.setQueryData(queryKeys.settings, settings);
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+// --- logs ------------------------------------------------------------------
+
+/**
+ * `refreshToken` participates in the cache key but is deliberately NOT sent to
+ * the backend. Bumping it is how the Logs screen takes a fresh snapshot
+ * without polluting the command payload with a field the contract has no
+ * knowledge of.
+ */
+export function useLogs(
+  args: LogsListArgs,
+  refreshToken = 0,
+): UseQueryResult<LogsListResult> {
+  return useQuery({
+    queryKey: queryKeys.logs(args, refreshToken),
+    queryFn: () => getIpc().logsList(args),
+    placeholderData: (prev) => prev,
+  });
+}
+
+// --- usage -----------------------------------------------------------------
+
+export function useUsageSummary(
+  args: UsageSummaryArgs,
+  refreshToken = 0,
+): UseQueryResult<UsageSummary> {
+  return useQuery({
+    queryKey: queryKeys.usage(args, refreshToken),
+    queryFn: () => getIpc().usageSummary(args),
+    placeholderData: (prev) => prev,
+  });
+}

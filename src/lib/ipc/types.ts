@@ -1,0 +1,412 @@
+/**
+ * Hand-written TS mirror of CONTRACT.md §3.1.
+ *
+ * Rust side is `crates/orp-core/src/types.rs` with
+ * `#[serde(rename_all = "camelCase")]`. Field names here must match that
+ * file exactly. Do not add fields. Do not rename. If the UI needs something
+ * that is not here, the contract changes first, on `main`.
+ */
+
+export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
+
+export interface ApiKey {
+  id: string;
+  label: string;
+  keyMasked: string;
+  status: KeyStatus;
+  cooldownUntil: string | null;
+  consecutiveFailures: number;
+  lastError: string | null;
+  lastUsedAt: string | null;
+  totalRequests: number;
+  totalTokens: number;
+  createdAt: string;
+}
+
+export interface ServerStatus {
+  running: boolean;
+  port: number;
+  uptimeSecs: number;
+  totalKeys: number;
+  activeKeys: number;
+  lastError: string | null;
+}
+
+export type RotationStrategy = 'roundRobin';
+
+export interface Settings {
+  port: number;
+  upstreamBase: string;
+  rotation: RotationStrategy;
+  /** Total attempts, NOT extra retries beyond the first. */
+  retryMax: number;
+  /** Wall-clock ceiling on retrying, independent of retryMax. */
+  retryBudgetSecs: number;
+  cooldownRateLimitSecs: number;
+  cooldownServerErrorSecs: number;
+  probeIntervalSecs: number;
+  autostartServer: boolean;
+  launchAtLogin: boolean;
+}
+
+/**
+ * The three routes the proxy actually serves (CONTRACT.md §1).
+ *
+ * NOTE: this is NOT the type of `RequestLog.endpoint`, which is a bare string.
+ * A `notRouted` log carries whatever path the client actually asked for. Use
+ * this union only for filtering and grouping known routes.
+ */
+export type KnownEndpoint =
+  '/v1/chat/completions' | '/v1/messages' | '/v1/models';
+
+export const KNOWN_ENDPOINTS: readonly KnownEndpoint[] = [
+  '/v1/chat/completions',
+  '/v1/messages',
+  '/v1/models',
+];
+
+export function isKnownEndpoint(value: string): value is KnownEndpoint {
+  return (KNOWN_ENDPOINTS as readonly string[]).includes(value);
+}
+
+/**
+ * The single method each route accepts (§1). Used to tell a user which verb
+ * they should have sent — naming the accepted method is far more actionable
+ * than only saying the one they used is wrong.
+ */
+export const ALLOWED_METHOD: Record<KnownEndpoint, string> = {
+  '/v1/chat/completions': 'POST',
+  '/v1/messages': 'POST',
+  '/v1/models': 'GET',
+};
+
+/** The accepted verb for a path, or null if we do not serve that path. */
+export function allowedMethodFor(endpoint: string): string | null {
+  return isKnownEndpoint(endpoint) ? ALLOWED_METHOD[endpoint] : null;
+}
+
+/** Who to blame for a failure. UI must branch on this, never on `error`. */
+export type RequestOrigin = 'upstream' | 'proxy';
+
+export type ErrorKind =
+  /** No key at all was obtained; the request never went out. Client gets 503. */
+  | 'noKeys'
+  /**
+   * Tried more than once and NO attempt ever reached a response head — every
+   * one was a connection failure, or the wall-clock budget ran out. Client
+   * gets 502 and `statusCode: null` is honest.
+   *
+   * Narrower than it sounds (§1): if any attempt DID reach a head, the proxy
+   * relays that real response instead, so the row is `upstreamStatus`. A
+   * single failed attempt is `connectFailed`, not this.
+   */
+  | 'retriesExhausted'
+  /** Could not reach upstream (DNS/TLS/timeout) on a single attempt. */
+  | 'connectFailed'
+  /**
+   * Upstream returned an error code and it was passed through untouched.
+   *
+   * Also covers retry exhaustion where at least one attempt got a response:
+   * relaying the real 429 beats synthesising a 502, because a client knows
+   * how to back off on a 429 and can only treat a 502 as a broken gateway.
+   * The burn is not lost — it is in `retryCount` / `attemptedKeyIds`, so the
+   * UI can say "tried 3 keys, all rate-limited".
+   */
+  | 'upstreamStatus'
+  /** The proxy rejected the request itself (oversized body etc). */
+  | 'badRequest'
+  /**
+   * Response head was 200 but the body died mid-stream. §2.1 forbids retrying
+   * once a stream has started, so this is recorded and never repaired. Without
+   * this marker such a request is indistinguishable from a success in the log:
+   * statusCode 200, clientStatus 200, origin 'upstream'.
+   */
+  | 'streamTruncated'
+  /**
+   * The path or method is not a route this proxy serves — a 404 or 405 from
+   * the router, before the forwarding core runs.
+   *
+   * Base-URL misconfiguration is the most common user error with this proxy:
+   * `/api` vs `/api/v1` is easy to confuse, Claude Code appends
+   * `/v1/messages` itself, and OpenAI clients append `/chat/completions` to a
+   * base already ending in `/v1`. Without this, a misconfigured client renders
+   * as "no traffic at all" when the truth is "traffic is arriving and all of
+   * it is being turned away" — opposite diagnoses, opposite fixes.
+   */
+  | 'notRouted'
+  /** Success. `null` is unambiguous — nothing else means success. */
+  | null;
+
+/**
+ * The type for *filtering*, deliberately NOT `ErrorKind` itself.
+ *
+ * `errorKind?: ErrorKind` looks correct and is a trap. `ErrorKind` already
+ * contains `null`, so "no filter" (`undefined`) and "successes only" (`null`)
+ * both cross the wire as absent-or-null, and Rust's `Option<ErrorKind>`
+ * deserialises both to `None`. The two queries arrive identical; telling them
+ * apart would need `Option<Option<T>>` plus a custom deserializer.
+ *
+ * An explicit `'success'` removes the ambiguity, so the distinction survives
+ * serialisation instead of only working in-process. Note that a `key in args`
+ * check *does* distinguish them in JS — which is precisely what makes that
+ * approach dangerous: it works against the mock and would have failed silently
+ * against the real backend, with no test going red.
+ *
+ *   omitted    -> no filter
+ *   'success'  -> only rows where errorKind === null
+ *   any kind   -> only that failure kind
+ */
+export type ErrorKindFilter = Exclude<ErrorKind, null> | 'success';
+
+export interface RequestLog {
+  id: string;
+  ts: string;
+  /**
+   * The path the client actually asked for. Usually one of the three canonical
+   * routes, but for `errorKind === 'notRouted'` it is whatever was requested
+   * (e.g. `/v1/completions`). A bare string, not a union — filter on known
+   * values and bucket the rest as "other".
+   */
+  endpoint: string;
+  /** GET / POST / etc. Needed to diagnose a 405 on an otherwise valid path. */
+  method: string;
+  model: string | null;
+  /** The key finally used, or the last one attempted. */
+  keyId: string | null;
+  keyMasked: string | null;
+  /** Every key tried for this request, in order, including the final one. */
+  attemptedKeyIds: string[];
+  origin: RequestOrigin;
+  errorKind: ErrorKind;
+  /** The **upstream's** status. null when upstream never responded, which is
+   *  always the case when `origin === 'proxy'`. */
+  statusCode: number | null;
+  /** What the proxy actually returned to the **client**. Never null. */
+  clientStatus: number;
+  /**
+   * Client request received -> **upstream response head arrived**, in ms.
+   * Same meaning for streaming and non-streaming, so the two are directly
+   * comparable. This definition never changes, even after Phase 10.
+   */
+  latencyMs: number;
+  /**
+   * Client request received -> **response body finished**, in ms. Equal to
+   * `latencyMs` for non-streaming, and identically equal to it before Phase 10.
+   */
+  totalMs: number;
+  streamed: boolean;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  retryCount: number;
+  /** Free text, display only. Wording may change at any time — do not branch. */
+  error: string | null;
+}
+
+export interface UsageByKey {
+  keyId: string;
+  keyMasked: string;
+  requests: number;
+  tokens: number;
+}
+
+export interface UsageByModel {
+  model: string;
+  requests: number;
+  tokens: number;
+}
+
+export interface UsageSummary {
+  rangeFrom: string;
+  rangeTo: string;
+  totalRequests: number;
+  totalTokens: number;
+  errorRate: number;
+  byKey: UsageByKey[];
+  byModel: UsageByModel[];
+}
+
+// ---------------------------------------------------------------------------
+// Command argument / result shapes — CONTRACT.md §3.2
+// ---------------------------------------------------------------------------
+
+/**
+ * Argument shapes are `type` aliases rather than `interface`s on purpose:
+ * Tauri's `invoke` requires `Record<string, unknown>`, and only type aliases
+ * get an implicit index signature. Using interfaces here forces a cast at
+ * every call site in `real.ts`.
+ */
+
+export type KeysAddBulkArgs = {
+  raw: string;
+};
+
+/** Why a pasted fragment was rejected. See CONTRACT.md §3.2.1 rule 4. */
+export type InvalidKeyReason = 'badPrefix' | 'tooShort';
+
+export interface InvalidKeyEntry {
+  /**
+   * 0-based **physical line number**, counting blank lines. Not a segment
+   * ordinal: the two diverge as soon as one line holds comma-separated keys,
+   * and this field exists solely to highlight the offending line in the
+   * textarea the user is looking at. One line with several bad segments may
+   * appear here more than once; the UI just highlights the whole line.
+   *
+   * Never carries the raw line content — a near-miss line is often a truncated
+   * real key (§3.2 security note).
+   */
+  line: number;
+  reason: InvalidKeyReason;
+}
+
+export interface BulkImportResult {
+  /** Ids of newly added keys, so the UI can highlight and scroll to them. */
+  added: string[];
+  duplicatesInPaste: number;
+  duplicatesExisting: number;
+  invalid: InvalidKeyEntry[];
+}
+
+export type KeysDeleteArgs = {
+  ids: string[];
+};
+
+export type KeysSetEnabledArgs = {
+  id: string;
+  enabled: boolean;
+};
+
+export type KeysSetLabelArgs = {
+  id: string;
+  label: string;
+};
+
+/** `ids` omitted means "probe every key in the pool". */
+export type KeysProbeArgs = {
+  ids?: string[];
+};
+
+/**
+ * Cursor-based, not offset-based (§3.2): offset pagination drifted under the
+ * user as `request:done` inserted new rows at the head. See `before` below for
+ * how the cursor must be handled — it is opaque.
+ */
+export type LogsListArgs = {
+  limit: number;
+  /**
+   * OPAQUE CURSOR. Pass back the `nextBefore` you were handed, verbatim; omit
+   * it for the first page.
+   *
+   * Do not build one from a row's `ts` and do not parse it. The backend
+   * encodes more than a timestamp — paging by string-compared timestamps let
+   * two rows sharing a timestamp straddle a page boundary, and the second one
+   * silently vanished. Treating this as an opaque string keeps that class of
+   * bug out of the frontend permanently.
+   */
+  before?: string;
+  /** Matched against `RequestLog.endpoint`, which is a bare string. */
+  endpoint?: string;
+  /**
+   * The correct axis for filtering by failure (§3.2). Do NOT simulate this
+   * with `endpoint`: that is exact-match, so "any path that is NOT one of our
+   * three routes" has no query form — and that is exactly what a user drowning
+   * in 404s needs. Client-side filtering of an already-fetched page is also
+   * wrong: it miscounts `total` and breaks pagination.
+   *
+   * Typed `ErrorKindFilter`, NOT `ErrorKind` — see that type for why.
+   */
+  errorKind?: ErrorKindFilter;
+  onlyErrors?: boolean;
+};
+
+export interface LogsListResult {
+  items: RequestLog[];
+  total: number;
+  /**
+   * Opaque cursor for the next page, or null on the last page. Echo it back
+   * as `before` unmodified.
+   */
+  nextBefore: string | null;
+}
+
+export type UsageSummaryArgs = {
+  rangeFrom: string;
+  rangeTo: string;
+};
+
+// ---------------------------------------------------------------------------
+// Events — CONTRACT.md §3.3
+// ---------------------------------------------------------------------------
+
+/**
+ * Emitted the moment the upstream response head arrives. Pairs with the later
+ * `request:done` by `id`.
+ *
+ * It cannot be emitted any earlier: `keyId`, `keyMasked` and `streamed` are
+ * unknowable before a response head exists, and emitting placeholder values
+ * would be worse than emitting nothing.
+ */
+export interface RequestStarted {
+  /** Matches the `id` of the RequestLog in the paired `request:done`. */
+  id: string;
+  ts: string;
+  /** Bare string, matching `RequestLog.endpoint`. No `method` here: a router
+   *  rejection never reaches a response head, so it never emits a started. */
+  endpoint: string;
+  model: string | null;
+  keyId: string | null;
+  keyMasked: string | null;
+  streamed: boolean;
+}
+
+export interface IpcEventMap {
+  'server:status': ServerStatus;
+  'key:updated': ApiKey;
+  /** Fires when the upstream response head arrives — NOT for every request. */
+  'request:started': RequestStarted;
+  /**
+   * Fires when the body finished, or when the request failed.
+   *
+   * MAY ARRIVE WITH NO PRECEDING `request:started`. The three proxy-origin
+   * failures (`noKeys`, `connectFailed`, `badRequest`) never reach an upstream
+   * response head, so they emit `done` alone. Any consumer that only knows how
+   * to complete an already-open row will silently drop exactly the failures
+   * users most need to see.
+   */
+  'request:done': RequestLog;
+  /** Settings changed backend-side, i.e. not by our own settings_update. */
+  'settings:updated': Settings;
+}
+
+export type IpcEventName = keyof IpcEventMap;
+
+export type UnlistenFn = () => void;
+
+/**
+ * The single surface every component talks to. `mock.ts` and `real.ts` both
+ * implement this; `index.ts` picks one at runtime. Components import from
+ * `@/lib/ipc` and never from either implementation directly, so wiring up the
+ * real Tauri backend in Phase 8 requires zero component changes.
+ */
+export interface IpcApi {
+  serverStatus(): Promise<ServerStatus>;
+  serverStart(): Promise<ServerStatus>;
+  serverStop(): Promise<ServerStatus>;
+
+  keysList(): Promise<ApiKey[]>;
+  keysAddBulk(args: KeysAddBulkArgs): Promise<BulkImportResult>;
+  keysDelete(args: KeysDeleteArgs): Promise<void>;
+  keysSetEnabled(args: KeysSetEnabledArgs): Promise<ApiKey>;
+  keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
+  keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
+
+  settingsGet(): Promise<Settings>;
+  settingsUpdate(patch: Partial<Settings>): Promise<Settings>;
+
+  logsList(args: LogsListArgs): Promise<LogsListResult>;
+  usageSummary(args: UsageSummaryArgs): Promise<UsageSummary>;
+
+  listen<E extends IpcEventName>(
+    event: E,
+    handler: (payload: IpcEventMap[E]) => void,
+  ): Promise<UnlistenFn>;
+}

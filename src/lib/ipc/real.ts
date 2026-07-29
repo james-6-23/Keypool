@@ -1,0 +1,65 @@
+/**
+ * Thin wrapper over the Tauri IPC bridge. Every method is a direct mapping to
+ * a command in CONTRACT.md §3.2 — no logic lives here, deliberately. If this
+ * file ever grows a conditional, that logic belongs in a hook instead.
+ *
+ * Unused until Phase 8. It must still typecheck and stay in sync with `IpcApi`.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen as tauriListen } from '@tauri-apps/api/event';
+import type {
+  ApiKey,
+  IpcApi,
+  IpcEventMap,
+  IpcEventName,
+  BulkImportResult,
+  KeysAddBulkArgs,
+  KeysDeleteArgs,
+  KeysProbeArgs,
+  KeysSetEnabledArgs,
+  KeysSetLabelArgs,
+  LogsListArgs,
+  LogsListResult,
+  ServerStatus,
+  Settings,
+  UnlistenFn,
+  UsageSummary,
+  UsageSummaryArgs,
+} from './types';
+
+export function createRealIpc(): IpcApi {
+  return {
+    serverStatus: () => invoke<ServerStatus>('server_status'),
+    serverStart: () => invoke<ServerStatus>('server_start'),
+    serverStop: () => invoke<ServerStatus>('server_stop'),
+
+    keysList: () => invoke<ApiKey[]>('keys_list'),
+    keysAddBulk: (args: KeysAddBulkArgs) =>
+      invoke<BulkImportResult>('keys_add_bulk', args),
+    keysDelete: (args: KeysDeleteArgs) => invoke<void>('keys_delete', args),
+    keysSetEnabled: (args: KeysSetEnabledArgs) =>
+      invoke<ApiKey>('keys_set_enabled', args),
+    keysSetLabel: (args: KeysSetLabelArgs) =>
+      invoke<ApiKey>('keys_set_label', args),
+    keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),
+
+    settingsGet: () => invoke<Settings>('settings_get'),
+    settingsUpdate: (patch: Partial<Settings>) =>
+      invoke<Settings>('settings_update', patch),
+
+    logsList: (args: LogsListArgs) => invoke<LogsListResult>('logs_list', args),
+    usageSummary: (args: UsageSummaryArgs) =>
+      invoke<UsageSummary>('usage_summary', args),
+
+    listen: async <E extends IpcEventName>(
+      event: E,
+      handler: (payload: IpcEventMap[E]) => void,
+    ): Promise<UnlistenFn> => {
+      const unlisten = await tauriListen<IpcEventMap[E]>(event, (e) => {
+        handler(e.payload);
+      });
+      return unlisten;
+    },
+  };
+}

@@ -1,0 +1,1351 @@
+/**
+ * In-memory fake backend, implementing CONTRACT.md v2. Everything the UI does
+ * before Phase 8 runs through this. It implements `IpcApi` exactly, so
+ * swapping in `real.ts` is a runtime branch in `index.ts` and nothing else.
+ *
+ * Deliberately imperfect on purpose: it adds latency, it emits events on a
+ * timer, and probes fail some of the time. UI built against a fake that always
+ * succeeds instantly is UI that falls over on contact with a real network.
+ */
+
+import { maskKey, parseKeys } from '@/lib/keyParser';
+import { ALLOWED_METHOD } from './types';
+import type {
+  ApiKey,
+  BulkImportResult,
+  ErrorKind,
+  IpcApi,
+  IpcEventMap,
+  IpcEventName,
+  KeysAddBulkArgs,
+  KeysDeleteArgs,
+  KeysProbeArgs,
+  KeysSetEnabledArgs,
+  KeysSetLabelArgs,
+  KeyStatus,
+  KnownEndpoint,
+  LogsListArgs,
+  LogsListResult,
+  RequestLog,
+  RequestOrigin,
+  ServerStatus,
+  Settings,
+  UnlistenFn,
+  UsageByKey,
+  UsageByModel,
+  UsageSummary,
+  UsageSummaryArgs,
+} from './types';
+
+// ---------------------------------------------------------------------------
+// Deterministic PRNG, so seeded data is identical across reloads and in tests.
+// ---------------------------------------------------------------------------
+
+function makeRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+function pick<T>(rng: () => number, items: readonly T[]): T {
+  // Callers only ever pass non-empty arrays.
+  return items[Math.floor(rng() * items.length)] as T;
+}
+
+function randomInt(rng: () => number, min: number, max: number): number {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+function randomHex(rng: () => number, length: number): string {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += Math.floor(rng() * 16).toString(16);
+  }
+  return out;
+}
+
+function uuid(rng: () => number): string {
+  const h = (n: number) => randomHex(rng, n);
+  return `${h(8)}-${h(4)}-4${h(3)}-a${h(3)}-${h(12)}`;
+}
+
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------
+// Seed data
+// ---------------------------------------------------------------------------
+
+const MODELS = [
+  'anthropic/claude-sonnet-4',
+  'anthropic/claude-opus-4',
+  'openai/gpt-4o',
+  'openai/gpt-4o-mini',
+  'google/gemini-2.0-flash',
+  'meta-llama/llama-3.3-70b-instruct',
+  'deepseek/deepseek-chat',
+] as const;
+
+const ENDPOINTS: readonly KnownEndpoint[] = [
+  '/v1/chat/completions',
+  '/v1/messages',
+  '/v1/models',
+];
+
+/**
+ * The method each canonical route accepts (§1). Aliased to the shared table
+ * rather than redeclared: the UI reads the same one to tell a user which verb
+ * they should have sent, and two copies would eventually disagree.
+ */
+const METHOD_FOR = ALLOWED_METHOD;
+
+/**
+ * Paths a misconfigured client genuinely produces — the base-URL confusions
+ * the contract calls out, not invented ones: a doubled `/v1`, a base that
+ * still carries `/api`, a missing prefix, the legacy completions route, and a
+ * right-path-wrong-method 405.
+ */
+const MISROUTED: ReadonlyArray<{ path: string; method: string }> = [
+  { path: '/v1/v1/messages', method: 'POST' },
+  { path: '/api/v1/chat/completions', method: 'POST' },
+  { path: '/v1/completions', method: 'POST' },
+  { path: '/chat/completions', method: 'POST' },
+  { path: '/v1/models', method: 'POST' },
+  { path: '/v1/embeddings', method: 'POST' },
+];
+
+const NOT_ROUTED_ERROR = 'No route matches this path and method on the proxy.';
+
+// ---------------------------------------------------------------------------
+// Opaque logs cursor (§3.2)
+// ---------------------------------------------------------------------------
+
+/**
+ * The real backend's cursor is opaque and encodes more than a timestamp. The
+ * mock encodes `ts` and `id` the same way, so the frontend is developed
+ * against something it genuinely cannot parse — if anyone tries to build a
+ * cursor out of a bare `ts`, `decodeCursor` rejects it instead of silently
+ * skipping rows.
+ */
+function encodeCursor(ts: string, id: string): string {
+  return `c1.${btoa(`${ts}|${id}`)}`;
+}
+
+function decodeCursor(cursor: string): { ts: string; id: string } | null {
+  if (!cursor.startsWith('c1.')) return null;
+  try {
+    const [ts, id] = atob(cursor.slice(3)).split('|');
+    if (ts === undefined || id === undefined) return null;
+    return { ts, id };
+  } catch {
+    return null;
+  }
+}
+
+const RATE_LIMIT_ERROR =
+  'Rate limit exceeded: free-models-per-day. Try again later.';
+const CREDIT_ERROR =
+  'Insufficient credits. Add more credits at openrouter.ai/credits.';
+const REVOKED_ERROR = 'No auth credentials found — key revoked or invalid.';
+const MODERATION_ERROR =
+  'Request blocked by content policy. This is about the prompt, not the key.';
+const UPSTREAM_ERROR = 'Upstream returned 502 Bad Gateway.';
+const CONNECT_ERROR = 'Could not reach openrouter.ai: connection timed out.';
+const RETRIES_ERROR = 'Tried 3 keys, all failed. Giving up on this request.';
+const NO_KEYS_ERROR =
+  'No usable key in the pool (all cooling, dead, or none configured).';
+const BAD_REQUEST_ERROR =
+  'Request rejected by the proxy: body exceeds the size limit.';
+const TRUNCATED_ERROR =
+  'Upstream closed the connection mid-stream. A partial response was already sent to the client.';
+
+interface SeedSpec {
+  label: string;
+  status: KeyStatus;
+  failures: number;
+  error: string | null;
+  requests: number;
+  tokens: number;
+  lastUsedMinsAgo: number;
+  cooldownSecs?: number;
+}
+
+const SEED_SPECS: readonly SeedSpec[] = [
+  {
+    label: 'main-01',
+    status: 'active',
+    failures: 0,
+    error: null,
+    requests: 4821,
+    tokens: 1_842_331,
+    lastUsedMinsAgo: 0,
+  },
+  {
+    label: 'main-02',
+    status: 'active',
+    failures: 0,
+    error: null,
+    requests: 4390,
+    tokens: 1_663_002,
+    lastUsedMinsAgo: 1,
+  },
+  {
+    label: 'main-03',
+    status: 'active',
+    failures: 1,
+    error: RATE_LIMIT_ERROR,
+    requests: 3987,
+    tokens: 1_402_887,
+    lastUsedMinsAgo: 2,
+  },
+  {
+    label: 'burner-a',
+    status: 'active',
+    failures: 0,
+    error: null,
+    requests: 1120,
+    tokens: 402_119,
+    lastUsedMinsAgo: 6,
+  },
+  {
+    label: 'burner-b',
+    status: 'active',
+    failures: 0,
+    error: null,
+    requests: 998,
+    tokens: 371_540,
+    lastUsedMinsAgo: 11,
+  },
+  {
+    label: 'trial-07',
+    status: 'cooling',
+    failures: 2,
+    error: RATE_LIMIT_ERROR,
+    requests: 640,
+    tokens: 210_775,
+    lastUsedMinsAgo: 1,
+    cooldownSecs: 47,
+  },
+  {
+    label: 'trial-08',
+    status: 'cooling',
+    failures: 3,
+    error: RATE_LIMIT_ERROR,
+    requests: 512,
+    tokens: 188_402,
+    lastUsedMinsAgo: 3,
+    cooldownSecs: 121,
+  },
+  {
+    label: 'trial-09',
+    status: 'cooling',
+    failures: 1,
+    error: UPSTREAM_ERROR,
+    requests: 233,
+    tokens: 74_010,
+    lastUsedMinsAgo: 4,
+    cooldownSecs: 12,
+  },
+  {
+    label: 'expired-x',
+    status: 'dead',
+    failures: 8,
+    error: CREDIT_ERROR,
+    requests: 15_004,
+    tokens: 6_220_910,
+    lastUsedMinsAgo: 1440,
+  },
+  {
+    label: 'revoked-y',
+    status: 'dead',
+    failures: 5,
+    error: REVOKED_ERROR,
+    requests: 82,
+    tokens: 21_004,
+    lastUsedMinsAgo: 4320,
+  },
+  {
+    label: 'paused-manual',
+    status: 'disabled',
+    failures: 0,
+    error: null,
+    requests: 2211,
+    tokens: 890_233,
+    lastUsedMinsAgo: 180,
+  },
+  {
+    label: '',
+    status: 'disabled',
+    failures: 0,
+    error: CONNECT_ERROR,
+    requests: 47,
+    tokens: 9821,
+    lastUsedMinsAgo: 2880,
+  },
+];
+
+const STATUS_CYCLE: readonly KeyStatus[] = [
+  'active',
+  'active',
+  'active',
+  'cooling',
+  'dead',
+  'disabled',
+];
+
+/**
+ * Builds the key pool. The first 12 are the hand-written specs above, which
+ * cover every KeyStatus with realistic errors. Beyond that (used to stress the
+ * virtualized table at 500 rows) keys are generated procedurally.
+ */
+function buildSeedKeys(
+  rng: () => number,
+  now: number,
+  count: number,
+): ApiKey[] {
+  const keys: ApiKey[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const spec = SEED_SPECS[index];
+    const plaintext = `sk-or-v1-${randomHex(rng, 64)}`;
+    if (spec !== undefined) {
+      keys.push({
+        id: uuid(rng),
+        label: spec.label,
+        keyMasked: maskKey(plaintext),
+        status: spec.status,
+        cooldownUntil:
+          spec.status === 'cooling' && spec.cooldownSecs !== undefined
+            ? new Date(now + spec.cooldownSecs * 1000).toISOString()
+            : null,
+        consecutiveFailures: spec.failures,
+        lastError: spec.error,
+        lastUsedAt: new Date(now - spec.lastUsedMinsAgo * 60_000).toISOString(),
+        totalRequests: spec.requests,
+        totalTokens: spec.tokens,
+        createdAt: new Date(now - (30 - index) * 86_400_000).toISOString(),
+      });
+      continue;
+    }
+    const status = pick(rng, STATUS_CYCLE);
+    keys.push({
+      id: uuid(rng),
+      label: rng() > 0.6 ? `pool-${String(index).padStart(3, '0')}` : '',
+      keyMasked: maskKey(plaintext),
+      status,
+      cooldownUntil:
+        status === 'cooling'
+          ? new Date(now + randomInt(rng, 5, 900) * 1000).toISOString()
+          : null,
+      consecutiveFailures: status === 'active' ? 0 : randomInt(rng, 1, 6),
+      lastError:
+        status === 'active'
+          ? null
+          : pick(rng, [
+              RATE_LIMIT_ERROR,
+              CREDIT_ERROR,
+              REVOKED_ERROR,
+              UPSTREAM_ERROR,
+            ]),
+      lastUsedAt: new Date(
+        now - randomInt(rng, 1, 20_000) * 60_000,
+      ).toISOString(),
+      totalRequests: randomInt(rng, 0, 9000),
+      totalTokens: randomInt(rng, 0, 3_000_000),
+      createdAt: new Date(
+        now - randomInt(rng, 1, 60) * 86_400_000,
+      ).toISOString(),
+    });
+  }
+  return keys;
+}
+
+/**
+ * Builds the chain of keys a request burned, ending with `finalId`.
+ *
+ * The retried keys must be *distinct* from each other and from the final one:
+ * the proxy rotates to a different key on each retry, so a chain that repeats
+ * an id is not a state the real backend can produce, and it makes the "keys
+ * tried" list in the UI look broken.
+ */
+function buildAttemptChain(
+  rng: () => number,
+  pool: readonly ApiKey[],
+  finalId: string,
+  retryCount: number,
+): string[] {
+  const used = new Set<string>([finalId]);
+  const chain: string[] = [];
+  const candidates = pool.filter((k) => k.id !== finalId);
+
+  for (let i = 0; i < retryCount && chain.length < candidates.length; i += 1) {
+    // Rejection-sample a key not already in the chain.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const candidate = pick(rng, candidates);
+      if (!used.has(candidate.id)) {
+        used.add(candidate.id);
+        chain.push(candidate.id);
+        break;
+      }
+    }
+  }
+
+  return [...chain, finalId];
+}
+
+/** Derives the v2 failure fields from an upstream status code. */
+function upstreamFailure(code: number): {
+  origin: RequestOrigin;
+  errorKind: ErrorKind;
+  error: string;
+} {
+  const error =
+    code === 429
+      ? RATE_LIMIT_ERROR
+      : code === 402
+        ? CREDIT_ERROR
+        : code === 401
+          ? REVOKED_ERROR
+          : code === 403
+            ? MODERATION_ERROR
+            : UPSTREAM_ERROR;
+  return { origin: 'upstream', errorKind: 'upstreamStatus', error };
+}
+
+/**
+ * Maps an upstream status to what it does to the key, per CONTRACT.md §2.2.
+ *
+ * `403` deliberately does NOT kill the key. OpenRouter returns 403 for content
+ * moderation, which is a property of the *request*, not the key — treating it
+ * as a revocation lets one bad prompt burn `retryMax` keys, and dead keys never
+ * auto-recover. Genuine revocation arrives as 401. Anything not listed leaves
+ * the key untouched.
+ */
+export function keyVerdict(
+  code: number,
+): 'dead' | 'coolRateLimit' | 'coolServer' | 'none' {
+  switch (code) {
+    case 401:
+    case 402:
+      return 'dead';
+    case 429:
+      return 'coolRateLimit';
+    case 408:
+    case 500:
+    case 502:
+    case 503:
+    case 504:
+      return 'coolServer';
+    default:
+      // 400, 403, 404, 413, 422, 3xx, 501, 505, 507 ... — the request's fault.
+      return 'none';
+  }
+}
+
+function buildSeedLogs(
+  rng: () => number,
+  keys: ApiKey[],
+  now: number,
+  count: number,
+  /** When true every seeded request is a router rejection — the history a
+   *  misconfigured client actually leaves behind. */
+  misrouted = false,
+): RequestLog[] {
+  const logs: RequestLog[] = [];
+  let lastTs = new Date(now).toISOString();
+  for (let i = 0; i < count; i += 1) {
+    const key = pick(rng, keys);
+    const canonical = pick(rng, ENDPOINTS);
+    const isModels = canonical === '/v1/models';
+    const roll = rng();
+    // Occasionally reuse the previous timestamp. Two requests landing in the
+    // same millisecond is ordinary under load, and it is exactly the case that
+    // broke `ts <` pagination — so the seed has to actually produce it.
+    const reuseTs = i > 0 && rng() < 0.06;
+    if (!reuseTs) {
+      lastTs = new Date(now - i * randomInt(rng, 3_000, 30_000)).toISOString();
+    }
+    const ts = lastTs;
+
+    // Router rejections are produced before the forwarding core runs, so they
+    // carry an arbitrary path and no key at all.
+    if (misrouted || roll >= 0.995) {
+      const bad = pick(rng, MISROUTED);
+      // One draw, used for both: §3.1 pins totalMs === latencyMs until Phase 10.
+      const routerLatency = randomInt(rng, 0, 3);
+      logs.push({
+        id: uuid(rng),
+        ts,
+        endpoint: bad.path,
+        method: bad.method,
+        model: null,
+        keyId: null,
+        keyMasked: null,
+        attemptedKeyIds: [],
+        origin: 'proxy',
+        errorKind: 'notRouted',
+        statusCode: null,
+        clientStatus: bad.path === '/v1/models' ? 405 : 404,
+        latencyMs: routerLatency,
+        totalMs: routerLatency,
+        streamed: false,
+        promptTokens: null,
+        completionTokens: null,
+        retryCount: 0,
+        error: NOT_ROUTED_ERROR,
+      });
+      continue;
+    }
+
+    const endpoint: string = canonical;
+
+    let statusCode: number | null;
+    let clientStatus: number;
+    let origin: RequestOrigin;
+    let errorKind: ErrorKind;
+    let error: string | null;
+    let retryCount = 0;
+
+    if (roll < 0.84) {
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = null;
+      error = null;
+      retryCount = rng() > 0.9 ? 1 : 0;
+    } else if (roll < 0.93) {
+      // Upstream said no: statusCode === clientStatus, body passed through.
+      const code = pick(rng, [429, 402, 401, 403, 502, 503]);
+      const f = upstreamFailure(code);
+      statusCode = code;
+      clientStatus = code;
+      origin = f.origin;
+      errorKind = f.errorKind;
+      error = f.error;
+      retryCount = randomInt(rng, 0, 2);
+    } else if (roll < 0.945) {
+      // §1 retry-exhaustion relay: every key was rate-limited, but we DID get
+      // real responses, so the last one is forwarded verbatim rather than
+      // replaced by a synthetic 502. The burn survives in retryCount /
+      // attemptedKeyIds, which says more than a 502 ever could.
+      statusCode = 429;
+      clientStatus = 429;
+      origin = 'upstream';
+      errorKind = 'upstreamStatus';
+      error = RATE_LIMIT_ERROR;
+      retryCount = 3;
+    } else if (roll < 0.96) {
+      // A single attempt that never reached a head — connectFailed, not
+      // retriesExhausted, which requires more than one try (§1).
+      statusCode = null;
+      clientStatus = 502;
+      origin = 'proxy';
+      errorKind = 'connectFailed';
+      error = CONNECT_ERROR;
+      retryCount = 1;
+    } else if (roll < 0.965) {
+      // Several attempts, none of which reached a response head. Only here is
+      // `statusCode: null` honest.
+      statusCode = null;
+      clientStatus = 502;
+      origin = 'proxy';
+      errorKind = 'retriesExhausted';
+      error = RETRIES_ERROR;
+      retryCount = 3;
+    } else if (roll < 0.978) {
+      // Proxy rejected the request itself; never reached upstream.
+      statusCode = null;
+      clientStatus = 413;
+      origin = 'proxy';
+      errorKind = 'badRequest';
+      error = BAD_REQUEST_ERROR;
+      retryCount = 0;
+    } else if (roll < 0.99) {
+      // Head was 200 and the body then died. Everything looks like a success
+      // except errorKind — which is exactly why the field exists.
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = 'streamTruncated';
+      error = TRUNCATED_ERROR;
+      retryCount = 0;
+    } else {
+      statusCode = null;
+      clientStatus = 503;
+      origin = 'proxy';
+      errorKind = 'noKeys';
+      error = NO_KEYS_ERROR;
+      retryCount = 0;
+    }
+
+    const ok = errorKind === null;
+    const truncated = errorKind === 'streamTruncated';
+    // These two never reach a key at all: the pool was empty, or the proxy
+    // rejected the request before selecting one.
+    const keyless = errorKind === 'noKeys' || errorKind === 'badRequest';
+    const attempted = keyless
+      ? []
+      : buildAttemptChain(rng, keys, key.id, retryCount);
+    const latencyMs =
+      ok || truncated ? randomInt(rng, 180, 4200) : randomInt(rng, 40, 900);
+
+    logs.push({
+      id: uuid(rng),
+      ts,
+      endpoint,
+      method: METHOD_FOR[canonical],
+      model: isModels ? null : pick(rng, MODELS),
+      keyId: keyless ? null : key.id,
+      keyMasked: keyless ? null : key.keyMasked,
+      attemptedKeyIds: attempted,
+      origin,
+      errorKind,
+      statusCode,
+      clientStatus,
+      latencyMs,
+      // Identically equal to latencyMs before Phase 10 (§3.1).
+      totalMs: latencyMs,
+      streamed: (ok || truncated) && !isModels && rng() > 0.35,
+      promptTokens: ok && !isModels ? randomInt(rng, 40, 8000) : null,
+      completionTokens: ok && !isModels ? randomInt(rng, 10, 2400) : null,
+      retryCount,
+      error,
+    });
+  }
+  // Newest first.
+  return logs.sort((a, b) => b.ts.localeCompare(a.ts));
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  port: 3100,
+  upstreamBase: 'https://openrouter.ai/api',
+  rotation: 'roundRobin',
+  retryMax: 3,
+  retryBudgetSecs: 20,
+  cooldownRateLimitSecs: 60,
+  cooldownServerErrorSecs: 15,
+  probeIntervalSecs: 60,
+  autostartServer: true,
+  launchAtLogin: false,
+};
+
+/**
+ * A log is an error iff the contract's discriminator says so. Never infer this
+ * from `error` free text or from a status code (§3.1).
+ */
+export function isErrorLog(log: RequestLog): boolean {
+  return log.errorKind !== null;
+}
+
+// ---------------------------------------------------------------------------
+// Mock state + event bus
+// ---------------------------------------------------------------------------
+
+type Handler = (payload: never) => void;
+
+export interface MockOptions {
+  /** Set false in tests so the emitter does not fire during assertions. */
+  liveEvents?: boolean;
+  /** Set 0 in tests to remove artificial latency. */
+  latency?: number;
+  seed?: number;
+  logCount?: number;
+  /** Number of keys to seed. Bump to stress the virtualized table. */
+  keyCount?: number;
+  /**
+   * Milliseconds to hold a streamed request open between `request:started` and
+   * `request:done`.
+   *
+   * 0 (the default) reproduces the pre-Phase-10 transitional behaviour that
+   * §3.3 describes: both events fire back-to-back at the response head. Set it
+   * positive to preview the Phase 10 shape, where `done` lands at end-of-stream
+   * — which is the only way to actually see the in-flight UI before Phase 10
+   * exists. The contract says to build for the final shape now, so this makes
+   * that shape observable rather than merely unit-tested.
+   */
+  streamDelayMs?: number;
+  /**
+   * Simulate a client pointed at the wrong base URL: every request lands on a
+   * path the proxy does not serve, producing a stream of `notRouted` logs.
+   * This is the scenario §3.1 says the field exists for — without it the
+   * Dashboard reads as "no traffic" when traffic is in fact 100% rejected.
+   */
+  misrouted?: boolean;
+}
+
+export function createMockIpc(options: MockOptions = {}): IpcApi {
+  const {
+    liveEvents = true,
+    latency = 1,
+    seed = 20260728,
+    logCount = 200,
+    keyCount = 12,
+    streamDelayMs = 0,
+    misrouted = false,
+  } = options;
+
+  const rng = makeRng(seed);
+  const now = Date.now();
+
+  let keys = buildSeedKeys(rng, now, keyCount);
+  let logs = buildSeedLogs(rng, keys, now, logCount, misrouted);
+  let settings: Settings = { ...DEFAULT_SETTINGS };
+  let running = true;
+  let startedAt = now - 4 * 3600 * 1000;
+  let serverLastError: string | null = null;
+
+  const listeners = new Map<IpcEventName, Set<Handler>>();
+
+  function emit<E extends IpcEventName>(event: E, payload: IpcEventMap[E]) {
+    const set = listeners.get(event);
+    if (!set) return;
+    for (const handler of set) {
+      (handler as (p: IpcEventMap[E]) => void)(payload);
+    }
+  }
+
+  function lag(): Promise<void> {
+    if (latency <= 0) return Promise.resolve();
+    return delay(latency * randomInt(rng, 80, 320));
+  }
+
+  function countActive(): number {
+    return keys.filter((k) => k.status === 'active').length;
+  }
+
+  function status(): ServerStatus {
+    return {
+      running,
+      port: settings.port,
+      uptimeSecs: running ? Math.floor((Date.now() - startedAt) / 1000) : 0,
+      totalKeys: keys.length,
+      activeKeys: countActive(),
+      lastError: serverLastError,
+    };
+  }
+
+  function replaceKey(next: ApiKey) {
+    keys = keys.map((k) => (k.id === next.id ? next : k));
+    emit('key:updated', next);
+  }
+
+  // --- background simulation ------------------------------------------------
+
+  function tick() {
+    if (!running) return;
+
+    const usable = keys.filter((k) => k.status === 'active');
+    const ts = new Date().toISOString();
+    const canonical = pick(rng, ENDPOINTS);
+    const endpoint: string = canonical;
+    const isModels = canonical === '/v1/models';
+
+    // A misconfigured client sends *everything* to the wrong path, so this is
+    // a mode rather than an occasional event — that is what makes the
+    // dashboard look dead while traffic is in fact pouring in.
+    const misroutedClient = misrouted ? pick(rng, MISROUTED) : null;
+
+    /**
+     * A failure that never reached an upstream response head. Per §3.3 these
+     * emit `request:done` with NO preceding `request:started`, because keyId /
+     * keyMasked / streamed are unknowable without a head.
+     */
+    const emitKeylessFailure = (
+      errorKind: Extract<ErrorKind, 'noKeys' | 'badRequest'>,
+      clientStatus: number,
+      message: string,
+    ) => {
+      const latencyMs = randomInt(rng, 1, 8);
+      const log: RequestLog = {
+        id: uuid(rng),
+        ts,
+        endpoint,
+        method: METHOD_FOR[canonical],
+        model: isModels ? null : pick(rng, MODELS),
+        keyId: null,
+        keyMasked: null,
+        attemptedKeyIds: [],
+        origin: 'proxy',
+        errorKind,
+        statusCode: null,
+        clientStatus,
+        latencyMs,
+        totalMs: latencyMs,
+        streamed: false,
+        promptTokens: null,
+        completionTokens: null,
+        retryCount: 0,
+        error: message,
+      };
+      logs = [log, ...logs];
+      // NOTE: no `request:started` here, deliberately.
+      emit('request:done', log);
+      emit('server:status', status());
+    };
+
+    /**
+     * A router rejection: the path or method is not one we serve, so axum
+     * turns it away before the forwarding core runs. Like the keyless
+     * failures it emits `done` with no `started`, but it also carries an
+     * arbitrary path rather than a canonical route.
+     */
+    if (misroutedClient !== null) {
+      const latencyMs = randomInt(rng, 0, 3);
+      const log: RequestLog = {
+        id: uuid(rng),
+        ts,
+        endpoint: misroutedClient.path,
+        method: misroutedClient.method,
+        model: null,
+        keyId: null,
+        keyMasked: null,
+        attemptedKeyIds: [],
+        origin: 'proxy',
+        errorKind: 'notRouted',
+        statusCode: null,
+        clientStatus: misroutedClient.path === '/v1/models' ? 405 : 404,
+        latencyMs,
+        totalMs: latencyMs,
+        streamed: false,
+        promptTokens: null,
+        completionTokens: null,
+        retryCount: 0,
+        error: NOT_ROUTED_ERROR,
+      };
+      logs = [log, ...logs];
+      emit('request:done', log);
+      return;
+    }
+
+    // Pool exhausted: the request never leaves the proxy (§1).
+    if (usable.length === 0) {
+      serverLastError = NO_KEYS_ERROR;
+      emitKeylessFailure('noKeys', 503, NO_KEYS_ERROR);
+      return;
+    }
+
+    // The proxy rejects some requests on their own merits, before picking a
+    // key. Also emits `done` with no `started`.
+    if (rng() < 0.03) {
+      emitKeylessFailure('badRequest', 413, BAD_REQUEST_ERROR);
+      return;
+    }
+
+    const key = pick(rng, usable);
+    const roll = rng();
+
+    let statusCode: number | null;
+    let clientStatus: number;
+    let origin: RequestOrigin;
+    let errorKind: ErrorKind;
+    let error: string | null;
+    /** Set when the request chewed through several keys before finishing. */
+    let burnedAllKeys = false;
+
+    if (roll < 0.8) {
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = null;
+      error = null;
+    } else if (roll < 0.83) {
+      // Head arrived 200, body died. Identical to a success on every other
+      // field — errorKind is the only thing that distinguishes it.
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = 'streamTruncated';
+      error = TRUNCATED_ERROR;
+    } else if (roll < 0.92) {
+      const code = pick(rng, [429, 402, 401, 403, 502, 503]);
+      const f = upstreamFailure(code);
+      statusCode = code;
+      clientStatus = code;
+      origin = f.origin;
+      errorKind = f.errorKind;
+      error = f.error;
+    } else if (roll < 0.95) {
+      // §1: every key rate-limited, but real responses came back, so relay the
+      // last one rather than synthesising a 502.
+      statusCode = 429;
+      clientStatus = 429;
+      origin = 'upstream';
+      errorKind = 'upstreamStatus';
+      error = RATE_LIMIT_ERROR;
+      burnedAllKeys = true;
+    } else {
+      statusCode = null;
+      clientStatus = 502;
+      origin = 'proxy';
+      // retriesExhausted needs MORE than one attempt with no head at all;
+      // a single failed attempt is connectFailed (§1).
+      const many = rng() > 0.5;
+      errorKind = many ? 'retriesExhausted' : 'connectFailed';
+      error = many ? RETRIES_ERROR : CONNECT_ERROR;
+      burnedAllKeys = many;
+    }
+
+    const ok = errorKind === null;
+    const truncated = errorKind === 'streamTruncated';
+    /** A head arrived iff upstream actually answered. Gates request:started. */
+    const gotHead = statusCode !== null;
+    const retryCount = burnedAllKeys
+      ? Math.min(3, Math.max(2, usable.length))
+      : ok
+        ? 0
+        : randomInt(rng, 0, 1);
+    const latencyMs =
+      ok || truncated ? randomInt(rng, 180, 3800) : randomInt(rng, 40, 800);
+    const streamed = (ok || truncated) && !isModels && rng() > 0.4;
+
+    const log: RequestLog = {
+      id: uuid(rng),
+      ts,
+      endpoint,
+      method: METHOD_FOR[canonical],
+      model: isModels ? null : pick(rng, MODELS),
+      keyId: key.id,
+      keyMasked: key.keyMasked,
+      attemptedKeyIds: buildAttemptChain(rng, usable, key.id, retryCount),
+      origin,
+      errorKind,
+      statusCode,
+      clientStatus,
+      latencyMs,
+      // Identically equal to latencyMs before Phase 10 (§3.1).
+      totalMs: latencyMs,
+      streamed,
+      promptTokens: ok && !isModels ? randomInt(rng, 40, 6000) : null,
+      completionTokens: ok && !isModels ? randomInt(rng, 10, 1800) : null,
+      retryCount,
+      error,
+    };
+
+    // §3.3: `request:started` fires only once an upstream response head
+    // exists. connectFailed / retriesExhausted never got one, so they emit
+    // `done` alone, exactly like the keyless failures above.
+    if (gotHead) {
+      emit('request:started', {
+        id: log.id,
+        ts: log.ts,
+        endpoint: log.endpoint,
+        model: log.model,
+        keyId: log.keyId,
+        keyMasked: log.keyMasked,
+        streamed: log.streamed,
+      });
+    }
+
+    const tokens = (log.promptTokens ?? 0) + (log.completionTokens ?? 0);
+
+    if (ok || truncated) {
+      // §2.2 keys off the *status code*, and a truncated stream still had a
+      // 2xx head, so it clears the failure counter exactly like a success.
+      // The request is still logged as a failure — the key just isn't blamed
+      // for the connection dropping halfway through.
+      replaceKey({
+        ...key,
+        consecutiveFailures: 0,
+        lastUsedAt: ts,
+        totalRequests: key.totalRequests + 1,
+        totalTokens: key.totalTokens + tokens,
+      });
+    } else if (origin === 'upstream') {
+      // Only an upstream verdict says anything about the key, and only for
+      // some codes (§2.2). A proxy-origin failure (could not connect) is not
+      // the key's fault — punishing it would blacklist the whole pool during a
+      // network outage.
+      const verdict = keyVerdict(statusCode ?? 0);
+      if (verdict === 'none') {
+        // The request's fault, not the key's. Count the use, nothing more.
+        replaceKey({
+          ...key,
+          lastUsedAt: ts,
+          totalRequests: key.totalRequests + 1,
+        });
+      } else {
+        const nextStatus: KeyStatus = verdict === 'dead' ? 'dead' : 'cooling';
+        const cooldownSecs =
+          verdict === 'coolRateLimit'
+            ? settings.cooldownRateLimitSecs
+            : settings.cooldownServerErrorSecs;
+        replaceKey({
+          ...key,
+          status: nextStatus,
+          cooldownUntil:
+            verdict === 'dead'
+              ? null
+              : new Date(Date.now() + cooldownSecs * 1000).toISOString(),
+          consecutiveFailures: key.consecutiveFailures + 1,
+          lastError: error,
+          lastUsedAt: ts,
+          totalRequests: key.totalRequests + 1,
+        });
+        emit('server:status', status());
+      }
+    } else {
+      replaceKey({
+        ...key,
+        lastUsedAt: ts,
+        totalRequests: key.totalRequests + 1,
+      });
+    }
+
+    logs = [log, ...logs];
+    if (logs.length > 2000) logs = logs.slice(0, 2000);
+
+    // With streamDelayMs set, a streamed request stays open between the two
+    // events, which is the Phase 10 shape. At 0 they fire back-to-back, which
+    // is the documented pre-Phase-10 transitional behaviour.
+    if (streamDelayMs > 0 && gotHead && log.streamed) {
+      window.setTimeout(() => emit('request:done', log), streamDelayMs);
+    } else {
+      emit('request:done', log);
+    }
+  }
+
+  /** Expire cooldowns whose deadline has passed, as the probe loop would. */
+  function expireCooldowns() {
+    const nowMs = Date.now();
+    for (const key of keys) {
+      if (key.status !== 'cooling' || key.cooldownUntil === null) continue;
+      if (new Date(key.cooldownUntil).getTime() > nowMs) continue;
+      if (rng() > 0.25) {
+        replaceKey({
+          ...key,
+          status: 'active',
+          cooldownUntil: null,
+          consecutiveFailures: 0,
+          lastError: null,
+        });
+      } else {
+        const prev = Math.max(
+          settings.cooldownServerErrorSecs,
+          settings.cooldownRateLimitSecs,
+        );
+        const doubled = Math.min(prev * 2, 30 * 60);
+        replaceKey({
+          ...key,
+          cooldownUntil: new Date(Date.now() + doubled * 1000).toISOString(),
+          consecutiveFailures: key.consecutiveFailures + 1,
+        });
+      }
+      emit('server:status', status());
+    }
+  }
+
+  if (liveEvents && typeof window !== 'undefined') {
+    window.setInterval(tick, 2600);
+    window.setInterval(expireCooldowns, 3000);
+  }
+
+  // --- IpcApi implementation ------------------------------------------------
+
+  return {
+    async serverStatus() {
+      await lag();
+      return status();
+    },
+
+    async serverStart() {
+      await lag();
+      if (!running) {
+        running = true;
+        startedAt = Date.now();
+        serverLastError = null;
+      }
+      const next = status();
+      emit('server:status', next);
+      return next;
+    },
+
+    async serverStop() {
+      await lag();
+      running = false;
+      const next = status();
+      emit('server:status', next);
+      return next;
+    },
+
+    async keysList() {
+      await lag();
+      return keys.map((k) => ({ ...k }));
+    },
+
+    async keysAddBulk(args: KeysAddBulkArgs): Promise<BulkImportResult> {
+      await lag();
+      const parsed = parseKeys(args.raw);
+
+      // The real backend dedupes against plaintext it holds. The mock has no
+      // plaintext for seeded keys, so it dedupes on the derived mask instead —
+      // same observable behaviour for the UI.
+      const existingMasks = new Set(keys.map((k) => k.keyMasked));
+      const added: string[] = [];
+      let duplicatesExisting = 0;
+
+      for (const plaintext of parsed.valid) {
+        const masked = maskKey(plaintext);
+        if (existingMasks.has(masked)) {
+          duplicatesExisting += 1;
+          continue;
+        }
+        existingMasks.add(masked);
+        const key: ApiKey = {
+          id: uuid(rng),
+          label: '',
+          keyMasked: masked,
+          status: 'active',
+          cooldownUntil: null,
+          consecutiveFailures: 0,
+          lastError: null,
+          lastUsedAt: null,
+          totalRequests: 0,
+          totalTokens: 0,
+          createdAt: new Date().toISOString(),
+        };
+        keys = [...keys, key];
+        added.push(key.id);
+        emit('key:updated', key);
+      }
+
+      emit('server:status', status());
+      return {
+        added,
+        duplicatesInPaste: parsed.duplicatesInPaste,
+        duplicatesExisting,
+        invalid: parsed.invalid,
+      };
+    },
+
+    async keysDelete(args: KeysDeleteArgs) {
+      await lag();
+      const doomed = new Set(args.ids);
+      keys = keys.filter((k) => !doomed.has(k.id));
+      logs = logs.map((log) =>
+        log.keyId !== null && doomed.has(log.keyId)
+          ? { ...log, keyId: null }
+          : log,
+      );
+      emit('server:status', status());
+    },
+
+    async keysSetEnabled(args: KeysSetEnabledArgs) {
+      await lag();
+      const target = keys.find((k) => k.id === args.id);
+      if (!target) throw new Error('That key no longer exists.');
+      const next: ApiKey = {
+        ...target,
+        status: args.enabled ? 'active' : 'disabled',
+        cooldownUntil: args.enabled ? target.cooldownUntil : null,
+      };
+      replaceKey(next);
+      emit('server:status', status());
+      return next;
+    },
+
+    async keysSetLabel(args: KeysSetLabelArgs) {
+      await lag();
+      const target = keys.find((k) => k.id === args.id);
+      if (!target) throw new Error('That key no longer exists.');
+      const next: ApiKey = { ...target, label: args.label };
+      replaceKey(next);
+      return next;
+    },
+
+    async keysProbe(args: KeysProbeArgs) {
+      const targets =
+        args.ids === undefined
+          ? keys.map((k) => k.id)
+          : args.ids.filter((id) => keys.some((k) => k.id === id));
+
+      const results: ApiKey[] = [];
+      // §3.3 makes a per-key `key:updated` during a probe a hard guarantee,
+      // not just an emit at the end. replaceKey does that as each resolves.
+      for (const id of targets) {
+        await lag();
+        const target = keys.find((k) => k.id === id);
+        if (!target) continue;
+        const roll = rng();
+        let next: ApiKey;
+        if (roll > 0.22) {
+          next = {
+            ...target,
+            status: 'active',
+            cooldownUntil: null,
+            consecutiveFailures: 0,
+            lastError: null,
+          };
+        } else if (roll > 0.08) {
+          next = {
+            ...target,
+            status: 'cooling',
+            cooldownUntil: new Date(
+              Date.now() + settings.cooldownRateLimitSecs * 1000,
+            ).toISOString(),
+            consecutiveFailures: target.consecutiveFailures + 1,
+            lastError: RATE_LIMIT_ERROR,
+          };
+        } else {
+          next = {
+            ...target,
+            status: 'dead',
+            cooldownUntil: null,
+            consecutiveFailures: target.consecutiveFailures + 1,
+            lastError: CREDIT_ERROR,
+          };
+        }
+        replaceKey(next);
+        results.push(next);
+      }
+
+      emit('server:status', status());
+      return results;
+    },
+
+    async settingsGet() {
+      await lag();
+      return { ...settings };
+    },
+
+    async settingsUpdate(patch: Partial<Settings>) {
+      await lag();
+      if (
+        patch.port !== undefined &&
+        (patch.port < 1024 || patch.port > 65535)
+      ) {
+        throw new Error('Port must be between 1024 and 65535.');
+      }
+      settings = { ...settings, ...patch };
+      emit('server:status', status());
+      return { ...settings };
+    },
+
+    async logsList(args: LogsListArgs): Promise<LogsListResult> {
+      await lag();
+      let filtered = logs;
+      if (args.endpoint !== undefined) {
+        filtered = filtered.filter((l) => l.endpoint === args.endpoint);
+      }
+      // §3.2: the correct axis for isolating one failure kind.
+      //
+      // A plain equality check on an optional field, NOT a `key in args` test.
+      // `in` distinguishes absent from explicit-null in JS, but Rust's
+      // Option<T> collapses both to None — so the mock would behave one way
+      // and the real backend another, with nothing going red. `'success'` is
+      // the serialisable stand-in for null (ErrorKindFilter).
+      if (args.errorKind !== undefined) {
+        const wanted: ErrorKind =
+          args.errorKind === 'success' ? null : args.errorKind;
+        filtered = filtered.filter((l) => l.errorKind === wanted);
+      }
+      if (args.onlyErrors === true) {
+        filtered = filtered.filter(isErrorLog);
+      }
+
+      // Cursor pagination (§3.2). The cursor is OPAQUE: it encodes ts AND id,
+      // and resumes by locating that exact row. Paging on `ts <` alone drops
+      // the second of any two rows sharing a timestamp, which is the bug the
+      // contract cites. Encoding it means a frontend that tried to synthesise
+      // a cursor from a bare `ts` would fail loudly here instead of silently
+      // skipping rows.
+      const cursor = args.before;
+      let from = 0;
+      if (cursor !== undefined) {
+        const decoded = decodeCursor(cursor);
+        if (decoded === null) {
+          throw new Error(
+            'Malformed logs cursor. Pass back the nextBefore you were given, unmodified.',
+          );
+        }
+        const at = filtered.findIndex((l) => l.id === decoded.id);
+        if (at !== -1) {
+          from = at + 1;
+        } else {
+          // The cursor row was filtered out or deleted since. Fall back to the
+          // timestamp, including ties, so nothing is skipped.
+          const i = filtered.findIndex((l) => l.ts <= decoded.ts);
+          from = i === -1 ? filtered.length : i;
+        }
+      }
+
+      const items = filtered.slice(from, from + args.limit);
+      const last = items.at(-1);
+      const hasMore = from + items.length < filtered.length;
+
+      return {
+        items,
+        total: filtered.length,
+        nextBefore:
+          hasMore && last !== undefined ? encodeCursor(last.ts, last.id) : null,
+      };
+    },
+
+    async usageSummary(args: UsageSummaryArgs): Promise<UsageSummary> {
+      await lag();
+      const from = new Date(args.rangeFrom).getTime();
+      const to = new Date(args.rangeTo).getTime();
+      const inRange = logs.filter((l) => {
+        const t = new Date(l.ts).getTime();
+        return t >= from && t <= to;
+      });
+
+      const byKeyMap = new Map<string, UsageByKey>();
+      const byModelMap = new Map<string, UsageByModel>();
+      let totalTokens = 0;
+      let errors = 0;
+
+      for (const log of inRange) {
+        const tokens = (log.promptTokens ?? 0) + (log.completionTokens ?? 0);
+        totalTokens += tokens;
+        if (isErrorLog(log)) errors += 1;
+
+        if (log.keyId !== null) {
+          const entry = byKeyMap.get(log.keyId) ?? {
+            keyId: log.keyId,
+            keyMasked: log.keyMasked ?? '(deleted)',
+            requests: 0,
+            tokens: 0,
+          };
+          entry.requests += 1;
+          entry.tokens += tokens;
+          byKeyMap.set(log.keyId, entry);
+        }
+
+        if (log.model !== null) {
+          const entry = byModelMap.get(log.model) ?? {
+            model: log.model,
+            requests: 0,
+            tokens: 0,
+          };
+          entry.requests += 1;
+          entry.tokens += tokens;
+          byModelMap.set(log.model, entry);
+        }
+      }
+
+      return {
+        rangeFrom: args.rangeFrom,
+        rangeTo: args.rangeTo,
+        totalRequests: inRange.length,
+        totalTokens,
+        errorRate: inRange.length === 0 ? 0 : errors / inRange.length,
+        byKey: [...byKeyMap.values()].sort((a, b) => b.requests - a.requests),
+        byModel: [...byModelMap.values()].sort(
+          (a, b) => b.requests - a.requests,
+        ),
+      };
+    },
+
+    async listen<E extends IpcEventName>(
+      event: E,
+      handler: (payload: IpcEventMap[E]) => void,
+    ): Promise<UnlistenFn> {
+      const set = listeners.get(event) ?? new Set<Handler>();
+      set.add(handler as Handler);
+      listeners.set(event, set);
+      return () => {
+        set.delete(handler as Handler);
+      };
+    },
+  };
+}
