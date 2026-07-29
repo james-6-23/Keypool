@@ -1,0 +1,204 @@
+//! SQLite persistence — Phase 4.
+//!
+//! Scope is storage and key CRUD. Rotation, cooldown transitions and probing
+//! are Phase 5-7 and deliberately absent: nothing in here ever *changes* a
+//! key's status on its own. It reads what is stored and writes what it is told.
+//!
+//! # Why the connection is a plain `Mutex`, not a pool or a writer task
+//!
+//! `rusqlite` is synchronous, and [`crate::proxy::RequestObserver::on_request`]
+//! is a sync method called from an async handler, so a write does briefly
+//! occupy the runtime worker. That is a deliberate trade:
+//!
+//! * a background writer thread would drop pending rows on shutdown, and the
+//!   rows most worth keeping are the failures;
+//! * fire-and-forget `spawn_blocking` would make every test racy, because a
+//!   request could finish before its log lands;
+//! * this is a loopback tool for one person, with WAL enabled and inserts of a
+//!   few hundred bytes.
+//!
+//! If concurrency ever grows enough for this to matter, the fix is a bounded
+//! channel to a dedicated writer plus an explicit flush on shutdown — not a
+//! pool, since SQLite serialises writers regardless.
+
+mod keys;
+mod logs;
+mod observer;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::Connection;
+
+use crate::{Error, Result};
+
+pub use keys::{probe_backoff, DbKeySource, MAX_PROBE_BACKOFF};
+pub use logs::{LogPage, LogQuery};
+pub use observer::SqliteObserver;
+
+/// Forward-only. To change the schema, append a new entry; never edit an
+/// existing one, because it has already run on the owner's machine.
+const MIGRATIONS: &[&str] = &[
+    // v1 — Phase 4.
+    r#"
+    CREATE TABLE keys (
+        id                   TEXT PRIMARY KEY,
+        -- Plaintext. The DB file is the trust boundary; `mask_key` is applied
+        -- at every boundary above this one (CONTRACT.md §3.1).
+        secret               TEXT NOT NULL UNIQUE,
+        label                TEXT NOT NULL DEFAULT '',
+        status               TEXT NOT NULL,
+        cooldown_until       TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        last_error           TEXT,
+        last_used_at         TEXT,
+        total_requests       INTEGER NOT NULL DEFAULT 0,
+        total_tokens         INTEGER NOT NULL DEFAULT 0,
+        created_at           TEXT NOT NULL
+    );
+
+    CREATE TABLE requests (
+        id                TEXT PRIMARY KEY,
+        ts                TEXT NOT NULL,
+        endpoint          TEXT NOT NULL,
+        model             TEXT,
+        key_id            TEXT,
+        key_masked        TEXT,
+        -- JSON array. Normalising this into a join table would buy nothing:
+        -- it is only ever read back whole, with its ordering intact.
+        attempted_key_ids TEXT NOT NULL,
+        origin            TEXT NOT NULL,
+        error_kind        TEXT,
+        status_code       INTEGER,
+        client_status     INTEGER NOT NULL,
+        latency_ms        INTEGER NOT NULL,
+        total_ms          INTEGER NOT NULL,
+        streamed          INTEGER NOT NULL,
+        prompt_tokens     INTEGER,
+        completion_tokens INTEGER,
+        retry_count       INTEGER NOT NULL,
+        error             TEXT
+    );
+
+    -- Matches the cursor ordering in `logs_list` exactly; see `logs.rs`.
+    CREATE INDEX idx_requests_ts ON requests (ts DESC, id DESC);
+    "#,
+    // v2 — contract v3.3. `method` is needed to tell a 405 from a 404, and
+    // router rejections now produce rows too. Existing rows predate the column;
+    // the default keeps them readable rather than forcing a backfill guess.
+    r#"
+    ALTER TABLE requests ADD COLUMN method TEXT NOT NULL DEFAULT '';
+    "#,
+];
+
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        if let Some(dir) = path.as_ref().parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir).map_err(|e| {
+                    Error::Config(format!("could not create the data directory: {e}"))
+                })?;
+            }
+        }
+        Self::from_connection(Connection::open(path)?)
+    }
+
+    /// A private database that vanishes with the `Store`. Used by the tests.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self> {
+        // WAL lets a reader run while a writer commits, which is what keeps the
+        // brief lock in `on_request` from stalling a concurrent `logs_list`.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        // Rather than failing instantly on a locked database.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// A poisoned mutex means another thread panicked mid-write. The connection
+    /// itself is still usable and the alternative is refusing to serve, so we
+    /// take the guard and carry on.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let applied: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied as usize) {
+        conn.execute_batch(sql)?;
+        // `pragma_update` will not accept a bound parameter here, and `i` is a
+        // loop index over a const array, so the format is not injectable.
+        conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+    }
+    Ok(())
+}
+
+/// Fixed-width RFC3339 with nanosecond precision and a `Z` suffix.
+///
+/// The width matters: `logs_list` pages by comparing these as **strings**, so
+/// lexicographic order has to equal chronological order. Chrono's default
+/// `to_rfc3339` trims trailing zeros from the fraction, which breaks that.
+/// Anything that writes a timestamp into the database must come through here.
+pub(crate) fn encode_ts(ts: DateTime<Utc>) -> String {
+    ts.to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
+pub(crate) fn decode_ts(raw: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|e| Error::Config(format!("corrupt timestamp {raw:?} in the database: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_idempotent_across_reopens() {
+        let dir = tempdir();
+        let path = dir.join("orp.sqlite");
+        for _ in 0..3 {
+            Store::open(&path).expect("reopen must be a no-op");
+        }
+        let conn = Connection::open(&path).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn timestamps_sort_lexicographically() {
+        // The property `logs_list`'s cursor depends on. A default `to_rfc3339`
+        // would emit ".1Z" and ".01Z", which compare the wrong way round.
+        let a = encode_ts(DateTime::from_timestamp(1, 100_000_000).unwrap());
+        let b = encode_ts(DateTime::from_timestamp(1, 10_000_000).unwrap());
+        assert!(b < a, "{b} should sort before {a}");
+        assert_eq!(a.len(), b.len(), "widths must match: {a} vs {b}");
+    }
+
+    #[test]
+    fn timestamps_round_trip() {
+        let now = Utc::now();
+        assert_eq!(decode_ts(&encode_ts(now)).unwrap(), now);
+    }
+
+    pub(crate) fn tempdir() -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("orp-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+}

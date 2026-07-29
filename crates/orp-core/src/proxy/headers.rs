@@ -1,0 +1,249 @@
+//! Header rewriting for both directions of the proxy.
+//!
+//! The rules are CONTRACT.md §1. They live here, in one place, so they can be
+//! unit-tested without opening a socket and so there is no second copy to
+//! drift when a new route is added.
+
+use http::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+
+/// Hop-by-hop headers — CONTRACT.md §1 rule 3. These describe the single
+/// connection between two peers rather than the message being carried, so
+/// forwarding them to a *different* peer is a protocol error.
+///
+/// `content-length` is in the list on purpose: the outgoing client recomputes
+/// it from the body we hand over, and on the SSE path there is no length to
+/// state at all. `proxy-*` is handled separately as a prefix.
+const HOP_BY_HOP: &[&str] = &[
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "upgrade",
+    "keep-alive",
+    "te",
+    "trailer",
+];
+
+/// Credentials the client sends to *us*. They are meaningless upstream and
+/// must never leak there — CONTRACT.md §1 rule 1. Clients are told to send a
+/// dummy value (`ANTHROPIC_AUTH_TOKEN="dummy"`), so passing it on would at
+/// best fail the request and at worst forward a real key from another service.
+const CLIENT_AUTH: &[&str] = &["authorization", "x-api-key", "api-key"];
+
+/// OpenRouter attribution headers — CONTRACT.md §1 rule 5, marked optional.
+/// Injected only when the client did not set its own, so a caller that wants
+/// its own attribution keeps it.
+const REFERER: HeaderName = HeaderName::from_static("http-referer");
+const TITLE: HeaderName = HeaderName::from_static("x-title");
+
+fn is_hop_by_hop(name: &str) -> bool {
+    HOP_BY_HOP.contains(&name) || name.starts_with("proxy-")
+}
+
+/// `Connection: close, x-internal-thing` marks `x-internal-thing` as
+/// hop-by-hop for this hop too (RFC 9110 §7.6.1). Rare in practice, but a
+/// proxy that ignores it forwards headers the sender explicitly scoped to the
+/// local connection.
+fn connection_tokens(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Client request headers → upstream request headers.
+///
+/// Strip auth, strip hop-by-hop, pass everything else through untouched
+/// (CONTRACT.md §1 rules 1-3), then inject our own `Authorization`.
+pub fn upstream_request_headers(client: &HeaderMap, bearer: &str) -> HeaderMap {
+    let extra = connection_tokens(client);
+    let mut out = HeaderMap::with_capacity(client.len() + 3);
+
+    for (name, value) in client.iter() {
+        let n = name.as_str();
+        if is_hop_by_hop(n) || CLIENT_AUTH.contains(&n) || extra.iter().any(|t| t == n) {
+            continue;
+        }
+        // `append`, not `insert`: a client may legitimately send the same
+        // header twice (`accept`, `cookie`) and collapsing them would change
+        // the request.
+        out.append(name.clone(), value.clone());
+    }
+
+    // A key with a stray newline would be rejected by `HeaderValue`; treat that
+    // as "no auth injected" rather than panicking on a malformed key.
+    if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {bearer}")) {
+        v.set_sensitive(true); // keeps it out of hyper/tracing debug output
+        out.insert(AUTHORIZATION, v);
+    }
+
+    out.entry(REFERER)
+        .or_insert_with(|| HeaderValue::from_static("http://localhost"));
+    out.entry(TITLE)
+        .or_insert_with(|| HeaderValue::from_static("or-proxy"));
+
+    out
+}
+
+/// Upstream response headers → client response headers.
+///
+/// Same hop-by-hop filter. Note this drops `content-length`: hyper recomputes
+/// it for the buffered path, and on the SSE path relaying a length the client
+/// would then wait for is how a stream ends up truncated.
+///
+/// Content coding is *not* touched. `reqwest` is built here without the `gzip`
+/// or `brotli` features, so it hands us the body exactly as it came off the
+/// wire and a relayed `content-encoding` stays true. If anyone ever adds a
+/// compression feature to the workspace manifest, this relay starts lying.
+pub fn client_response_headers(upstream: &HeaderMap) -> HeaderMap {
+    let extra = connection_tokens(upstream);
+    let mut out = HeaderMap::with_capacity(upstream.len());
+
+    for (name, value) in upstream.iter() {
+        let n = name.as_str();
+        if is_hop_by_hop(n) || extra.iter().any(|t| t == n) {
+            continue;
+        }
+        // `append` matters more here than on the request side: `set-cookie` is
+        // routinely repeated and `insert` would keep only the last one.
+        out.append(name.clone(), value.clone());
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn strips_every_client_credential() {
+        let out = upstream_request_headers(
+            &hm(&[
+                ("authorization", "Bearer leaked"),
+                ("x-api-key", "sk-ant-leaked"),
+                ("api-key", "azure-leaked"),
+            ]),
+            "sk-or-v1-real",
+        );
+        assert_eq!(out.get(AUTHORIZATION).unwrap(), "Bearer sk-or-v1-real");
+        assert!(out.get("x-api-key").is_none());
+        assert!(out.get("api-key").is_none());
+    }
+
+    #[test]
+    fn strips_hop_by_hop_and_proxy_prefix() {
+        let out = upstream_request_headers(
+            &hm(&[
+                ("host", "127.0.0.1:3100"),
+                ("connection", "keep-alive"),
+                ("content-length", "42"),
+                ("transfer-encoding", "chunked"),
+                ("upgrade", "h2c"),
+                ("keep-alive", "timeout=5"),
+                ("te", "trailers"),
+                ("trailer", "expires"),
+                ("proxy-authorization", "Basic xxx"),
+                ("proxy-connection", "keep-alive"),
+            ]),
+            "k",
+        );
+        for name in [
+            "host",
+            "connection",
+            "content-length",
+            "transfer-encoding",
+            "upgrade",
+            "keep-alive",
+            "te",
+            "trailer",
+            "proxy-authorization",
+            "proxy-connection",
+        ] {
+            assert!(out.get(name).is_none(), "{name} survived");
+        }
+    }
+
+    #[test]
+    fn passes_ordinary_headers_through_unchanged() {
+        let out = upstream_request_headers(
+            &hm(&[
+                ("content-type", "application/json"),
+                ("accept", "text/event-stream"),
+                ("x-custom", "keep me"),
+            ]),
+            "k",
+        );
+        assert_eq!(out.get("content-type").unwrap(), "application/json");
+        assert_eq!(out.get("accept").unwrap(), "text/event-stream");
+        assert_eq!(out.get("x-custom").unwrap(), "keep me");
+    }
+
+    #[test]
+    fn honours_connection_listed_tokens() {
+        let out = upstream_request_headers(
+            &hm(&[("connection", "close, x-hop-scoped"), ("x-hop-scoped", "n")]),
+            "k",
+        );
+        assert!(out.get("x-hop-scoped").is_none());
+    }
+
+    #[test]
+    fn injects_ranking_headers_but_does_not_override_the_client() {
+        let injected = upstream_request_headers(&hm(&[]), "k");
+        assert_eq!(injected.get("http-referer").unwrap(), "http://localhost");
+        assert_eq!(injected.get("x-title").unwrap(), "or-proxy");
+
+        let kept = upstream_request_headers(&hm(&[("x-title", "my-app")]), "k");
+        assert_eq!(kept.get("x-title").unwrap(), "my-app");
+    }
+
+    #[test]
+    fn response_keeps_repeated_set_cookie() {
+        let out = client_response_headers(&hm(&[
+            ("set-cookie", "a=1"),
+            ("set-cookie", "b=2"),
+            ("content-length", "10"),
+        ]));
+        assert_eq!(out.get_all("set-cookie").iter().count(), 2);
+        assert!(out.get("content-length").is_none());
+    }
+
+    #[test]
+    fn response_drops_framing_headers_but_keeps_content_encoding() {
+        // The integration test can only cover `content-length` here: hyper owns
+        // framing and will not let a mock forge a `transfer-encoding` onto a
+        // response, so response-side stripping of it is pinned at this level.
+        //
+        // `content-encoding` must survive. The body is relayed byte-verbatim,
+        // so dropping the header would hand the client compressed bytes it has
+        // been told are plaintext.
+        let out = client_response_headers(&hm(&[
+            ("transfer-encoding", "chunked"),
+            ("content-length", "10"),
+            ("connection", "keep-alive"),
+            ("content-encoding", "gzip"),
+            ("content-type", "text/event-stream"),
+        ]));
+        assert!(out.get("transfer-encoding").is_none());
+        assert!(out.get("content-length").is_none());
+        assert!(out.get("connection").is_none());
+        assert_eq!(out.get("content-encoding").unwrap(), "gzip");
+        assert_eq!(out.get("content-type").unwrap(), "text/event-stream");
+    }
+}

@@ -41,23 +41,201 @@ pub struct ServerStatus {
     pub last_error: Option<String>,
 }
 
+/// Who to blame for a failure. CONTRACT.md §3.1: the UI branches on this, never
+/// on the free-text `error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestOrigin {
+    Upstream,
+    Proxy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorKind {
+    /// No usable key, so the request was never sent. Client gets 503.
+    NoKeys,
+    /// Burned through `retryMax` keys and still failed. Client gets 502.
+    RetriesExhausted,
+    /// Could not reach the upstream at all (DNS/TLS/timeout). Client gets 502.
+    ConnectFailed,
+    /// The upstream returned an error status, which was relayed verbatim.
+    UpstreamStatus,
+    /// The proxy rejected the request before reaching the upstream (oversized
+    /// body and the like). Distinct from `NoKeys` so that `None` unambiguously
+    /// means success.
+    BadRequest,
+    /// The path/method is not one we serve at all.
+    ///
+    /// Base-URL confusion is the most likely misconfiguration for this proxy —
+    /// `/api` vs `/api/v1`, with Claude Code appending `/v1/messages` itself
+    /// and OpenAI clients appending `/chat/completions` to a base that already
+    /// ends in `/v1`. Those requests are rejected by the router before any
+    /// forwarding happens, so without a log the dashboard shows *no traffic*
+    /// while traffic is in fact arriving and bouncing. Those two readings send
+    /// a user in opposite directions.
+    NotRouted,
+    /// The response head was 200 but the body died partway through.
+    ///
+    /// §2.1 forbids retrying once the stream has started, so this is recorded
+    /// rather than repaired. Without the marker such a request has
+    /// `statusCode == clientStatus == 200` and `origin: Upstream` — identical
+    /// in the log to a request that fully succeeded. v2 fixed the ambiguity
+    /// before the head arrived; this fixes the one in the middle of the body.
+    StreamTruncated,
+}
+
+/// The filter type for `logs_list` — deliberately **not** [`ErrorKind`].
+///
+/// CONTRACT.md §3.2: `errorKind?: ErrorKind` is a trap, because `ErrorKind`
+/// itself includes `null`. "No filter" (absent) and "only successes" (`null`)
+/// then both serialise to JSON `null` and become indistinguishable once they
+/// cross an IPC boundary. Replacing that `null` with an explicit `'success'`
+/// removes the ambiguity rather than documenting around it.
+///
+/// Wire form is a flat string union, so `Option<ErrorKindFilter>` maps cleanly:
+/// `None` is "no filter", and every other value says exactly what it means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKindFilter {
+    /// Rows where `error_kind` is null — requests that actually worked.
+    Success,
+    Kind(ErrorKind),
+}
+
+impl Serialize for ErrorKindFilter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            // Must not collide with any `ErrorKind` value; none is `success`.
+            Self::Success => s.serialize_str("success"),
+            Self::Kind(k) => k.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ErrorKindFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        let raw = String::deserialize(d)?;
+        if raw == "success" {
+            return Ok(Self::Success);
+        }
+        ErrorKind::deserialize(raw.as_str().into_deserializer()).map(Self::Kind)
+    }
+}
+
+/// CONTRACT.md §3.1.
+///
+/// The `statusCode` / `clientStatus` split is the point of v2 and is easy to
+/// collapse back by accident: `statusCode` is what the *upstream* said and is
+/// `None` whenever it never answered, while `clientStatus` is what we actually
+/// wrote to the client and always exists. They coincide on a relayed upstream
+/// error and diverge on every proxy-origin one — which is exactly how the UI
+/// tells "your keys ran out" apart from "OpenRouter is down", since both show
+/// the client a 502/503.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLog {
     pub id: String,
     pub ts: DateTime<Utc>,
+    /// The path the client actually asked for. Normally one of the three
+    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
+    /// exactly when the value is most worth showing.
     pub endpoint: String,
+    /// Needed to tell a 405 from a 404: same path, different mistake.
+    pub method: String,
     pub model: Option<String>,
+    /// The key finally used, or the last one attempted.
     pub key_id: Option<String>,
     pub key_masked: Option<String>,
-    /// `None` when the upstream was never reached (network-level failure).
+    /// Every key tried this request, in order, including the final one.
+    /// `retryCount` alone cannot express *which* keys failed on the way.
+    pub attempted_key_ids: Vec<String>,
+    pub origin: RequestOrigin,
+    /// `None` on success.
+    pub error_kind: Option<ErrorKind>,
+    /// The **upstream's** status. Always `None` when `origin` is `Proxy`.
     pub status_code: Option<u16>,
+    /// What the proxy returned to the **client**. Never absent.
+    pub client_status: u16,
+    /// Milliseconds from receiving the client request to the **upstream
+    /// response head** arriving. Same meaning for streaming and non-streaming,
+    /// so the two are directly comparable in one column.
+    ///
+    /// CONTRACT.md §3.1 pins this permanently: Phase 10 moves `request:done`
+    /// to end-of-stream but must **not** redefine this field.
     pub latency_ms: u64,
+    /// Milliseconds until the response body finished. Equal to `latency_ms`
+    /// for non-streaming requests, and equal to it everywhere until Phase 10
+    /// gains the ability to observe stream end.
+    pub total_ms: u64,
     pub streamed: bool,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub retry_count: u32,
+    /// Display only. Wording is not stable; never branch on it.
     pub error: Option<String>,
+}
+
+/// CONTRACT.md §3.3, payload of `request:started`.
+///
+/// Emitted the moment the upstream response head arrives, so the dashboard can
+/// show an in-flight row immediately. Once Phase 10 moves `request:done` to
+/// end-of-stream, a multi-minute completion would otherwise leave the live
+/// view blank for exactly the requests a user most wants to watch. The frontend
+/// pairs the two events by `id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestStarted {
+    /// Matches the `id` of the `RequestLog` that follows.
+    pub id: String,
+    pub ts: DateTime<Utc>,
+    /// The path the client actually asked for. Normally one of the three
+    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
+    /// exactly when the value is most worth showing.
+    pub endpoint: String,
+    /// Needed to tell a 405 from a 404: same path, different mistake.
+    pub method: String,
+    pub model: Option<String>,
+    pub key_id: Option<String>,
+    pub key_masked: Option<String>,
+    pub streamed: bool,
+}
+
+/// CONTRACT.md §3.2. Returned by `keys_add_bulk` (Phase 6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkImportResult {
+    /// Ids of newly added keys, so the UI can highlight and scroll to them.
+    pub added: Vec<String>,
+    pub duplicates_in_paste: usize,
+    pub duplicates_existing: usize,
+    pub invalid: Vec<InvalidKeyLine>,
+}
+
+/// Deliberately carries no key material — see the security callout in
+/// CONTRACT.md §3.2. A near-miss line is usually a truncated or mistyped real
+/// key, so echoing it back would leak key-shaped material into the UI and logs.
+/// Only the position and the reason travel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvalidKeyLine {
+    /// **Physical** 0-based line number, not the segment ordinal — CONTRACT.md
+    /// §3.2.1. The two diverge as soon as one line holds comma-separated keys,
+    /// and this field's only job is to let the UI highlight the line the user
+    /// is looking at. Blank lines still consume a number; skipping them would
+    /// shift every subsequent line and highlight the wrong one.
+    ///
+    /// Several invalid segments on one line produce several entries with the
+    /// same `line`.
+    pub line: usize,
+    pub reason: InvalidKeyReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InvalidKeyReason {
+    BadPrefix,
+    TooShort,
 }
 
 /// `sk-or-v1-abcdef...wxyz` — keeps enough for a human to tell keys apart.
@@ -77,14 +255,167 @@ mod tests {
 
     #[test]
     fn masks_long_keys() {
-        assert_eq!(
-            mask_key("sk-or-v1-0123456789abcdef"),
-            "sk-or-v1-012...cdef"
-        );
+        assert_eq!(mask_key("sk-or-v1-0123456789abcdef"), "sk-or-v1-012...cdef");
     }
 
     #[test]
     fn fully_masks_short_input() {
         assert_eq!(mask_key("short"), "*****");
+    }
+
+    #[test]
+    fn error_kind_filter_is_a_flat_string_union() {
+        // The whole point of the type: every value is a distinct string, so
+        // nothing collapses to `null` on the wire.
+        assert_eq!(json_of(&ErrorKindFilter::Success), "\"success\"");
+        assert_eq!(
+            json_of(&ErrorKindFilter::Kind(ErrorKind::NotRouted)),
+            "\"notRouted\""
+        );
+        // Absent stays absent; only that means "no filter".
+        assert_eq!(json_of(&Option::<ErrorKindFilter>::None), "null");
+
+        for (raw, want) in [
+            ("success", ErrorKindFilter::Success),
+            ("noKeys", ErrorKindFilter::Kind(ErrorKind::NoKeys)),
+            ("notRouted", ErrorKindFilter::Kind(ErrorKind::NotRouted)),
+            (
+                "streamTruncated",
+                ErrorKindFilter::Kind(ErrorKind::StreamTruncated),
+            ),
+        ] {
+            let got: ErrorKindFilter = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+            assert_eq!(got, want, "{raw}");
+        }
+
+        // A bad value is rejected rather than silently treated as no filter,
+        // which would quietly show the user everything.
+        assert!(serde_json::from_str::<ErrorKindFilter>("\"nonsense\"").is_err());
+    }
+
+    /// `src/lib/ipc/types.ts` is a hand-written mirror, so these strings are the
+    /// actual interface. A rename here is a silent break there.
+    #[test]
+    fn discriminators_serialise_to_the_contract_strings() {
+        assert_eq!(json_of(&RequestOrigin::Upstream), "\"upstream\"");
+        assert_eq!(json_of(&RequestOrigin::Proxy), "\"proxy\"");
+
+        assert_eq!(json_of(&ErrorKind::NoKeys), "\"noKeys\"");
+        assert_eq!(
+            json_of(&ErrorKind::RetriesExhausted),
+            "\"retriesExhausted\""
+        );
+        assert_eq!(json_of(&ErrorKind::ConnectFailed), "\"connectFailed\"");
+        assert_eq!(json_of(&ErrorKind::UpstreamStatus), "\"upstreamStatus\"");
+        assert_eq!(json_of(&ErrorKind::BadRequest), "\"badRequest\"");
+        assert_eq!(json_of(&ErrorKind::StreamTruncated), "\"streamTruncated\"");
+        assert_eq!(json_of(&ErrorKind::NotRouted), "\"notRouted\"");
+
+        assert_eq!(json_of(&InvalidKeyReason::BadPrefix), "\"badPrefix\"");
+        assert_eq!(json_of(&InvalidKeyReason::TooShort), "\"tooShort\"");
+
+        // `null`, not an omitted field: the TS type is `ErrorKind | null`.
+        assert_eq!(json_of(&Option::<ErrorKind>::None), "null");
+    }
+
+    fn json_of<T: Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+
+    #[test]
+    fn request_log_uses_camel_case_field_names() {
+        let log = RequestLog {
+            id: "1".into(),
+            ts: DateTime::from_timestamp(0, 0).unwrap(),
+            endpoint: "/v1/messages".into(),
+            method: "POST".into(),
+            model: None,
+            key_id: None,
+            key_masked: None,
+            attempted_key_ids: vec!["a".into(), "b".into()],
+            origin: RequestOrigin::Proxy,
+            error_kind: Some(ErrorKind::NoKeys),
+            status_code: None,
+            client_status: 503,
+            latency_ms: 7,
+            total_ms: 7,
+            streamed: false,
+            prompt_tokens: None,
+            completion_tokens: None,
+            retry_count: 0,
+            error: Some("no usable API key".into()),
+        };
+        let v: serde_json::Value = serde_json::from_str(&json_of(&log)).unwrap();
+
+        assert_eq!(v["attemptedKeyIds"], serde_json::json!(["a", "b"]));
+        assert_eq!(v["clientStatus"], 503);
+        assert_eq!(v["latencyMs"], 7);
+        assert_eq!(v["totalMs"], 7);
+        assert!(v["statusCode"].is_null());
+        assert_eq!(v["origin"], "proxy");
+        assert_eq!(v["method"], "POST");
+        assert_eq!(v["errorKind"], "noKeys");
+        // The snake_case originals must not leak through.
+        assert!(v.get("client_status").is_none());
+        assert!(v.get("attempted_key_ids").is_none());
+        assert!(v.get("total_ms").is_none());
+    }
+
+    /// CONTRACT.md §3.3. The `id` is what the frontend pairs against the
+    /// `request:done` that follows, so the field set is load-bearing.
+    #[test]
+    fn request_started_matches_the_contract_payload() {
+        let v: serde_json::Value = serde_json::from_str(&json_of(&RequestStarted {
+            id: "req-1".into(),
+            ts: DateTime::from_timestamp(0, 0).unwrap(),
+            endpoint: "/v1/chat/completions".into(),
+            method: "POST".into(),
+            model: None,
+            key_id: Some("key-0".into()),
+            key_masked: Some("sk-or-v1-abc...wxyz".into()),
+            streamed: true,
+        }))
+        .unwrap();
+
+        assert_eq!(v["id"], "req-1");
+        assert_eq!(v["endpoint"], "/v1/chat/completions");
+        assert_eq!(v["keyId"], "key-0");
+        assert_eq!(v["keyMasked"], "sk-or-v1-abc...wxyz");
+        assert_eq!(v["streamed"], true);
+        assert!(v["model"].is_null());
+        assert!(v["ts"].is_string());
+        assert!(v.get("key_id").is_none(), "snake_case leaked");
+
+        // The payload is deliberately a strict subset of RequestLog — no
+        // status, no timings. Anything a consumer could mistake for a result
+        // would be wrong at this point, since the body has not been relayed.
+        for absent in [
+            "clientStatus",
+            "statusCode",
+            "origin",
+            "errorKind",
+            "latencyMs",
+            "totalMs",
+        ] {
+            assert!(
+                v.get(absent).is_none(),
+                "{absent} must not be in the started payload"
+            );
+        }
+    }
+
+    /// CONTRACT.md §3.2.1 renamed this field from `index` to `line` in v3, and
+    /// redefined it as the physical line number. The rename is the sort of
+    /// thing a hand-written TS mirror silently misses.
+    #[test]
+    fn invalid_key_line_serialises_line_not_index() {
+        let v: serde_json::Value = serde_json::from_str(&json_of(&InvalidKeyLine {
+            line: 4,
+            reason: InvalidKeyReason::TooShort,
+        }))
+        .unwrap();
+        assert_eq!(v["line"], 4);
+        assert_eq!(v["reason"], "tooShort");
+        assert!(v.get("index").is_none(), "the v2 field name must be gone");
     }
 }

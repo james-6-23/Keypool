@@ -1,42 +1,145 @@
-//! Phase 0: the server exists and answers `/health`.
+//! Phases 0-3: the server, its shared state, and the three proxy routes.
 //!
-//! Phases 1-3 fill in the three proxy routes. The two POST routes deliberately
-//! share one forwarding core — per CONTRACT.md §1 the only difference between
-//! the OpenAI path and the Anthropic path is the upstream URL suffix.
+//! The two POST routes and the GET route deliberately share one forwarding
+//! core — per CONTRACT.md §1 the only difference between the OpenAI path, the
+//! Anthropic path and the models listing is method and URL suffix. They are
+//! literally the same handler registered three times; see
+//! [`crate::proxy::forward::forward`] for why that is safe.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use axum::{extract::State, routing::get, Json, Router};
+use axum::extract::{Request, State};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use http::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-use crate::Config;
+use crate::keypool::Prober;
+use crate::proxy::forward;
+use crate::proxy::keysource::{EnvKeySource, KeySource};
+use crate::proxy::observer::{RequestObserver, TracingKeyObserver, TracingObserver};
+use crate::store::{DbKeySource, SqliteObserver, Store};
+use crate::{Config, Error, Result};
+
+/// How long to wait for the TCP+TLS handshake before giving up.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Idle gap allowed between two reads. See [`build_http_client`].
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
     pub started_at: Instant,
+    /// `Arc<dyn KeySource>` is a *trait object*: the concrete implementation is
+    /// chosen once at startup and shared by every request task, and the
+    /// handlers never learn which one it is. Phase 5 swaps `EnvKeySource` for
+    /// the rotating pool here and touches nothing else.
+    pub keys: Arc<dyn KeySource>,
+    /// Where finished requests go (CONTRACT.md §3.3). Phase 4 swaps in the
+    /// sqlite store and Phase 8 the Tauri `request:done` emit; like `keys`,
+    /// the handler never learns which is installed.
+    pub observer: Arc<dyn RequestObserver>,
+    /// One client for the whole process. `reqwest::Client` is an `Arc` inside,
+    /// so cloning is cheap and every clone shares the same connection pool —
+    /// building one per request would mean a fresh TLS handshake every time.
+    pub http: reqwest::Client,
 }
 
 impl AppState {
-    pub fn new(config: Config) -> Self {
-        Self {
+    /// Phase 1-3 wiring: one key from `ORP_KEY`, logs to `tracing` only.
+    /// Kept for the tests and for running without a database.
+    pub fn new(config: Config) -> Result<Self> {
+        Self::with_key_source(config, Arc::new(EnvKeySource::from_env()))
+    }
+
+    /// Phase 4 wiring: the key pool and the request log both live in SQLite.
+    pub fn with_store(config: Config, store: Store) -> Result<Self> {
+        Self::build(
+            config,
+            Arc::new(DbKeySource::new(store.clone())),
+            Arc::new(SqliteObserver::new(store)),
+        )
+    }
+
+    pub fn with_key_source(config: Config, keys: Arc<dyn KeySource>) -> Result<Self> {
+        Self::build(config, keys, Arc::new(TracingObserver))
+    }
+
+    pub fn build(
+        config: Config,
+        keys: Arc<dyn KeySource>,
+        observer: Arc<dyn RequestObserver>,
+    ) -> Result<Self> {
+        Ok(Self {
             config: Arc::new(config),
             started_at: Instant::now(),
-        }
+            keys,
+            observer,
+            http: build_http_client()?,
+        })
     }
+}
+
+/// Timeouts are the interesting part here.
+///
+/// A total request timeout (`.timeout()`) would kill a long SSE answer
+/// mid-sentence, so it is not set. `read_timeout` is per-read instead: an
+/// upstream that has gone silent trips it, while a slow-but-alive stream keeps
+/// resetting it. That is the right shape for a proxy that mostly carries
+/// streams.
+fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        // Never follow redirects: reqwest would re-send the injected
+        // `Authorization` to whatever host the redirect names, which is a key
+        // leak to a destination we did not choose. Relay the 3xx instead.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| Error::Config(format!("could not build the upstream HTTP client: {e}")))
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        // Phase 1-3 land here:
-        //   .route("/v1/chat/completions", post(forward_openai))
-        //   .route("/v1/messages",         post(forward_anthropic))
-        //   .route("/v1/models",           get(forward_models))
+        // CONTRACT.md §1. Each of these paths is also the upstream path suffix;
+        // `forward` relies on that (see its doc comment).
+        .route("/v1/chat/completions", post(proxy))
+        .route("/v1/messages", post(proxy))
+        .route("/v1/models", get(proxy))
+        // CONTRACT.md §3.1 `notRouted`. Anything the routes above did not
+        // match lands here — a wrong path, or a right path with the wrong
+        // method, which axum would otherwise turn into a bare 404/405 that
+        // never reaches `forward` and so never appears in the log.
+        //
+        // Deliberately a fallback rather than a change to the forwarding core:
+        // these requests touch neither a key nor the upstream, and `forward`
+        // should not grow a branch for traffic it does not forward.
+        .fallback(unknown_path)
+        .method_not_allowed_fallback(wrong_method)
         .with_state(state)
+}
+
+/// Both rejections share one `errorKind`, but not one status: they are
+/// different user mistakes — unknown path versus right path with the wrong
+/// verb — and the second is the more confusing, because the URL looks correct.
+/// The distinction survives in `client_status` and `method`.
+async fn unknown_path(State(state): State<AppState>, req: Request) -> Response {
+    forward::log_not_routed(&state, &req, StatusCode::NOT_FOUND)
+}
+
+async fn wrong_method(State(state): State<AppState>, req: Request) -> Response {
+    forward::log_not_routed(&state, &req, StatusCode::METHOD_NOT_ALLOWED)
+}
+
+/// One handler for all three routes. Not a stub to be specialised later — the
+/// whole point is that there is nothing route-specific to say.
+async fn proxy(State(state): State<AppState>, req: Request) -> Response {
+    forward::forward(state, req).await
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
@@ -45,14 +148,38 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptimeSecs": state.started_at.elapsed().as_secs(),
         "upstreamBase": state.config.upstream_base,
+        // Whether a key is available at all, without revealing it. Saves a
+        // round trip to OpenRouter when someone is debugging a 503.
+        "hasKey": state.keys.next(&[]).is_some(),
     }))
 }
 
 /// Binds to loopback only — CONTRACT.md §1 says no auth, so the address is the
 /// security boundary. Do not change this to 0.0.0.0 without adding a token.
-pub async fn serve(config: Config) -> anyhow::Result<()> {
+pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
-    let state = AppState::new(config);
+    let total_keys = store.keys_count()?;
+    let state = AppState::with_store(config, store.clone())?;
+
+    if state.keys.next(&[]).is_none() {
+        tracing::warn!(
+            "no usable key ({total_keys} in the pool) — every proxied request \
+             will return 503 until one is imported"
+        );
+    }
+
+    // §2.3's prober. Spawning this is unrelated to §2.2's `tokio::spawn` ban:
+    // that protects the ownership chain between a client's connection and the
+    // upstream response body, and nothing here touches a proxied request.
+    // Without it, cooling is a one-way door and the pool drains over time.
+    let prober = Prober::new(
+        store.clone(),
+        state.http.clone(),
+        state.config.clone(),
+        Arc::new(TracingKeyObserver),
+    );
+    tokio::spawn(prober.run_forever());
+
     let listener = TcpListener::bind(addr).await?;
     tracing::info!("or-proxy listening on http://{addr}");
     axum::serve(listener, router(state)).await?;
