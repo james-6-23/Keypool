@@ -231,7 +231,17 @@ export interface RequestLog {
   statusCode: number | null;
   /** 代理实际返回给**客户端**的状态码。永不为 null。 */
   clientStatus: number;
+  /**
+   * 从收到客户端请求到**上游响应头到达**的毫秒数。
+   * 流式和非流式含义相同，所以两者可以直接横向比较。**这个定义永不改变**，
+   * 即使 Phase 10 引入了流结束才发 `request:done` 的机制。
+   */
   latencyMs: number;
+  /**
+   * 从收到客户端请求到**响应体传完**的毫秒数。非流式请求下等于 `latencyMs`。
+   * Phase 10 之前恒等于 `latencyMs`（那时还没有观测流结束的能力）。
+   */
+  totalMs: number;
   streamed: boolean;
   promptTokens: number | null;
   completionTokens: number | null;
@@ -315,8 +325,29 @@ export interface BulkImportResult {
 |---|---|---|
 | `server:status` | `ServerStatus` | 启停、端口变更、key 数量变化 |
 | `key:updated` | `ApiKey` | 单个 key 状态变化（冷却/恢复/拉黑） |
-| `request:done` | `RequestLog` | 每笔请求结束（含失败） |
+| `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
+| `request:done` | `RequestLog` | 响应体传完（或失败）时发 |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
+
+```ts
+export interface RequestStarted {
+  id: string;        // 与后续 request:done 的 RequestLog.id 相同
+  ts: string;
+  endpoint: RequestLog['endpoint'];
+  model: string | null;
+  keyId: string | null;
+  keyMasked: string | null;
+  streamed: boolean;
+}
+```
+
+> **为什么要有 `request:started`。** Phase 10 会把 `request:done` 挪到流结束才发，
+> 因为 token 用量在最后一个 chunk 里。一次长回答的流可以跑好几分钟——如果只有
+> `request:done`，仪表盘的实时请求条在这几分钟里什么都不显示，「实时」就名存实亡。
+> 前端按 `id` 把两个事件配对：收到 `started` 先插一行「进行中」，收到 `done` 再补全。
+>
+> **Phase 10 之前的过渡行为**：两个事件在响应头到达时**连续发出**，`totalMs === latencyMs`，
+> `streamTruncated` 永不出现。前端现在就要按最终形态写，不要依赖这个过渡行为。
 
 > **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**
 > 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。
