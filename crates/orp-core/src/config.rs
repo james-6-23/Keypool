@@ -31,6 +31,13 @@ pub struct Config {
     /// `orp-core` itself stays English regardless: it is a library, and the
     /// headless `orp-cli` should log in one predictable language. The rendering
     /// happens at the IPC boundary in `src-tauri`.
+    ///
+    /// `#[serde(default)]` because settings files written before this field
+    /// existed must still parse. Without it a missing key fails the whole
+    /// deserialise, and `settings::load` would fall back to defaults — silently
+    /// resetting the user's port and upstream along with it. Every field added
+    /// from here on needs the same treatment.
+    #[serde(default)]
     pub language: Language,
 }
 
@@ -41,8 +48,9 @@ pub struct Config {
 /// plenty of developers run macOS in English while preferring a Chinese
 /// technical UI. The frontend guesses once on first launch; after that the
 /// setting is the only authority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Language {
+    #[default]
     #[serde(rename = "zh-CN")]
     ZhCn,
     #[serde(rename = "en")]

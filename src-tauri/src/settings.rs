@@ -156,6 +156,30 @@ mod tests {
         assert!(err.contains("/v1"), "{err}");
     }
 
+    /// The upgrade path. A settings file written before a field existed must
+    /// still parse, or `load` falls back to defaults and silently resets the
+    /// user's port and upstream along with the missing field.
+    #[test]
+    fn a_settings_file_from_before_the_language_field_still_parses() {
+        let old = r#"{
+            "port": 4242,
+            "upstreamBase": "https://openrouter.ai/api",
+            "rotation": "roundRobin",
+            "retryMax": 5,
+            "retryBudgetSecs": 30,
+            "cooldownRateLimitSecs": 60,
+            "cooldownServerErrorSecs": 15,
+            "probeIntervalSecs": 60,
+            "autostartServer": true,
+            "launchAtLogin": false
+        }"#;
+        let cfg: Config = serde_json::from_str(old)
+            .expect("a file missing `language` must still parse, not reset everything");
+        assert_eq!(cfg.port, 4242, "the user's own settings must survive");
+        assert_eq!(cfg.retry_max, 5);
+        assert_eq!(cfg.language, Language::ZhCn, "missing means the default");
+    }
+
     #[test]
     fn zero_attempts_is_refused() {
         let err = apply_patch(&en(), &serde_json::json!({ "retryMax": 0 })).unwrap_err();
