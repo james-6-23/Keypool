@@ -318,11 +318,18 @@ export interface UsageSummary {
 | `keys_probe` | `{ ids?: string[] }` 省略=全部 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `settings_update` | `Partial<Settings>` | `Settings` |
-| `logs_list` | `{ limit: number; before?: string; endpoint?: string; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
+| `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKind; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。
+
+> **`errorKind` 是筛选的正确维度，不要用 `endpoint` 去模拟。**
+> `endpoint` 是精确匹配，所以「路径**不属于**这三条路由」根本无法表达——
+> 而这恰恰是 `notRouted` 唯一的目标用户（满屏 404、想把它们单独拎出来）需要的筛选。
+> 在前端对已取回的那一页做客户端过滤是**错的**：总数和分页都会算错，
+> 比不提供这个筛选更糟。用 `errorKind: 'notRouted'` 直接查。
+> 这个参数对其他每一种错误类型同样有用。
 
 > **`before` 是不透明游标。** 前端**原样回传**上一页返回的 `nextBefore`，
 > 首页省略。**不要自己用 `ts` 拼一个出来**，也不要解析它的内容。
