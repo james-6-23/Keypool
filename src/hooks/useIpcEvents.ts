@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getIpc } from '@/lib/ipc';
-import type { ApiKey, RequestLog, ServerStatus, Settings } from '@/lib/ipc';
+import type {
+  ApiKey,
+  RequestLog,
+  RequestStarted,
+  ServerStatus,
+  Settings,
+} from '@/lib/ipc';
 import { queryKeys } from './useIpc';
 
 /**
@@ -60,37 +66,84 @@ export function useIpcEventBridge(): void {
 }
 
 /**
- * Rolling in-memory buffer of the most recent `request:done` payloads.
- *
- * Kept out of the query cache on purpose: the Logs screen paginates by
- * cursor, and prepending live rows would shift every subsequent page under
- * the user. This buffer feeds the Dashboard strip, where live updates are
- * what you actually want.
+ * A row in the live request strip: either still in flight (we have a
+ * `request:started` but no `request:done` yet) or finished.
  */
-export function useRecentRequests(capacity = 40): RequestLog[] {
-  const [recent, setRecent] = useState<RequestLog[]>([]);
+export type LiveRequest =
+  | { state: 'inFlight'; id: string; started: RequestStarted }
+  | { state: 'done'; id: string; log: RequestLog };
+
+/**
+ * Rolling in-memory buffer of live request activity, pairing `request:started`
+ * with `request:done` by id.
+ *
+ * Kept out of the query cache on purpose: the Logs screen paginates by cursor,
+ * and prepending live rows would shift every subsequent page under the user.
+ * This buffer feeds the Dashboard strip, where live updates are the point.
+ *
+ * CRITICAL (CONTRACT.md §3.3): `request:done` can arrive with NO preceding
+ * `request:started`. `started` only fires once an upstream response head
+ * exists, so all three proxy-origin failures — `noKeys`, `connectFailed`,
+ * `badRequest` — emit `done` alone. An implementation that only completes
+ * already-open rows would silently drop precisely the failures this app exists
+ * to surface ("all your keys are dead", "cannot reach OpenRouter"). Hence the
+ * insert-on-unknown-id branch below, which is load-bearing, not defensive.
+ */
+export function useRecentRequests(capacity = 40): LiveRequest[] {
+  const [recent, setRecent] = useState<LiveRequest[]>([]);
 
   useEffect(() => {
     const ipc = getIpc();
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
     let cancelled = false;
 
-    void ipc
-      .listen('request:done', (log: RequestLog) => {
-        setRecent((prev) => [log, ...prev].slice(0, capacity));
-      })
-      .then((un) => {
+    const register = (p: Promise<() => void>) => {
+      void p.then((un) => {
         if (cancelled) un();
-        else unlisten = un;
+        else unlisteners.push(un);
       });
+    };
+
+    register(
+      ipc.listen('request:started', (started: RequestStarted) => {
+        setRecent((prev) =>
+          [
+            { state: 'inFlight' as const, id: started.id, started },
+            ...prev.filter((r) => r.id !== started.id),
+          ].slice(0, capacity),
+        );
+      }),
+    );
+
+    register(
+      ipc.listen('request:done', (log: RequestLog) => {
+        setRecent((prev) => {
+          const index = prev.findIndex((r) => r.id === log.id);
+          const completed = { state: 'done' as const, id: log.id, log };
+          if (index === -1) {
+            // No paired `started` — a proxy-origin failure. Insert it as an
+            // already-complete row rather than dropping it on the floor.
+            return [completed, ...prev].slice(0, capacity);
+          }
+          const next = [...prev];
+          next[index] = completed;
+          return next;
+        });
+      }),
+    );
 
     return () => {
       cancelled = true;
-      if (unlisten) unlisten();
+      for (const un of unlisteners) un();
     };
   }, [capacity]);
 
   return recent;
+}
+
+/** The finished rows only, for callers that need completed logs. */
+export function completedOnly(rows: readonly LiveRequest[]): RequestLog[] {
+  return rows.flatMap((r) => (r.state === 'done' ? [r.log] : []));
 }
 
 /** Counts `request:done` events since mount. Drives the Logs "N new" bar. */

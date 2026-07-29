@@ -11,8 +11,10 @@
 
 import {
   CloudOff,
+  FileWarning,
   KeyRound,
   RefreshCcwDot,
+  Scissors,
   ServerCrash,
   type LucideIcon,
 } from 'lucide-react';
@@ -60,6 +62,20 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
     label: 'Upstream',
     explanation:
       'OpenRouter returned this error itself and the proxy passed it through untouched.',
+    tone: 'upstream',
+  },
+  badRequest: {
+    icon: FileWarning,
+    label: 'Rejected',
+    explanation:
+      'The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending.',
+    tone: 'proxy',
+  },
+  streamTruncated: {
+    icon: Scissors,
+    label: 'Cut off',
+    explanation:
+      'The response started successfully and then died partway through, so the client got partial output. Retrying is impossible once a stream has begun, so this was recorded rather than repaired — and it is still billable, because the tokens were generated.',
     tone: 'upstream',
   },
 };

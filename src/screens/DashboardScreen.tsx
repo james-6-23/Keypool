@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useKeys, useServerStatus, useServerToggle } from '@/hooks/useIpc';
-import { useRecentRequests } from '@/hooks/useIpcEvents';
+import { completedOnly, useRecentRequests } from '@/hooks/useIpcEvents';
 import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
-import type { KeyStatus } from '@/lib/ipc';
+import type { ErrorKind, KeyStatus } from '@/lib/ipc';
 
 function Stat({
   title,
@@ -71,10 +71,10 @@ export function DashboardScreen() {
     title: string;
     detail: string;
   } | null => {
-    const window = recent.slice(0, 12);
+    const window = completedOnly(recent).slice(0, 12);
     if (window.length < 3) return null;
 
-    const count = (kind: string) =>
+    const count = (kind: ErrorKind) =>
       window.filter((l) => l.errorKind === kind).length;
 
     if (count('noKeys') > 0) {
@@ -96,6 +96,20 @@ export function DashboardScreen() {
         title: 'Requests are burning through keys',
         detail:
           'Multiple requests tried every retry and still failed. Check the Keys screen for a wave of cooling or dead keys.',
+      };
+    }
+    if (count('streamTruncated') >= 2) {
+      return {
+        title: 'Streams are dying partway through',
+        detail:
+          'Several responses started fine and then cut off. Retrying is impossible once a stream has begun, so clients saw partial output. Usually an upstream or network problem.',
+      };
+    }
+    if (count('badRequest') >= 2) {
+      return {
+        title: 'The proxy is rejecting requests',
+        detail:
+          'Requests are being refused before reaching OpenRouter — usually an oversized body. Check what your client is sending.',
       };
     }
     return null;
@@ -263,45 +277,72 @@ export function DashboardScreen() {
               <div className="max-h-[19rem] overflow-y-auto border-t">
                 <table className="w-full text-xs">
                   <tbody>
-                    {recent.map((log) => (
-                      <tr
-                        key={log.id}
-                        className="border-b last:border-0 hover:bg-accent/40"
-                      >
-                        <td className="tabular w-16 py-1.5 pl-4 text-muted-foreground">
-                          {formatClock(log.ts)}
-                        </td>
-                        <td className="w-14 py-1.5">
-                          <OutcomeCell log={log} />
-                        </td>
-                        <td className="w-20 py-1.5">
-                          <OriginTag log={log} />
-                        </td>
-                        <td className="w-40 truncate py-1.5 font-mono text-2xs text-muted-foreground">
-                          {log.endpoint}
-                        </td>
-                        <td className="truncate py-1.5 pr-2">
-                          {log.model ?? (
-                            <span className="text-muted-foreground">—</span>
+                    {recent.map((row) => {
+                      // In-flight rows come from `request:started`; they have
+                      // no outcome yet. Rows that arrived via `done` with no
+                      // paired `started` render as normal completed rows.
+                      const inFlight = row.state === 'inFlight';
+                      const head = inFlight ? row.started : row.log;
+                      return (
+                        <tr
+                          key={row.id}
+                          className={cn(
+                            'border-b last:border-0 hover:bg-accent/40',
+                            inFlight && 'bg-primary/5',
                           )}
-                        </td>
-                        <td className="w-28 truncate py-1.5 font-mono text-2xs text-muted-foreground">
-                          {log.keyMasked ?? '—'}
-                        </td>
-                        <td className="tabular w-16 py-1.5 pr-2 text-right text-muted-foreground">
-                          {log.latencyMs}ms
-                        </td>
-                        <td className="tabular w-16 py-1.5 pr-4 text-right text-muted-foreground">
-                          {log.promptTokens === null &&
-                          log.completionTokens === null
-                            ? '—'
-                            : formatCompact(
-                                (log.promptTokens ?? 0) +
-                                  (log.completionTokens ?? 0),
-                              )}
-                        </td>
-                      </tr>
-                    ))}
+                          data-testid="live-request-row"
+                        >
+                          <td className="tabular w-16 py-1.5 pl-4 text-muted-foreground">
+                            {formatClock(head.ts)}
+                          </td>
+                          <td className="w-14 py-1.5">
+                            {inFlight ? (
+                              <span
+                                className="flex items-center gap-1 text-muted-foreground"
+                                title="Response head received, body still streaming"
+                              >
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              </span>
+                            ) : (
+                              <OutcomeCell log={row.log} />
+                            )}
+                          </td>
+                          <td className="w-20 py-1.5">
+                            {inFlight ? (
+                              <span className="text-2xs text-muted-foreground">
+                                in flight
+                              </span>
+                            ) : (
+                              <OriginTag log={row.log} />
+                            )}
+                          </td>
+                          <td className="w-40 truncate py-1.5 font-mono text-2xs text-muted-foreground">
+                            {head.endpoint}
+                          </td>
+                          <td className="truncate py-1.5 pr-2">
+                            {head.model ?? (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="w-28 truncate py-1.5 font-mono text-2xs text-muted-foreground">
+                            {head.keyMasked ?? '—'}
+                          </td>
+                          <td className="tabular w-16 py-1.5 pr-2 text-right text-muted-foreground">
+                            {inFlight ? '—' : `${row.log.latencyMs}ms`}
+                          </td>
+                          <td className="tabular w-16 py-1.5 pr-4 text-right text-muted-foreground">
+                            {inFlight ||
+                            (row.log.promptTokens === null &&
+                              row.log.completionTokens === null)
+                              ? '—'
+                              : formatCompact(
+                                  (row.log.promptTokens ?? 0) +
+                                    (row.log.completionTokens ?? 0),
+                                )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

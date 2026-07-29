@@ -5,14 +5,22 @@
  * Rust side implements the same six rules, so the pre-submit preview and the
  * post-submit result agree:
  *
- *   1. split on `\n` and `,`
- *   2. trim() each fragment
- *   3. drop empty fragments (they count towards nothing)
- *   4. valid iff it starts with `sk-or-v1-` AND has >= 8 chars after the
- *      prefix; otherwise `badPrefix` / `tooShort`
+ *   1. split on `\n` into PHYSICAL LINES, 0-based. Blank lines still consume a
+ *      line number — they are not skipped.
+ *   2. split each line on `,` into segments; one line may hold several keys
+ *   3. trim() each segment; drop empty ones (they count towards nothing and do
+ *      not affect line numbering)
+ *   4. valid iff it starts with `sk-or-v1-` AND has >= 8 **UTF-8 bytes** after
+ *      the prefix; otherwise `badPrefix` / `tooShort`
  *   5. dedupe case-sensitively, byte for byte
  *   6. order of checks: validity, then duplicate-within-paste, then
  *      already-in-pool (backend only)
+ *
+ * `line` is a physical line number rather than a segment ordinal because its
+ * only job is highlighting the offending line in the textarea the user is
+ * looking at. The two numbers diverge the moment a line holds comma-separated
+ * keys, and dropping blank lines before numbering would shift every subsequent
+ * highlight onto the wrong row.
  *
  * Per §3.2.1 the client cannot evaluate rule 6's third step: stored keys are
  * masked, so there is no plaintext to compare against. The import dialog says
@@ -22,24 +30,36 @@
 import type { InvalidKeyEntry, InvalidKeyReason } from './ipc/types';
 
 export const KEY_PREFIX = 'sk-or-v1-';
-/** §3.2.1 rule 4. */
-export const MIN_BODY_LENGTH = 8;
+/** §3.2.1 rule 4 — bytes, not characters. */
+export const MIN_BODY_BYTES = 8;
 
 export interface ParsedKeys {
   /** Unique, valid keys in first-seen order. This is what gets submitted. */
   valid: string[];
-  /** Rejected fragments as {index, reason}. Never carries the raw content. */
+  /**
+   * Rejected segments as {line, reason}. Never carries raw content. A line
+   * with several bad segments appears once per bad segment.
+   */
   invalid: InvalidKeyEntry[];
   /** Valid keys that repeated one already seen in this paste. */
   duplicatesInPaste: number;
-  /** Non-empty fragments seen, i.e. valid + duplicatesInPaste + invalid. */
-  totalFragments: number;
+  /** Non-empty segments seen, i.e. valid + duplicatesInPaste + invalid. */
+  totalSegments: number;
+}
+
+const encoder = new TextEncoder();
+
+/** UTF-8 byte length, which is what §3.2.1 rule 4 measures. */
+export function byteLength(value: string): number {
+  return encoder.encode(value).length;
 }
 
 /** Returns null when the candidate is valid. */
 export function keyRejectionReason(candidate: string): InvalidKeyReason | null {
   if (!candidate.startsWith(KEY_PREFIX)) return 'badPrefix';
-  if (candidate.length - KEY_PREFIX.length < MIN_BODY_LENGTH) return 'tooShort';
+  if (byteLength(candidate.slice(KEY_PREFIX.length)) < MIN_BODY_BYTES) {
+    return 'tooShort';
+  }
   return null;
 }
 
@@ -48,40 +68,40 @@ export function isValidKey(candidate: string): boolean {
 }
 
 export function parseKeys(raw: string): ParsedKeys {
-  // Rules 1-3. Empty fragments are dropped before indexing, so `index` is a
-  // position among non-empty fragments.
-  const fragments = raw
-    .split(/[\n,]/)
-    .map((fragment) => fragment.trim())
-    .filter((fragment) => fragment.length > 0);
-
   const seen = new Set<string>();
   const valid: string[] = [];
   const invalid: InvalidKeyEntry[] = [];
   let duplicatesInPaste = 0;
+  let totalSegments = 0;
 
-  fragments.forEach((fragment, index) => {
-    // Rule 6: validity first.
-    const reason = keyRejectionReason(fragment);
-    if (reason !== null) {
-      invalid.push({ index, reason });
-      return;
+  // Rule 1: physical lines, blank ones included so line numbers stay aligned
+  // with what the user sees in the textarea.
+  const lines = raw.split('\n');
+
+  lines.forEach((rawLine, line) => {
+    // Rule 2 then rule 3.
+    for (const segment of rawLine.split(',')) {
+      const trimmed = segment.trim();
+      if (trimmed.length === 0) continue;
+      totalSegments += 1;
+
+      // Rule 6: validity first.
+      const reason = keyRejectionReason(trimmed);
+      if (reason !== null) {
+        invalid.push({ line, reason });
+        continue;
+      }
+      // Then duplicate-within-paste. Rule 5: exact, case-sensitive.
+      if (seen.has(trimmed)) {
+        duplicatesInPaste += 1;
+        continue;
+      }
+      seen.add(trimmed);
+      valid.push(trimmed);
     }
-    // Then duplicate-within-paste. Rule 5: exact, case-sensitive.
-    if (seen.has(fragment)) {
-      duplicatesInPaste += 1;
-      return;
-    }
-    seen.add(fragment);
-    valid.push(fragment);
   });
 
-  return {
-    valid,
-    invalid,
-    duplicatesInPaste,
-    totalFragments: fragments.length,
-  };
+  return { valid, invalid, duplicatesInPaste, totalSegments };
 }
 
 /**
@@ -98,3 +118,8 @@ export const INVALID_REASON_LABEL: Record<InvalidKeyReason, string> = {
   badPrefix: 'does not start with sk-or-v1-',
   tooShort: 'too short to be a key',
 };
+
+/** Distinct line numbers, for summarising "3 lines will be skipped". */
+export function invalidLines(entries: readonly InvalidKeyEntry[]): number[] {
+  return [...new Set(entries.map((e) => e.line))].sort((a, b) => a - b);
+}

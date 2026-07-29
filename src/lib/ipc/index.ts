@@ -34,9 +34,12 @@ export function selectIpc(
 }
 
 /**
- * Dev affordance: `?keys=500&logs=2000` reseeds the mock, so the virtualized
- * table can be exercised at a realistic pool size without editing code.
- * Ignored under Tauri, where the numbers come from the real backend.
+ * Dev affordances, ignored under Tauri:
+ *   ?keys=500      reseed the pool, to exercise the virtualized table
+ *   ?logs=2000     reseed the request log
+ *   ?streamMs=4000 hold streamed requests open between request:started and
+ *                  request:done, previewing the Phase 10 shape so the
+ *                  in-flight UI is observable rather than only unit-tested
  */
 function mockOptionsFromUrl(): MockOptions {
   if (typeof window === 'undefined') return {};
@@ -44,8 +47,12 @@ function mockOptionsFromUrl(): MockOptions {
   const options: MockOptions = {};
   const keys = Number(params.get('keys'));
   const logs = Number(params.get('logs'));
+  const streamMs = Number(params.get('streamMs'));
   if (Number.isFinite(keys) && keys > 0) options.keyCount = keys;
   if (Number.isFinite(logs) && logs > 0) options.logCount = logs;
+  if (Number.isFinite(streamMs) && streamMs > 0) {
+    options.streamDelayMs = streamMs;
+  }
   return options;
 }
 

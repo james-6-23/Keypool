@@ -38,8 +38,13 @@ const settingsSchema = z.object({
   retryMax: z
     .number({ message: 'Must be a number' })
     .int('Must be a whole number')
-    .min(1, 'At least one attempt is required')
-    .max(10, 'More than 10 retries just delays the error'),
+    .min(1, 'At least one attempt is required — 1 means no retrying')
+    .max(10, 'More than 10 attempts just delays the error'),
+  retryBudgetSecs: z
+    .number({ message: 'Must be a number' })
+    .int('Must be a whole number')
+    .min(1, 'Must be at least 1 second')
+    .max(300, 'Beyond 5 minutes the client has almost certainly given up'),
   cooldownRateLimitSecs: z
     .number({ message: 'Must be a number' })
     .int('Must be a whole number')
@@ -103,6 +108,7 @@ function NumberField({
   name:
     | 'port'
     | 'retryMax'
+    | 'retryBudgetSecs'
     | 'cooldownRateLimitSecs'
     | 'cooldownServerErrorSecs'
     | 'probeIntervalSecs';
@@ -287,9 +293,18 @@ function renderForm({
             name="retryMax"
             control={control}
             errors={errors}
-            label="Max retries"
-            help="How many different keys a single request may try before giving up. Retries only happen before the upstream starts responding — once bytes are flowing to your client, a failure is final."
-            suffix="attempts"
+            label="Max attempts"
+            help="Total tries a single request gets, counting the first one — so 3 means one attempt plus two retries, not four tries. Each attempt uses a different key. Retrying only happens before the upstream starts responding; once bytes are flowing to your client, a failure is final."
+            suffix="attempts total"
+          />
+
+          <NumberField
+            name="retryBudgetSecs"
+            control={control}
+            errors={errors}
+            label="Retry time budget"
+            help="Wall-clock ceiling on retrying. Whichever limit is hit first wins: with 3 attempts and a 20s budget, a request that burns 20 seconds on two slow attempts stops there and never makes the third. Keeps a pile of slow failures from stacking into a request your client already abandoned."
+            suffix="seconds"
           />
 
           <NumberField

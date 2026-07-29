@@ -170,6 +170,51 @@ describe('mock ipc', () => {
     }
   });
 
+  it('records totalMs, equal to latencyMs before Phase 10', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    expect(items.length).toBeGreaterThan(0);
+    for (const log of items) {
+      expect(typeof log.totalMs).toBe('number');
+      expect(log.totalMs).toBe(log.latencyMs);
+    }
+  });
+
+  it('marks streamTruncated, which is otherwise identical to success', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    const truncated = items.filter((l) => l.errorKind === 'streamTruncated');
+    expect(truncated.length).toBeGreaterThan(0);
+    for (const log of truncated) {
+      // Every other field looks exactly like a successful request. errorKind
+      // is the ONLY thing distinguishing them — which is why it exists.
+      expect(log.statusCode).toBe(200);
+      expect(log.clientStatus).toBe(200);
+      expect(log.origin).toBe('upstream');
+      expect(log.error).not.toBeNull();
+    }
+  });
+
+  it('treats badRequest as proxy-origin and keyless', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    const rejected = items.filter((l) => l.errorKind === 'badRequest');
+    expect(rejected.length).toBeGreaterThan(0);
+    for (const log of rejected) {
+      expect(log.origin).toBe('proxy');
+      expect(log.statusCode).toBeNull();
+      expect(log.keyId).toBeNull();
+      expect(log.attemptedKeyIds).toEqual([]);
+    }
+  });
+
+  it('counts every non-null errorKind as an error, including truncation', async () => {
+    const all = await ipc.logsList({ limit: 500 });
+    const errors = await ipc.logsList({ limit: 500, onlyErrors: true });
+    const expected = all.items.filter((l) => l.errorKind !== null);
+    expect(errors.items).toHaveLength(expected.length);
+    // A truncated stream is a 200 but still an error — a status-code-based
+    // filter would miss it entirely.
+    expect(errors.items.some((l) => l.clientStatus === 200)).toBe(true);
+  });
+
   it('never repeats a key within one attempt chain', async () => {
     // The proxy rotates to a *different* key on each retry, so a chain that
     // lists the same id twice is not a state the backend can produce.
@@ -183,7 +228,7 @@ describe('mock ipc', () => {
     }
   });
 
-  it('adds keys and reports the v2 result shape', async () => {
+  it('adds keys and reports the BulkImportResult shape', async () => {
     const a = `sk-or-v1-${'1'.repeat(64)}`;
     const b = `sk-or-v1-${'2'.repeat(64)}`;
     const result = await ipc.keysAddBulk({
@@ -192,7 +237,8 @@ describe('mock ipc', () => {
     expect(result.added).toHaveLength(2);
     expect(result.duplicatesInPaste).toBe(1);
     expect(result.duplicatesExisting).toBe(0);
-    expect(result.invalid).toEqual([{ index: 3, reason: 'badPrefix' }]);
+    // Physical line 3, 0-based.
+    expect(result.invalid).toEqual([{ line: 3, reason: 'badPrefix' }]);
     expect(await ipc.keysList()).toHaveLength(14);
   });
 

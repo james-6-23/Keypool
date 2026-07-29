@@ -104,6 +104,10 @@ const CONNECT_ERROR = 'Could not reach openrouter.ai: connection timed out.';
 const RETRIES_ERROR = 'Tried 3 keys, all failed. Giving up on this request.';
 const NO_KEYS_ERROR =
   'No usable key in the pool (all cooling, dead, or none configured).';
+const BAD_REQUEST_ERROR =
+  'Request rejected by the proxy: body exceeds the size limit.';
+const TRUNCATED_ERROR =
+  'Upstream closed the connection mid-stream. A partial response was already sent to the client.';
 
 interface SeedSpec {
   label: string;
@@ -432,13 +436,30 @@ function buildSeedLogs(
       errorKind = 'connectFailed';
       error = CONNECT_ERROR;
       retryCount = randomInt(rng, 1, 3);
-    } else if (roll < 0.985) {
+    } else if (roll < 0.965) {
       statusCode = null;
       clientStatus = 502;
       origin = 'proxy';
       errorKind = 'retriesExhausted';
       error = RETRIES_ERROR;
       retryCount = 3;
+    } else if (roll < 0.978) {
+      // Proxy rejected the request itself; never reached upstream.
+      statusCode = null;
+      clientStatus = 413;
+      origin = 'proxy';
+      errorKind = 'badRequest';
+      error = BAD_REQUEST_ERROR;
+      retryCount = 0;
+    } else if (roll < 0.99) {
+      // Head was 200 and the body then died. Everything looks like a success
+      // except errorKind — which is exactly why the field exists.
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = 'streamTruncated';
+      error = TRUNCATED_ERROR;
+      retryCount = 0;
     } else {
       statusCode = null;
       clientStatus = 503;
@@ -449,26 +470,32 @@ function buildSeedLogs(
     }
 
     const ok = errorKind === null;
-    // noKeys means the request never went out, so no key was ever attempted.
-    const attempted =
-      errorKind === 'noKeys'
-        ? []
-        : buildAttemptChain(rng, keys, key.id, retryCount);
+    const truncated = errorKind === 'streamTruncated';
+    // These two never reach a key at all: the pool was empty, or the proxy
+    // rejected the request before selecting one.
+    const keyless = errorKind === 'noKeys' || errorKind === 'badRequest';
+    const attempted = keyless
+      ? []
+      : buildAttemptChain(rng, keys, key.id, retryCount);
+    const latencyMs =
+      ok || truncated ? randomInt(rng, 180, 4200) : randomInt(rng, 40, 900);
 
     logs.push({
       id: uuid(rng),
       ts: new Date(now - i * randomInt(rng, 3_000, 30_000)).toISOString(),
       endpoint,
       model: isModels ? null : pick(rng, MODELS),
-      keyId: errorKind === 'noKeys' ? null : key.id,
-      keyMasked: errorKind === 'noKeys' ? null : key.keyMasked,
+      keyId: keyless ? null : key.id,
+      keyMasked: keyless ? null : key.keyMasked,
       attemptedKeyIds: attempted,
       origin,
       errorKind,
       statusCode,
       clientStatus,
-      latencyMs: ok ? randomInt(rng, 180, 4200) : randomInt(rng, 40, 900),
-      streamed: ok && !isModels && rng() > 0.35,
+      latencyMs,
+      // Identically equal to latencyMs before Phase 10 (§3.1).
+      totalMs: latencyMs,
+      streamed: (ok || truncated) && !isModels && rng() > 0.35,
       promptTokens: ok && !isModels ? randomInt(rng, 40, 8000) : null,
       completionTokens: ok && !isModels ? randomInt(rng, 10, 2400) : null,
       retryCount,
@@ -484,6 +511,7 @@ const DEFAULT_SETTINGS: Settings = {
   upstreamBase: 'https://openrouter.ai/api',
   rotation: 'roundRobin',
   retryMax: 3,
+  retryBudgetSecs: 20,
   cooldownRateLimitSecs: 60,
   cooldownServerErrorSecs: 15,
   probeIntervalSecs: 60,
@@ -514,6 +542,18 @@ export interface MockOptions {
   logCount?: number;
   /** Number of keys to seed. Bump to stress the virtualized table. */
   keyCount?: number;
+  /**
+   * Milliseconds to hold a streamed request open between `request:started` and
+   * `request:done`.
+   *
+   * 0 (the default) reproduces the pre-Phase-10 transitional behaviour that
+   * §3.3 describes: both events fire back-to-back at the response head. Set it
+   * positive to preview the Phase 10 shape, where `done` lands at end-of-stream
+   * — which is the only way to actually see the in-flight UI before Phase 10
+   * exists. The contract says to build for the final shape now, so this makes
+   * that shape observable rather than merely unit-tested.
+   */
+  streamDelayMs?: number;
 }
 
 export function createMockIpc(options: MockOptions = {}): IpcApi {
@@ -523,6 +563,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     seed = 20260728,
     logCount = 200,
     keyCount = 12,
+    streamDelayMs = 0,
   } = options;
 
   const rng = makeRng(seed);
@@ -580,9 +621,17 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     const endpoint = pick(rng, ENDPOINTS);
     const isModels = endpoint === '/v1/models';
 
-    // Pool exhausted: the request never leaves the proxy (§1).
-    if (usable.length === 0) {
-      serverLastError = NO_KEYS_ERROR;
+    /**
+     * A failure that never reached an upstream response head. Per §3.3 these
+     * emit `request:done` with NO preceding `request:started`, because keyId /
+     * keyMasked / streamed are unknowable without a head.
+     */
+    const emitKeylessFailure = (
+      errorKind: Extract<ErrorKind, 'noKeys' | 'badRequest'>,
+      clientStatus: number,
+      message: string,
+    ) => {
+      const latencyMs = randomInt(rng, 1, 8);
       const log: RequestLog = {
         id: uuid(rng),
         ts,
@@ -592,19 +641,34 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         keyMasked: null,
         attemptedKeyIds: [],
         origin: 'proxy',
-        errorKind: 'noKeys',
+        errorKind,
         statusCode: null,
-        clientStatus: 503,
-        latencyMs: randomInt(rng, 1, 8),
+        clientStatus,
+        latencyMs,
+        totalMs: latencyMs,
         streamed: false,
         promptTokens: null,
         completionTokens: null,
         retryCount: 0,
-        error: NO_KEYS_ERROR,
+        error: message,
       };
       logs = [log, ...logs];
+      // NOTE: no `request:started` here, deliberately.
       emit('request:done', log);
       emit('server:status', status());
+    };
+
+    // Pool exhausted: the request never leaves the proxy (§1).
+    if (usable.length === 0) {
+      serverLastError = NO_KEYS_ERROR;
+      emitKeylessFailure('noKeys', 503, NO_KEYS_ERROR);
+      return;
+    }
+
+    // The proxy rejects some requests on their own merits, before picking a
+    // key. Also emits `done` with no `started`.
+    if (rng() < 0.03) {
+      emitKeylessFailure('badRequest', 413, BAD_REQUEST_ERROR);
       return;
     }
 
@@ -617,12 +681,20 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     let errorKind: ErrorKind;
     let error: string | null;
 
-    if (roll < 0.82) {
+    if (roll < 0.8) {
       statusCode = 200;
       clientStatus = 200;
       origin = 'upstream';
       errorKind = null;
       error = null;
+    } else if (roll < 0.83) {
+      // Head arrived 200, body died. Identical to a success on every other
+      // field — errorKind is the only thing that distinguishes it.
+      statusCode = 200;
+      clientStatus = 200;
+      origin = 'upstream';
+      errorKind = 'streamTruncated';
+      error = TRUNCATED_ERROR;
     } else if (roll < 0.94) {
       const code = pick(rng, [429, 402, 401, 403, 502, 503]);
       const f = upstreamFailure(code);
@@ -640,7 +712,14 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     }
 
     const ok = errorKind === null;
+    const truncated = errorKind === 'streamTruncated';
+    /** A head arrived iff upstream actually answered. Gates request:started. */
+    const gotHead = statusCode !== null;
     const retryCount = ok ? 0 : randomInt(rng, 0, 2);
+    const latencyMs =
+      ok || truncated ? randomInt(rng, 180, 3800) : randomInt(rng, 40, 800);
+    const streamed = (ok || truncated) && !isModels && rng() > 0.4;
+
     const log: RequestLog = {
       id: uuid(rng),
       ts,
@@ -653,18 +732,38 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       errorKind,
       statusCode,
       clientStatus,
-      latencyMs: ok ? randomInt(rng, 180, 3800) : randomInt(rng, 40, 800),
-      streamed: ok && !isModels && rng() > 0.4,
+      latencyMs,
+      // Identically equal to latencyMs before Phase 10 (§3.1).
+      totalMs: latencyMs,
+      streamed,
       promptTokens: ok && !isModels ? randomInt(rng, 40, 6000) : null,
       completionTokens: ok && !isModels ? randomInt(rng, 10, 1800) : null,
       retryCount,
       error,
     };
 
+    // §3.3: `request:started` fires only once an upstream response head
+    // exists. connectFailed / retriesExhausted never got one, so they emit
+    // `done` alone, exactly like the keyless failures above.
+    if (gotHead) {
+      emit('request:started', {
+        id: log.id,
+        ts: log.ts,
+        endpoint: log.endpoint,
+        model: log.model,
+        keyId: log.keyId,
+        keyMasked: log.keyMasked,
+        streamed: log.streamed,
+      });
+    }
+
     const tokens = (log.promptTokens ?? 0) + (log.completionTokens ?? 0);
 
-    if (ok) {
-      // 2xx clears the consecutive-failure counter (§2.2).
+    if (ok || truncated) {
+      // §2.2 keys off the *status code*, and a truncated stream still had a
+      // 2xx head, so it clears the failure counter exactly like a success.
+      // The request is still logged as a failure — the key just isn't blamed
+      // for the connection dropping halfway through.
       replaceKey({
         ...key,
         consecutiveFailures: 0,
@@ -715,7 +814,15 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
     logs = [log, ...logs];
     if (logs.length > 2000) logs = logs.slice(0, 2000);
-    emit('request:done', log);
+
+    // With streamDelayMs set, a streamed request stays open between the two
+    // events, which is the Phase 10 shape. At 0 they fire back-to-back, which
+    // is the documented pre-Phase-10 transitional behaviour.
+    if (streamDelayMs > 0 && gotHead && log.streamed) {
+      window.setTimeout(() => emit('request:done', log), streamDelayMs);
+    } else {
+      emit('request:done', log);
+    }
   }
 
   /** Expire cooldowns whose deadline has passed, as the probe loop would. */

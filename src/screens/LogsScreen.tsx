@@ -182,8 +182,8 @@ export function LogsScreen() {
             <tbody>
               {items.map((log) => {
                 const isOpen = expanded.has(log.id);
-                const hasDetail =
-                  log.error !== null || log.attemptedKeyIds.length > 1;
+                // Every row now has timing detail worth expanding.
+                const hasDetail = true;
                 return (
                   <Fragment key={log.id}>
                     <tr
@@ -287,6 +287,30 @@ export function LogsScreen() {
                               </pre>
                             </>
                           )}
+                          <div className="mt-2 flex flex-wrap gap-6">
+                            <div>
+                              <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                                To response head
+                              </div>
+                              <div className="tabular text-2xs">
+                                {log.latencyMs}ms
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                                To body finished
+                              </div>
+                              <div className="tabular text-2xs">
+                                {log.totalMs}ms
+                                {log.totalMs === log.latencyMs && (
+                                  <span className="ml-1 text-muted-foreground">
+                                    (identical until stream timing lands)
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
                           {log.attemptedKeyIds.length > 1 && (
                             <div className="mt-2">
                               <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">

@@ -38,7 +38,10 @@ export interface Settings {
   port: number;
   upstreamBase: string;
   rotation: RotationStrategy;
+  /** Total attempts, NOT extra retries beyond the first. */
   retryMax: number;
+  /** Wall-clock ceiling on retrying, independent of retryMax. */
+  retryBudgetSecs: number;
   cooldownRateLimitSecs: number;
   cooldownServerErrorSecs: number;
   probeIntervalSecs: number;
@@ -53,7 +56,25 @@ export type Endpoint = '/v1/chat/completions' | '/v1/messages' | '/v1/models';
 export type RequestOrigin = 'upstream' | 'proxy';
 
 export type ErrorKind =
-  'noKeys' | 'retriesExhausted' | 'connectFailed' | 'upstreamStatus' | null;
+  /** No key at all was obtained; the request never went out. Client gets 503. */
+  | 'noKeys'
+  /** Tried at least once; attempts or time budget ran out. Client gets 502. */
+  | 'retriesExhausted'
+  /** Could not reach upstream (DNS/TLS/timeout). Client gets 502. */
+  | 'connectFailed'
+  /** Upstream returned an error code; passed through untouched. */
+  | 'upstreamStatus'
+  /** The proxy rejected the request itself (oversized body etc). */
+  | 'badRequest'
+  /**
+   * Response head was 200 but the body died mid-stream. §2.1 forbids retrying
+   * once a stream has started, so this is recorded and never repaired. Without
+   * this marker such a request is indistinguishable from a success in the log:
+   * statusCode 200, clientStatus 200, origin 'upstream'.
+   */
+  | 'streamTruncated'
+  /** Success. `null` is unambiguous — nothing else means success. */
+  | null;
 
 export interface RequestLog {
   id: string;
@@ -72,7 +93,17 @@ export interface RequestLog {
   statusCode: number | null;
   /** What the proxy actually returned to the **client**. Never null. */
   clientStatus: number;
+  /**
+   * Client request received -> **upstream response head arrived**, in ms.
+   * Same meaning for streaming and non-streaming, so the two are directly
+   * comparable. This definition never changes, even after Phase 10.
+   */
   latencyMs: number;
+  /**
+   * Client request received -> **response body finished**, in ms. Equal to
+   * `latencyMs` for non-streaming, and identically equal to it before Phase 10.
+   */
+  totalMs: number;
   streamed: boolean;
   promptTokens: number | null;
   completionTokens: number | null;
@@ -123,9 +154,17 @@ export type KeysAddBulkArgs = {
 export type InvalidKeyReason = 'badPrefix' | 'tooShort';
 
 export interface InvalidKeyEntry {
-  /** Index among non-empty fragments, 0-based. Never the raw line content —
-   *  a near-miss line is often a truncated real key (§3.2 security note). */
-  index: number;
+  /**
+   * 0-based **physical line number**, counting blank lines. Not a segment
+   * ordinal: the two diverge as soon as one line holds comma-separated keys,
+   * and this field exists solely to highlight the offending line in the
+   * textarea the user is looking at. One line with several bad segments may
+   * appear here more than once; the UI just highlights the whole line.
+   *
+   * Never carries the raw line content — a near-miss line is often a truncated
+   * real key (§3.2 security note).
+   */
+  line: number;
   reason: InvalidKeyReason;
 }
 
@@ -184,9 +223,39 @@ export type UsageSummaryArgs = {
 // Events — CONTRACT.md §3.3
 // ---------------------------------------------------------------------------
 
+/**
+ * Emitted the moment the upstream response head arrives. Pairs with the later
+ * `request:done` by `id`.
+ *
+ * It cannot be emitted any earlier: `keyId`, `keyMasked` and `streamed` are
+ * unknowable before a response head exists, and emitting placeholder values
+ * would be worse than emitting nothing.
+ */
+export interface RequestStarted {
+  /** Matches the `id` of the RequestLog in the paired `request:done`. */
+  id: string;
+  ts: string;
+  endpoint: Endpoint;
+  model: string | null;
+  keyId: string | null;
+  keyMasked: string | null;
+  streamed: boolean;
+}
+
 export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
+  /** Fires when the upstream response head arrives — NOT for every request. */
+  'request:started': RequestStarted;
+  /**
+   * Fires when the body finished, or when the request failed.
+   *
+   * MAY ARRIVE WITH NO PRECEDING `request:started`. The three proxy-origin
+   * failures (`noKeys`, `connectFailed`, `badRequest`) never reach an upstream
+   * response head, so they emit `done` alone. Any consumer that only knows how
+   * to complete an already-open row will silently drop exactly the failures
+   * users most need to see.
+   */
   'request:done': RequestLog;
   /** Settings changed backend-side, i.e. not by our own settings_update. */
   'settings:updated': Settings;
