@@ -5,7 +5,7 @@ use orp_core::{proxy, Config};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "orp", about = "or-proxy headless server")]
+#[command(name = "orp", about = "Keypool headless server")]
 struct Args {
     #[arg(short, long, env = "ORP_PORT", default_value_t = 3100)]
     port: u16,

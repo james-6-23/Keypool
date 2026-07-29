@@ -86,8 +86,8 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::ProxyStartFailed(e) if zh => format!("代理启动失败：{e}"),
         M::ProxyStartFailed(e) => format!("could not start the proxy: {e}"),
 
-        M::TrayOpen if zh => "打开 or-proxy".into(),
-        M::TrayOpen => "Open or-proxy".into(),
+        M::TrayOpen if zh => "打开 Keypool".into(),
+        M::TrayOpen => "Open Keypool".into(),
         M::TrayStart if zh => "启动代理".into(),
         M::TrayStart => "Start proxy".into(),
         M::TrayStop if zh => "停止代理".into(),

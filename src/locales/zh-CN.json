@@ -196,11 +196,11 @@
     },
     "autostart": {
       "label": "启动应用时自动开启代理",
-      "help": "打开 or-proxy 时自动把代理跑起来，省得每次都点一下启动。"
+      "help": "打开 Keypool 时自动把代理跑起来，省得每次都点一下启动。"
     },
     "loginItem": {
       "label": "开机自启",
-      "help": "把 or-proxy 注册为 macOS 登录项，随你的登录会话一起启动。"
+      "help": "把 Keypool 注册为 macOS 登录项，随你的登录会话一起启动。"
     },
     "err": {
       "portNumber": "端口必须是数字",

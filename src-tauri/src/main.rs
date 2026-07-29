@@ -3,5 +3,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    or_proxy_app_lib::run()
+    keypool_app_lib::run()
 }

@@ -1,4 +1,4 @@
-# or-proxy — 前后端契约 (v1)
+# Keypool — 前后端契约 (v1)
 
 > **这份文件是主干上的冻结契约。** 前端 worktree 和后端 worktree 都对着它开发，
 > 谁都不许单方面改。要改先回主干改这里，两边同步。
@@ -38,7 +38,7 @@
 3. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
    `transfer-encoding`、`upgrade`、`keep-alive`、`proxy-*`、`te`、`trailer`
 4. **请求体原样透传**，不解析、不改写
-5. 可选注入 OpenRouter 排行榜头：`HTTP-Referer: http://localhost`、`X-Title: or-proxy`
+5. 可选注入 OpenRouter 排行榜头：`HTTP-Referer: http://localhost`、`X-Title: Keypool`
 
 ### 客户端配置示例
 
@@ -505,8 +505,8 @@ export interface RequestStarted {
 
 | Worktree | 分支 | 拥有 | 禁止碰 |
 |---|---|---|---|
-| `../or-proxy-backend` | `feat/backend` | `crates/**`、`.env.example` | `src/**`、`package.json`、根 `Cargo.toml` |
-| `../or-proxy-frontend` | `feat/frontend` | `src/**`、`index.html`、`vite.config.ts`、`tailwind.config.*`、`package.json`、`components.json` | `crates/**`、`Cargo.toml` |
+| `../keypool-backend` | `feat/backend` | `crates/**`、`.env.example` | `src/**`、`package.json`、根 `Cargo.toml` |
+| `../keypool-frontend` | `feat/frontend` | `src/**`、`index.html`、`vite.config.ts`、`tailwind.config.*`、`package.json`、`components.json` | `crates/**`、`Cargo.toml` |
 | 主干 `main` | — | `CONTRACT.md`、`README.md`、`Cargo.toml`、`.gitignore` | — |
 
 两边文件集**零重叠**，合并时不应产生冲突。若发现需要跨界修改，先回主干改契约。

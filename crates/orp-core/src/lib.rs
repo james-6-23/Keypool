@@ -1,4 +1,4 @@
-//! or-proxy core.
+//! Keypool core.
 //!
 //! Deliberately free of any Tauri dependency: everything here can be driven
 //! from `orp-cli` and verified with `curl`, which keeps the development loop

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "or-proxy core: OpenRouter key-pool router. No Tauri dependency."
+description = "Keypool core: OpenRouter key-pool router. No Tauri dependency."
 
 [dependencies]
 tokio = { workspace = true }

@@ -84,7 +84,7 @@ pub fn upstream_request_headers(client: &HeaderMap, bearer: &str) -> HeaderMap {
     out.entry(REFERER)
         .or_insert_with(|| HeaderValue::from_static("http://localhost"));
     out.entry(TITLE)
-        .or_insert_with(|| HeaderValue::from_static("or-proxy"));
+        .or_insert_with(|| HeaderValue::from_static("Keypool"));
 
     out
 }
@@ -207,7 +207,7 @@ mod tests {
     fn injects_ranking_headers_but_does_not_override_the_client() {
         let injected = upstream_request_headers(&hm(&[]), "k");
         assert_eq!(injected.get("http-referer").unwrap(), "http://localhost");
-        assert_eq!(injected.get("x-title").unwrap(), "or-proxy");
+        assert_eq!(injected.get("x-title").unwrap(), "Keypool");
 
         let kept = upstream_request_headers(&hm(&[("x-title", "my-app")]), "k");
         assert_eq!(kept.get("x-title").unwrap(), "my-app");

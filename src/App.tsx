@@ -46,7 +46,7 @@ export function App() {
       <div className="flex h-full flex-col bg-background">
         <header className="flex h-11 shrink-0 items-center gap-1 border-b px-3">
           <span className="mr-3 select-none font-mono text-sm font-semibold tracking-tight">
-            or-proxy
+            Keypool
           </span>
 
           <nav

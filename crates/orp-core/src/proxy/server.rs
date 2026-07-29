@@ -233,7 +233,7 @@ pub async fn spawn(
     let (tx, rx) = tokio::sync::oneshot::channel();
     let router = router(state);
     let server = tokio::spawn(async move {
-        tracing::info!("or-proxy listening on http://127.0.0.1:{port}");
+        tracing::info!("Keypool listening on http://127.0.0.1:{port}");
         let served = axum::serve(listener, router)
             .with_graceful_shutdown(async {
                 let _ = rx.await;

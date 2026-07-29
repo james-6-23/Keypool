@@ -88,7 +88,7 @@ pub fn run() {
             commands::usage_summary,
         ])
         .build(tauri::generate_context!())
-        .expect("or-proxy failed to start")
+        .expect("Keypool failed to start")
         .run(|app, event| {
             // Every exit route has to stop the proxy gracefully, not just the
             // tray's Quit item. Cmd-Q is the way a Mac user actually quits, and

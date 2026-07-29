@@ -197,11 +197,11 @@
     },
     "autostart": {
       "label": "Start proxy on app launch",
-      "help": "Bring the proxy up automatically when or-proxy opens, so you do not have to press Start every time."
+      "help": "Bring the proxy up automatically when Keypool opens, so you do not have to press Start every time."
     },
     "loginItem": {
       "label": "Launch at login",
-      "help": "Register or-proxy as a macOS login item so it starts with your session."
+      "help": "Register Keypool as a macOS login item so it starts with your session."
     },
     "err": {
       "portNumber": "Port must be a number",

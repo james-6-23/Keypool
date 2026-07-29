@@ -100,7 +100,7 @@ async fn hop_by_hop_headers_are_stripped_and_others_pass_through() {
 
     // Optional ranking headers from CONTRACT.md §1 rule 5.
     assert_eq!(seen.header("http-referer"), Some("http://localhost"));
-    assert_eq!(seen.header("x-title"), Some("or-proxy"));
+    assert_eq!(seen.header("x-title"), Some("Keypool"));
 }
 
 #[tokio::test]

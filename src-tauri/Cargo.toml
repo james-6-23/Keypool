@@ -1,16 +1,16 @@
 [package]
-name = "or-proxy-app"
+name = "keypool-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "or-proxy desktop shell: tray, window, and the IPC surface over orp-core"
+description = "Keypool desktop shell: tray, window, and the IPC surface over orp-core"
 
 [lib]
 # `staticlib`/`cdylib` are what Tauri's mobile targets link against; `rlib` is
 # what `main.rs` uses. Harmless on desktop-only, and cheap to keep.
-name = "or_proxy_app_lib"
+name = "keypool_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

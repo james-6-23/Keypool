@@ -1,4 +1,4 @@
-# or-proxy
+# Keypool
 
 一个跑在 macOS 上的 **OpenRouter key 池路由器**。把一堆 `sk-or-v1-...` 丢进去，
 本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动探活恢复。
@@ -44,7 +44,7 @@ pnpm app          # tauri dev：热重载前端 + Rust
 pnpm app:build    # 产出 .app / .dmg
 ```
 
-首次启动会在 `~/Library/Application Support/com.kyx.or-proxy/` 建
+首次启动会在 `~/Library/Application Support/com.kyx.keypool/` 建
 `orp.sqlite`（key 池 + 请求日志）和 `settings.json`。
 
 关窗口不退出，只是隐藏——这是个代理，不该因为有人整理桌面就掐断正在传输的请求。

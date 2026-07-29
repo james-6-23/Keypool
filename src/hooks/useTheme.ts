@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type Theme = 'dark' | 'light';
 
-const STORAGE_KEY = 'or-proxy:theme';
+const STORAGE_KEY = 'keypool:theme';
 
 /**
  * Theme lives in localStorage, not in `Settings`. CONTRACT.md §3.1 has no
