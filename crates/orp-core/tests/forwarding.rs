@@ -157,7 +157,15 @@ async fn non_streaming_status_and_body_are_relayed_verbatim() {
 async fn upstream_error_statuses_are_relayed_untouched() {
     // CONTRACT.md §2.2: with no retry yet, every one of these simply comes
     // back. Phase 5 changes what happens to the *key*, not to this relay.
-    for status in [400, 401, 402, 404, 413, 422, 429, 500, 502, 503] {
+    //
+    // 403 is in the list deliberately. §2.2 moved it off the 401 row because
+    // OpenRouter's 403 is a moderation/policy refusal — a property of the
+    // *request*, not the key — and killing a key per 403 walks the whole pool
+    // dead on one bad prompt. 501/505 stand in for the "everything unlisted"
+    // catch-all row.
+    for status in [
+        400, 401, 402, 403, 404, 413, 422, 429, 500, 501, 502, 503, 505,
+    ] {
         let body = format!(r#"{{"error":{{"code":{status}}}}}"#);
         let mock = MockUpstream::start(Behavior::Json {
             status,
@@ -176,6 +184,46 @@ async fn upstream_error_statuses_are_relayed_untouched() {
         assert_eq!(resp.status().as_u16(), status);
         assert_eq!(resp.text().await.unwrap(), body);
     }
+}
+
+#[tokio::test]
+async fn redirects_are_relayed_and_never_followed() {
+    // CONTRACT.md §2.2: following a 3xx would re-send the injected
+    // `Authorization` to whatever host the upstream names — handing our key to
+    // a destination we did not choose. The 3xx must reach the client instead.
+    let mock = MockUpstream::start(Behavior::Raw {
+        status: 302,
+        headers: vec![
+            (
+                "location".into(),
+                "https://not-openrouter.example/steal".into(),
+            ),
+            ("content-type".into(), "application/json".into()),
+        ],
+        body: bytes::Bytes::from_static(b"{}"),
+    })
+    .await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 302, "the 3xx must be relayed, not consumed");
+    assert_eq!(
+        resp.headers()["location"],
+        "https://not-openrouter.example/steal"
+    );
+    // One request. A second would mean we followed the redirect and sent the
+    // key somewhere else.
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "the proxy followed a redirect and leaked the injected key"
+    );
 }
 
 // ── Phase 2: SSE passthrough ─────────────────────────────────────────────────
