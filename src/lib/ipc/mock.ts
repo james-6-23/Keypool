@@ -1226,10 +1226,17 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       if (args.endpoint !== undefined) {
         filtered = filtered.filter((l) => l.endpoint === args.endpoint);
       }
-      // §3.2: the correct axis for isolating one failure kind. Presence is
-      // what matters, not truthiness — `errorKind: null` selects successes.
-      if ('errorKind' in args) {
-        filtered = filtered.filter((l) => l.errorKind === args.errorKind);
+      // §3.2: the correct axis for isolating one failure kind.
+      //
+      // A plain equality check on an optional field, NOT a `key in args` test.
+      // `in` distinguishes absent from explicit-null in JS, but Rust's
+      // Option<T> collapses both to None — so the mock would behave one way
+      // and the real backend another, with nothing going red. `'success'` is
+      // the serialisable stand-in for null (ErrorKindFilter).
+      if (args.errorKind !== undefined) {
+        const wanted: ErrorKind =
+          args.errorKind === 'success' ? null : args.errorKind;
+        filtered = filtered.filter((l) => l.errorKind === wanted);
       }
       if (args.onlyErrors === true) {
         filtered = filtered.filter(isErrorLog);

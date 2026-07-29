@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockIpc, keyVerdict } from './mock';
 import { allowedMethodFor, isKnownEndpoint } from './types';
-import type { ApiKey, IpcApi, KeyStatus, LogsListResult } from './types';
+import type {
+  ApiKey,
+  IpcApi,
+  KeyStatus,
+  LogsListArgs,
+  LogsListResult,
+} from './types';
 
 function freshIpc(): IpcApi {
   return createMockIpc({ liveEvents: false, latency: 0 });
@@ -287,14 +293,44 @@ describe('mock ipc', () => {
     expect(items.every((l) => l.errorKind === 'notRouted')).toBe(true);
   });
 
-  it('treats errorKind: null as "successes only", not "unset"', async () => {
+  it('treats errorKind: "success" as successes only, and narrows', async () => {
     const sample = bigSample();
     const all = await sample.logsList({ limit: 5000 });
-    const ok = await sample.logsList({ limit: 5000, errorKind: null });
+    const ok = await sample.logsList({ limit: 5000, errorKind: 'success' });
     expect(ok.items.length).toBeGreaterThan(0);
     expect(ok.items.every((l) => l.errorKind === null)).toBe(true);
-    // Must genuinely narrow — if `null` were read as "no filter" these match.
+    // Must genuinely narrow — if 'success' were ignored these would match.
     expect(ok.total).toBeLessThan(all.total);
+  });
+
+  /**
+   * The reason `ErrorKindFilter` exists rather than reusing `ErrorKind`.
+   *
+   * Rust's `Option<T>` deserialises a missing field and an explicit `null`
+   * identically to `None`, so "no filter" and "successes only" cannot be
+   * distinguished by presence once the args have crossed the IPC boundary.
+   * This test round-trips the args through JSON — the way `invoke` does — and
+   * asserts the two queries remain distinguishable afterwards. A `key in args`
+   * implementation passes in-process and fails here, which is the whole point:
+   * it would otherwise have stayed green until Phase 8.
+   */
+  it('survives JSON serialisation of the args', async () => {
+    const sample = bigSample();
+
+    const roundTrip = (args: LogsListArgs): LogsListArgs =>
+      JSON.parse(JSON.stringify(args)) as LogsListArgs;
+
+    const noFilter = roundTrip({ limit: 5000 });
+    const successOnly = roundTrip({ limit: 5000, errorKind: 'success' });
+
+    // The distinguishing field must still be there after the round trip.
+    expect('errorKind' in noFilter).toBe(false);
+    expect(successOnly.errorKind).toBe('success');
+
+    const a = await sample.logsList(noFilter);
+    const b = await sample.logsList(successOnly);
+    expect(b.total).toBeLessThan(a.total);
+    expect(b.items.every((l) => l.errorKind === null)).toBe(true);
   });
 
   it('paginates correctly under an errorKind filter', async () => {

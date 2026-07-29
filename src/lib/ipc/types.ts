@@ -137,6 +137,27 @@ export type ErrorKind =
   /** Success. `null` is unambiguous — nothing else means success. */
   | null;
 
+/**
+ * The type for *filtering*, deliberately NOT `ErrorKind` itself.
+ *
+ * `errorKind?: ErrorKind` looks correct and is a trap. `ErrorKind` already
+ * contains `null`, so "no filter" (`undefined`) and "successes only" (`null`)
+ * both cross the wire as absent-or-null, and Rust's `Option<ErrorKind>`
+ * deserialises both to `None`. The two queries arrive identical; telling them
+ * apart would need `Option<Option<T>>` plus a custom deserializer.
+ *
+ * An explicit `'success'` removes the ambiguity, so the distinction survives
+ * serialisation instead of only working in-process. Note that a `key in args`
+ * check *does* distinguish them in JS — which is precisely what makes that
+ * approach dangerous: it works against the mock and would have failed silently
+ * against the real backend, with no test going red.
+ *
+ *   omitted    -> no filter
+ *   'success'  -> only rows where errorKind === null
+ *   any kind   -> only that failure kind
+ */
+export type ErrorKindFilter = Exclude<ErrorKind, null> | 'success';
+
 export interface RequestLog {
   id: string;
   ts: string;
@@ -290,8 +311,10 @@ export type LogsListArgs = {
    * three routes" has no query form — and that is exactly what a user drowning
    * in 404s needs. Client-side filtering of an already-fetched page is also
    * wrong: it miscounts `total` and breaks pagination.
+   *
+   * Typed `ErrorKindFilter`, NOT `ErrorKind` — see that type for why.
    */
-  errorKind?: ErrorKind;
+  errorKind?: ErrorKindFilter;
   onlyErrors?: boolean;
 };
 

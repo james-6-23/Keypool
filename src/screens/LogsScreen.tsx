@@ -22,7 +22,7 @@ import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
 import { allowedMethodFor, isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
-import type { ErrorKind, LogsListArgs } from '@/lib/ipc';
+import type { ErrorKindFilter, LogsListArgs } from '@/lib/ipc';
 
 const PAGE_SIZE = 50;
 
@@ -74,11 +74,11 @@ export function LogsScreen() {
     const cursor = cursors[pageIndex];
     if (cursor !== undefined) base.before = cursor;
     if (endpoint !== 'all') base.endpoint = endpoint;
-    if (errorKind === 'success') {
-      // `null` is a real value on this axis, not "unset" — it selects successes.
-      base.errorKind = null;
-    } else if (errorKind !== 'all') {
-      base.errorKind = errorKind as Exclude<ErrorKind, null>;
+    // 'all' means omit the field entirely; every other value is sent as-is.
+    // 'success' is a real wire value standing in for null, because null and
+    // absent are indistinguishable once serialised (see ErrorKindFilter).
+    if (errorKind !== 'all') {
+      base.errorKind = errorKind as ErrorKindFilter;
     }
     if (onlyErrors) base.onlyErrors = true;
     return base;
