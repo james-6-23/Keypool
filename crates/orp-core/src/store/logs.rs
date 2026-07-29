@@ -49,6 +49,15 @@ pub struct LogQuery {
     /// page one. Opaque — never construct or parse one.
     pub before: Option<String>,
     pub endpoint: Option<String>,
+    /// Exact-match on the failure kind. CONTRACT.md §3.2: this is the correct
+    /// dimension for "show me only the 404s", because `endpoint` is exact-match
+    /// and cannot express "a path that is **not** one of our three routes" —
+    /// which is the only thing `notRouted`'s target user wants to see.
+    ///
+    /// Applied to the whole table rather than to a fetched page: filtering
+    /// client-side would leave `total` and the cursor describing the unfiltered
+    /// set, which is worse than offering no filter at all.
+    pub error_kind: Option<ErrorKind>,
     pub only_errors: bool,
 }
 
@@ -204,6 +213,10 @@ impl Store {
         if let Some(endpoint) = &q.endpoint {
             filters.push(format!("endpoint = ?{}", args.len() + 1));
             args.push(SqlValue::Text(endpoint.clone()));
+        }
+        if let Some(kind) = q.error_kind {
+            filters.push(format!("error_kind = ?{}", args.len() + 1));
+            args.push(SqlValue::Text(error_kind_to_str(kind).to_string()));
         }
         if q.only_errors {
             // "Not a success" is `errorKind IS NOT NULL` — that is precisely
@@ -517,6 +530,147 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.total, 1, "total must respect the filters");
         assert_eq!(page.items[0].endpoint, "/v1/messages");
+    }
+
+    #[test]
+    fn filters_by_error_kind_with_a_correct_total() {
+        // The user this serves: a misconfigured base URL producing a wall of
+        // 404s, who wants them isolated. `endpoint` cannot express it — it is
+        // exact-match, and the whole point is "a path that is NOT one of ours".
+        let s = store();
+        for i in 0..7 {
+            s.log_request(&log_at(
+                100 + i,
+                "/v1/embeddings",
+                Some(ErrorKind::NotRouted),
+            ))
+            .unwrap();
+        }
+        for i in 0..3 {
+            s.log_request(&log_at(200 + i, "/v1/models", None)).unwrap();
+        }
+        s.log_request(&log_at(300, "/v1/models", Some(ErrorKind::NoKeys)))
+            .unwrap();
+
+        let page = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                error_kind: Some(ErrorKind::NotRouted),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(page.items.len(), 7);
+        assert_eq!(page.total, 7, "total must describe the filtered set");
+        assert!(page
+            .items
+            .iter()
+            .all(|l| l.error_kind == Some(ErrorKind::NotRouted)));
+    }
+
+    #[test]
+    fn the_error_kind_filter_survives_pagination() {
+        // Filtering a fetched page client-side would leave `total` and the
+        // cursor describing the unfiltered set. Paging the filter here must
+        // walk exactly the matching rows and no others.
+        let s = store();
+        for i in 0..10 {
+            // Interleave so a filter that leaked would be obvious.
+            s.log_request(&log_at(
+                100 + i * 2,
+                "/v1/embeddings",
+                Some(ErrorKind::NotRouted),
+            ))
+            .unwrap();
+            s.log_request(&log_at(101 + i * 2, "/v1/models", None))
+                .unwrap();
+        }
+
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let page = s
+                .logs_list(&LogQuery {
+                    limit: 3,
+                    before: before.clone(),
+                    error_kind: Some(ErrorKind::NotRouted),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                page.total, 10,
+                "total must ignore the cursor, not the filter"
+            );
+            assert!(page
+                .items
+                .iter()
+                .all(|l| l.error_kind == Some(ErrorKind::NotRouted)));
+            seen.extend(page.items.iter().map(|l| l.id.clone()));
+            match page.next_before {
+                Some(c) => before = Some(c),
+                None => break,
+            }
+        }
+
+        assert_eq!(seen.len(), 10, "paging the filter lost or repeated rows");
+        assert_eq!(
+            seen.iter().collect::<std::collections::HashSet<_>>().len(),
+            10
+        );
+    }
+
+    #[test]
+    fn error_kind_and_endpoint_filters_combine() {
+        let s = store();
+        s.log_request(&log_at(1, "/v1/messages", Some(ErrorKind::NotRouted)))
+            .unwrap();
+        s.log_request(&log_at(2, "/v1/embeddings", Some(ErrorKind::NotRouted)))
+            .unwrap();
+        s.log_request(&log_at(3, "/v1/messages", Some(ErrorKind::NoKeys)))
+            .unwrap();
+
+        let page = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                endpoint: Some("/v1/messages".into()),
+                error_kind: Some(ErrorKind::NotRouted),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].endpoint, "/v1/messages");
+    }
+
+    #[test]
+    fn every_error_kind_is_filterable() {
+        // A kind that round-trips but does not filter would be a silent hole
+        // in the UI for exactly one failure mode.
+        let s = store();
+        let kinds = [
+            ErrorKind::NoKeys,
+            ErrorKind::RetriesExhausted,
+            ErrorKind::ConnectFailed,
+            ErrorKind::UpstreamStatus,
+            ErrorKind::BadRequest,
+            ErrorKind::StreamTruncated,
+            ErrorKind::NotRouted,
+        ];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            s.log_request(&log_at(1_000 + i as i64, "/v1/models", Some(kind)))
+                .unwrap();
+        }
+        for kind in kinds {
+            let page = s
+                .logs_list(&LogQuery {
+                    limit: 50,
+                    error_kind: Some(kind),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(page.total, 1, "{kind:?} is not filterable");
+            assert_eq!(page.items[0].error_kind, Some(kind));
+        }
     }
 
     #[test]
