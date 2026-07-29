@@ -84,8 +84,18 @@ pub fn run() {
             commands::logs_list,
             commands::usage_summary,
         ])
-        .run(tauri::generate_context!())
-        .expect("or-proxy failed to start");
+        .build(tauri::generate_context!())
+        .expect("or-proxy failed to start")
+        .run(|app, event| {
+            // Every exit route has to stop the proxy gracefully, not just the
+            // tray's Quit item. Cmd-Q is the way a Mac user actually quits, and
+            // without this it kills the process outright — cutting whatever
+            // stream is in flight, which the user has already been billed for.
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                let shared = app.state::<Arc<Shared>>().inner().clone();
+                tauri::async_runtime::block_on(commands::stop(&shared));
+            }
+        });
 }
 
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
