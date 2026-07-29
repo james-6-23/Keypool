@@ -1,0 +1,79 @@
+{
+  "app": {
+    "nav": {
+      "dashboard": "总览",
+      "keys": "密钥",
+      "logs": "日志",
+      "usage": "用量",
+      "settings": "设置"
+    },
+    "navAria": "主导航",
+    "mockBadge": "模拟数据",
+    "mockTitle": "未检测到 Tauri 后端 —— 所有数据来自 src/lib/ipc/mock.ts",
+    "toLight": "切换到浅色模式",
+    "toDark": "切换到深色模式"
+  },
+  "keyStatus": {
+    "active": {
+      "label": "可用",
+      "help": "在轮换中，正常处理请求。"
+    },
+    "cooling": {
+      "label": "冷却中",
+      "help": "上游报错后被临时停用。冷却到期会自动探活。",
+      "remaining": "{{secs}} 秒"
+    },
+    "dead": {
+      "label": "已失效",
+      "help": "永久停用 —— 余额耗尽或已被吊销。不会自动恢复，需要手动探活。"
+    },
+    "disabled": {
+      "label": "已停用",
+      "help": "你手动关闭了它。重新启用前不会被使用。"
+    }
+  },
+  "failure": {
+    "heading": {
+      "client": "客户端配置问题",
+      "proxy": "代理侧故障",
+      "upstream": "上游错误"
+    },
+    "onlyAccepts": "—— 这个路径只接受 {{method}}",
+    "burned": "此前已试过 {{count}} 个 key —— 全部以同样方式失败。",
+    "clientReceived": "客户端收到 {{status}}。",
+    "upstreamSilent": "上游从未响应。",
+    "upstreamRelayed": "上游返回 {{status}}，已原样透传。",
+    "noKeys": {
+      "label": "无可用 key",
+      "help": "池里没有可用的 key，这个请求根本没有离开代理。导入更多 key，或等冷却中的恢复。"
+    },
+    "retriesExhausted": {
+      "label": "重试耗尽",
+      "help": "代理试过的每个 key 都失败了。看下面试过的 key —— 如果它们同时失效，问题多半出在账号上，不在这个请求上。"
+    },
+    "connectFailed": {
+      "label": "连不上",
+      "help": "代理根本联系不上 OpenRouter（DNS、TLS 或超时）。你的 key 没问题，出问题的是网络或上游。"
+    },
+    "upstreamStatus": {
+      "label": "上游报错",
+      "help": "这个错误是 OpenRouter 自己返回的，代理原样透传，没有改动。"
+    },
+    "badRequest": {
+      "label": "被拒绝",
+      "help": "代理在联系 OpenRouter 之前就拒绝了这个请求 —— 通常是请求体过大。没有花费，也没有动用任何 key。要改的是客户端发出的内容。"
+    },
+    "notRouted": {
+      "label": "无此路由",
+      "help": "代理不服务这个路径，所以请求在动用任何 key 之前就被打回了。几乎总是客户端 base URL 配错：/api 和 /api/v1 搞混，或者客户端往一个已经以 /v1 结尾的地址后面又补了 /v1/...。把这一行的路径和你客户端配的 base URL 对一下。"
+    },
+    "methodNotAllowed": {
+      "label": "方法不对",
+      "help": "路径是对的 —— 只有 HTTP 方法错了，所以这既不是 key 的问题也不是上游的问题。URL 看起来完全正确，这恰恰是它让人困惑的原因。"
+    },
+    "streamTruncated": {
+      "label": "流被截断",
+      "help": "响应正常开始，然后中途断了，所以客户端只拿到了一部分输出。流一旦开始就无法重试，因此这里只做记录、不做补救 —— 而且这仍然会计费，因为 token 已经生成了。"
+    }
+  }
+}

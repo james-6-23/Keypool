@@ -12,7 +12,9 @@ import {
   Sun,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useTranslation } from '@/lib/i18n';
 import { useTheme } from '@/hooks/useTheme';
+import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import { isTauri } from '@/lib/ipc';
 import { DashboardScreen } from '@/screens/DashboardScreen';
@@ -23,21 +25,20 @@ import { UsageScreen } from '@/screens/UsageScreen';
 
 type ScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
 
-const NAV: ReadonlyArray<{
-  id: ScreenId;
-  label: string;
-  icon: typeof Activity;
-}> = [
-  { id: 'dashboard', label: 'Dashboard', icon: Activity },
-  { id: 'keys', label: 'Keys', icon: KeyRound },
-  { id: 'logs', label: 'Logs', icon: ScrollText },
-  { id: 'usage', label: 'Usage', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: Settings2 },
+/** `id` is the route key and stays untranslated; only the label is looked up. */
+const NAV: ReadonlyArray<{ id: ScreenId; icon: typeof Activity }> = [
+  { id: 'dashboard', icon: Activity },
+  { id: 'keys', icon: KeyRound },
+  { id: 'logs', icon: ScrollText },
+  { id: 'usage', icon: BarChart3 },
+  { id: 'settings', icon: Settings2 },
 ];
 
 export function App() {
+  const { t } = useTranslation();
   const [screen, setScreen] = useState<ScreenId>('dashboard');
   const [theme, toggleTheme] = useTheme();
+  useLanguageSync();
   useIpcEventBridge();
 
   return (
@@ -48,8 +49,11 @@ export function App() {
             or-proxy
           </span>
 
-          <nav className="flex items-center gap-0.5" aria-label="Main">
-            {NAV.map(({ id, label, icon: Icon }) => (
+          <nav
+            className="flex items-center gap-0.5"
+            aria-label={t('app.navAria')}
+          >
+            {NAV.map(({ id, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -63,7 +67,7 @@ export function App() {
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {label}
+                {t(`app.nav.${id}`)}
               </button>
             ))}
           </nav>
@@ -72,9 +76,9 @@ export function App() {
             {!isTauri() && (
               <span
                 className="rounded border border-status-cooling/40 bg-status-cooling/10 px-1.5 py-0.5 text-2xs font-medium text-status-cooling"
-                title="No Tauri backend detected — all data is from src/lib/ipc/mock.ts"
+                title={t('app.mockTitle')}
               >
-                MOCK DATA
+                {t('app.mockBadge')}
               </span>
             )}
             <Button
@@ -82,9 +86,7 @@ export function App() {
               size="icon"
               onClick={toggleTheme}
               aria-label={
-                theme === 'dark'
-                  ? 'Switch to light mode'
-                  : 'Switch to dark mode'
+                theme === 'dark' ? t('app.toLight') : t('app.toDark')
               }
             >
               {theme === 'dark' ? (

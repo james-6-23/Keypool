@@ -34,6 +34,16 @@ export interface ServerStatus {
 
 export type RotationStrategy = 'roundRobin';
 
+/**
+ * UI language. CONTRACT.md §3.1.
+ *
+ * Deliberately not derived from the OS locale at runtime — system language and
+ * "what language do I want to read this tool in" are different questions. The
+ * frontend guesses once on first launch; after that this setting is the only
+ * authority, and the backend's error sentences follow it too (§3.2.0).
+ */
+export type Language = 'zh-CN' | 'en';
+
 export interface Settings {
   port: number;
   upstreamBase: string;
@@ -47,6 +57,7 @@ export interface Settings {
   probeIntervalSecs: number;
   autostartServer: boolean;
   launchAtLogin: boolean;
+  language: Language;
 }
 
 /**

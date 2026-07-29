@@ -1,0 +1,79 @@
+{
+  "app": {
+    "nav": {
+      "dashboard": "Dashboard",
+      "keys": "Keys",
+      "logs": "Logs",
+      "usage": "Usage",
+      "settings": "Settings"
+    },
+    "navAria": "Main",
+    "mockBadge": "MOCK DATA",
+    "mockTitle": "No Tauri backend detected — all data is from src/lib/ipc/mock.ts",
+    "toLight": "Switch to light mode",
+    "toDark": "Switch to dark mode"
+  },
+  "keyStatus": {
+    "active": {
+      "label": "Active",
+      "help": "In rotation and serving requests."
+    },
+    "cooling": {
+      "label": "Cooling",
+      "help": "Temporarily benched after an upstream error. Probed automatically when the timer expires.",
+      "remaining": "{{secs}}s"
+    },
+    "dead": {
+      "label": "Dead",
+      "help": "Permanently benched — out of credit or revoked. Never auto-recovers; probe it manually."
+    },
+    "disabled": {
+      "label": "Disabled",
+      "help": "Manually turned off. Will not be used until you re-enable it."
+    }
+  },
+  "failure": {
+    "heading": {
+      "client": "Client configuration",
+      "proxy": "Proxy-side failure",
+      "upstream": "Upstream error"
+    },
+    "onlyAccepts": "— this path only accepts {{method}}",
+    "burned": "Tried {{count}} keys before this — all failed the same way.",
+    "clientReceived": "Client received {{status}}.",
+    "upstreamSilent": "Upstream never responded.",
+    "upstreamRelayed": "Upstream returned {{status}}, relayed as-is.",
+    "noKeys": {
+      "label": "No keys",
+      "help": "The pool had nothing usable, so this request never left the proxy. Import more keys, or wait for cooling ones to recover."
+    },
+    "retriesExhausted": {
+      "label": "Retries out",
+      "help": "Every key the proxy tried failed. Check the attempted keys below — if they all went dead at once, something is wrong with the account, not the request."
+    },
+    "connectFailed": {
+      "label": "Unreachable",
+      "help": "The proxy could not reach OpenRouter at all (DNS, TLS, or timeout). Your keys are fine; the network or the upstream is not."
+    },
+    "upstreamStatus": {
+      "label": "Upstream",
+      "help": "OpenRouter returned this error itself and the proxy passed it through untouched."
+    },
+    "badRequest": {
+      "label": "Rejected",
+      "help": "The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending."
+    },
+    "notRouted": {
+      "label": "No route",
+      "help": "This path is not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with."
+    },
+    "methodNotAllowed": {
+      "label": "Bad method",
+      "help": "The path is correct — only the HTTP method is wrong, so this is neither a key nor an upstream problem. The URL reading as correct is exactly what makes this one confusing."
+    },
+    "streamTruncated": {
+      "label": "Cut off",
+      "help": "The response started successfully and then died partway through, so the client got partial output. Retrying is impossible once a stream has begun, so this was recorded rather than repaired — and it is still billable, because the tokens were generated."
+    }
+  }
+}

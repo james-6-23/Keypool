@@ -7,6 +7,10 @@
  * "OpenRouter is down" both surface a 503 to the client, and they need
  * opposite responses from the user. Before v2 of the contract they were
  * indistinguishable.
+ *
+ * Translation touches labels and prose only. The `errorKind` values, the icon
+ * choice and the tone all stay keyed on the untranslated discriminator — a UI
+ * that branched on translated text would be the exact thing §3.1 forbids.
  */
 
 import {
@@ -27,71 +31,46 @@ import {
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { allowedMethodFor } from '@/lib/ipc';
+import { useTranslation } from '@/lib/i18n';
 import type { ErrorKind, RequestLog } from '@/lib/ipc';
+
+/**
+ * Who has to act. `client` is its own tone because it is the only failure
+ * fixed entirely in the user's own configuration rather than in the pool or
+ * upstream — it should not read as an outage.
+ */
+type Tone = 'proxy' | 'upstream' | 'client';
 
 interface KindPresentation {
   icon: LucideIcon;
-  /** Short enough for a dense table cell. */
-  label: string;
-  /** What the user should actually do about it. */
-  explanation: string;
-  /**
-   * Who has to act. `client` is its own tone because it is the only failure
-   * fixed entirely in the user's own configuration rather than in the pool or
-   * upstream — it should not read as an outage.
-   */
-  tone: 'proxy' | 'upstream' | 'client';
+  /** Locale key prefix; `.label` and `.help` hang off it. */
+  key: string;
+  tone: Tone;
 }
 
 const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
-  noKeys: {
-    icon: KeyRound,
-    label: 'No keys',
-    explanation:
-      'The pool had nothing usable, so this request never left the proxy. Import more keys, or wait for cooling ones to recover.',
-    tone: 'proxy',
-  },
+  noKeys: { icon: KeyRound, key: 'failure.noKeys', tone: 'proxy' },
   retriesExhausted: {
     icon: RefreshCcwDot,
-    label: 'Retries out',
-    explanation:
-      'Every key the proxy tried failed. Check the attempted keys below — if they all went dead at once, something is wrong with the account, not the request.',
+    key: 'failure.retriesExhausted',
     tone: 'proxy',
   },
   connectFailed: {
     icon: CloudOff,
-    label: 'Unreachable',
-    explanation:
-      'The proxy could not reach OpenRouter at all (DNS, TLS, or timeout). Your keys are fine; the network or the upstream is not.',
+    key: 'failure.connectFailed',
     tone: 'proxy',
   },
   upstreamStatus: {
     icon: ServerCrash,
-    label: 'Upstream',
-    explanation:
-      'OpenRouter returned this error itself and the proxy passed it through untouched.',
+    key: 'failure.upstreamStatus',
     tone: 'upstream',
   },
-  badRequest: {
-    icon: FileWarning,
-    label: 'Rejected',
-    explanation:
-      'The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending.',
-    tone: 'proxy',
-  },
+  badRequest: { icon: FileWarning, key: 'failure.badRequest', tone: 'proxy' },
   // Only used for the 404 flavour; 405 is handled by presentationFor below.
-  notRouted: {
-    icon: SignpostBig,
-    label: 'No route',
-    explanation:
-      'This path is not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with.',
-    tone: 'client',
-  },
+  notRouted: { icon: SignpostBig, key: 'failure.notRouted', tone: 'client' },
   streamTruncated: {
     icon: Scissors,
-    label: 'Cut off',
-    explanation:
-      'The response started successfully and then died partway through, so the client got partial output. Retrying is impossible once a stream has begun, so this was recorded rather than repaired — and it is still billable, because the tokens were generated.',
+    key: 'failure.streamTruncated',
     tone: 'upstream',
   },
 };
@@ -106,9 +85,7 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
  */
 const METHOD_NOT_ALLOWED: KindPresentation = {
   icon: Ban,
-  label: 'Bad method',
-  explanation:
-    'The path is correct — only the HTTP method is wrong, so this is neither a key nor an upstream problem. The URL reading as correct is exactly what makes this one confusing.',
+  key: 'failure.methodNotAllowed',
   tone: 'client',
 };
 
@@ -120,8 +97,12 @@ export function presentationFor(log: RequestLog): KindPresentation | null {
   return PRESENTATION[log.errorKind];
 }
 
-export function failureLabel(kind: ErrorKind): string | null {
-  return kind === null ? null : PRESENTATION[kind].label;
+/** Takes `t` so it stays callable from outside a component. */
+export function failureLabel(
+  t: (key: string) => string,
+  kind: ErrorKind,
+): string | null {
+  return kind === null ? null : t(`${PRESENTATION[kind].key}.label`);
 }
 
 /**
@@ -129,6 +110,7 @@ export function failureLabel(kind: ErrorKind): string | null {
  * synthesised that status rather than relaying it — why.
  */
 export function OutcomeCell({ log }: { log: RequestLog }) {
+  const { t } = useTranslation();
   const { clientStatus, statusCode, origin, errorKind } = log;
 
   if (errorKind === null) {
@@ -152,10 +134,10 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
   // Headline names who has to act. `notRouted` has origin 'proxy' but calling
   // it a proxy-side failure would point the user at the wrong thing entirely.
   const heading = clientFault
-    ? 'Client configuration'
+    ? t('failure.heading.client')
     : origin === 'proxy'
-      ? 'Proxy-side failure'
-      : 'Upstream error';
+      ? t('failure.heading.proxy')
+      : t('failure.heading.upstream');
 
   return (
     <Tooltip>
@@ -187,7 +169,7 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
       </TooltipTrigger>
       <TooltipContent className="max-w-sm">
         <div className="mb-1 font-medium">
-          {heading} · {presentation.label}
+          {heading} · {t(`${presentation.key}.label`)}
         </div>
         {/* For a routing miss the path IS the diagnosis, so lead with it. */}
         {clientFault && (
@@ -195,24 +177,24 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
             {log.method} {log.endpoint}
             {allowed !== null && allowed !== log.method && (
               <span className="ml-1 font-sans font-medium">
-                — this path only accepts {allowed}
+                {t('failure.onlyAccepts', { method: allowed })}
               </span>
             )}
           </p>
         )}
         <p className="leading-relaxed text-muted-foreground">
-          {presentation.explanation}
+          {t(`${presentation.key}.help`)}
         </p>
         {burned > 1 && (
           <p className="mt-1 font-medium">
-            Tried {burned} keys before this — all failed the same way.
+            {t('failure.burned', { count: burned })}
           </p>
         )}
         <p className="mt-1 leading-relaxed text-muted-foreground">
-          Client received {clientStatus}.{' '}
+          {t('failure.clientReceived', { status: clientStatus })}{' '}
           {statusCode === null
-            ? 'Upstream never responded.'
-            : `Upstream returned ${statusCode}, relayed as-is.`}
+            ? t('failure.upstreamSilent')
+            : t('failure.upstreamRelayed', { status: statusCode })}
         </p>
       </TooltipContent>
     </Tooltip>
@@ -221,6 +203,7 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
 
 /** Compact origin tag for the Logs table. */
 export function OriginTag({ log }: { log: RequestLog }) {
+  const { t } = useTranslation();
   const presentation = presentationFor(log);
   if (presentation === null) {
     return <span className="text-muted-foreground">—</span>;
@@ -236,7 +219,7 @@ export function OriginTag({ log }: { log: RequestLog }) {
             : 'bg-status-dead/15 text-status-dead',
       )}
     >
-      {presentation.label}
+      {t(`${presentation.key}.label`)}
     </span>
   );
 }

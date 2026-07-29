@@ -627,6 +627,7 @@ const DEFAULT_SETTINGS: Settings = {
   probeIntervalSecs: 60,
   autostartServer: true,
   launchAtLogin: false,
+  language: 'zh-CN',
 };
 
 /**
