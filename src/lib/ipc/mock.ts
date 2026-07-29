@@ -305,6 +305,39 @@ function buildSeedKeys(
   return keys;
 }
 
+/**
+ * Builds the chain of keys a request burned, ending with `finalId`.
+ *
+ * The retried keys must be *distinct* from each other and from the final one:
+ * the proxy rotates to a different key on each retry, so a chain that repeats
+ * an id is not a state the real backend can produce, and it makes the "keys
+ * tried" list in the UI look broken.
+ */
+function buildAttemptChain(
+  rng: () => number,
+  pool: readonly ApiKey[],
+  finalId: string,
+  retryCount: number,
+): string[] {
+  const used = new Set<string>([finalId]);
+  const chain: string[] = [];
+  const candidates = pool.filter((k) => k.id !== finalId);
+
+  for (let i = 0; i < retryCount && chain.length < candidates.length; i += 1) {
+    // Rejection-sample a key not already in the chain.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const candidate = pick(rng, candidates);
+      if (!used.has(candidate.id)) {
+        used.add(candidate.id);
+        chain.push(candidate.id);
+        break;
+      }
+    }
+  }
+
+  return [...chain, finalId];
+}
+
 /** Derives the v2 failure fields from an upstream status code. */
 function upstreamFailure(code: number): {
   origin: RequestOrigin;
@@ -333,7 +366,7 @@ function upstreamFailure(code: number): {
  * auto-recover. Genuine revocation arrives as 401. Anything not listed leaves
  * the key untouched.
  */
-function keyVerdict(
+export function keyVerdict(
   code: number,
 ): 'dead' | 'coolRateLimit' | 'coolServer' | 'none' {
   switch (code) {
@@ -420,10 +453,7 @@ function buildSeedLogs(
     const attempted =
       errorKind === 'noKeys'
         ? []
-        : [
-            ...Array.from({ length: retryCount }, () => pick(rng, keys).id),
-            key.id,
-          ];
+        : buildAttemptChain(rng, keys, key.id, retryCount);
 
     logs.push({
       id: uuid(rng),
@@ -618,10 +648,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       model: isModels ? null : pick(rng, MODELS),
       keyId: key.id,
       keyMasked: key.keyMasked,
-      attemptedKeyIds: [
-        ...Array.from({ length: retryCount }, () => pick(rng, usable).id),
-        key.id,
-      ],
+      attemptedKeyIds: buildAttemptChain(rng, usable, key.id, retryCount),
       origin,
       errorKind,
       statusCode,

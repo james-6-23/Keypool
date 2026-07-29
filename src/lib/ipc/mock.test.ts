@@ -1,10 +1,43 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createMockIpc } from './mock';
+import { createMockIpc, keyVerdict } from './mock';
 import type { ApiKey, IpcApi, KeyStatus, LogsListResult } from './types';
 
 function freshIpc(): IpcApi {
   return createMockIpc({ liveEvents: false, latency: 0 });
 }
+
+describe('keyVerdict — CONTRACT.md §2.2', () => {
+  it('kills the key only for genuine auth/credit failures', () => {
+    expect(keyVerdict(401)).toBe('dead');
+    expect(keyVerdict(402)).toBe('dead');
+  });
+
+  it('does NOT kill the key on 403 (the pool-burn bug)', () => {
+    // OpenRouter's 403 is content moderation — a property of the *request*.
+    // Treating it as revocation lets one bad prompt walk the retry loop and
+    // kill retryMax keys, and dead keys never auto-recover (§2.3).
+    expect(keyVerdict(403)).toBe('none');
+  });
+
+  it('cools on rate limit, separately from server errors', () => {
+    expect(keyVerdict(429)).toBe('coolRateLimit');
+    for (const code of [408, 500, 502, 503, 504]) {
+      expect(keyVerdict(code)).toBe('coolServer');
+    }
+  });
+
+  it('leaves the key alone for request-shaped 4xx', () => {
+    for (const code of [400, 404, 413, 422]) {
+      expect(keyVerdict(code)).toBe('none');
+    }
+  });
+
+  it('leaves the key alone for anything not enumerated', () => {
+    for (const code of [301, 302, 418, 501, 505, 507]) {
+      expect(keyVerdict(code)).toBe('none');
+    }
+  });
+});
 
 describe('mock ipc', () => {
   let ipc: IpcApi;
@@ -137,19 +170,17 @@ describe('mock ipc', () => {
     }
   });
 
-  it('never marks a key dead for a 403 (§2.2 pool-burn guard)', async () => {
-    // 403 is content moderation — a property of the request, not the key.
-    // Treating it as revocation lets one bad prompt kill retryMax keys, and
-    // dead keys never auto-recover. Seeded logs must reflect that.
+  it('never repeats a key within one attempt chain', async () => {
+    // The proxy rotates to a *different* key on each retry, so a chain that
+    // lists the same id twice is not a state the backend can produce.
     const { items } = await ipc.logsList({ limit: 500 });
-    const moderated = items.filter((l) => l.statusCode === 403);
-    expect(moderated.length).toBeGreaterThan(0);
-    for (const log of moderated) {
-      expect(log.origin).toBe('upstream');
-      expect(log.errorKind).toBe('upstreamStatus');
+    const withRetries = items.filter((l) => l.attemptedKeyIds.length > 1);
+    expect(withRetries.length).toBeGreaterThan(0);
+    for (const log of withRetries) {
+      expect(new Set(log.attemptedKeyIds).size).toBe(
+        log.attemptedKeyIds.length,
+      );
     }
-    // Genuine revocation is 401, and that one does kill the key.
-    expect(items.some((l) => l.statusCode === 401)).toBe(true);
   });
 
   it('adds keys and reports the v2 result shape', async () => {

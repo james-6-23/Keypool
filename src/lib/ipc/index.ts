@@ -33,11 +33,27 @@ export function selectIpc(
   return isTauri(win) ? createRealIpc() : createMockIpc(mockOptions);
 }
 
+/**
+ * Dev affordance: `?keys=500&logs=2000` reseeds the mock, so the virtualized
+ * table can be exercised at a realistic pool size without editing code.
+ * Ignored under Tauri, where the numbers come from the real backend.
+ */
+function mockOptionsFromUrl(): MockOptions {
+  if (typeof window === 'undefined') return {};
+  const params = new URLSearchParams(window.location.search);
+  const options: MockOptions = {};
+  const keys = Number(params.get('keys'));
+  const logs = Number(params.get('logs'));
+  if (Number.isFinite(keys) && keys > 0) options.keyCount = keys;
+  if (Number.isFinite(logs) && logs > 0) options.logCount = logs;
+  return options;
+}
+
 let instance: IpcApi | null = null;
 
 export function getIpc(): IpcApi {
   if (instance === null) {
-    instance = selectIpc();
+    instance = selectIpc(globalThis, mockOptionsFromUrl());
   }
   return instance;
 }
