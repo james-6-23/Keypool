@@ -669,6 +669,65 @@ mod tests {
     }
 
     #[test]
+    fn the_success_filter_survives_pagination() {
+        // `Success` takes a different SQL branch from the failure kinds —
+        // `error_kind IS NULL` rather than `error_kind = ?N` — and pushes no
+        // bound argument, so the placeholder numbering for the cursor that
+        // follows it is computed differently. That arithmetic is exactly where
+        // an off-by-one would hide, and it would show up as rows quietly
+        // missing from later pages rather than as an error.
+        let s = store();
+        for i in 0..10 {
+            // Interleaved, so a filter that leaked into the cursor would be
+            // immediately visible.
+            s.log_request(&log_at(100 + i * 2, "/v1/models", None))
+                .unwrap();
+            s.log_request(&log_at(
+                101 + i * 2,
+                "/v1/models",
+                Some(ErrorKind::NotRouted),
+            ))
+            .unwrap();
+        }
+
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let page = s
+                .logs_list(&LogQuery {
+                    limit: 3,
+                    before: before.clone(),
+                    error_kind: Some(ErrorKindFilter::Success),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                page.total, 10,
+                "total must ignore the cursor, not the filter"
+            );
+            assert!(
+                page.items.iter().all(|l| l.error_kind.is_none()),
+                "a failure leaked into a success page"
+            );
+            seen.extend(page.items.iter().map(|l| l.id.clone()));
+            match page.next_before {
+                Some(c) => before = Some(c),
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            seen.len(),
+            10,
+            "paging the success filter lost or repeated rows"
+        );
+        assert_eq!(
+            seen.iter().collect::<std::collections::HashSet<_>>().len(),
+            10
+        );
+    }
+
+    #[test]
     fn the_success_filter_is_the_exact_complement_of_only_errors() {
         // `onlyErrors` and `success` must partition the table with nothing
         // double-counted and nothing missing.
