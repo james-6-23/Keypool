@@ -12,10 +12,19 @@
 
 use std::sync::Arc;
 
-use crate::types::RequestLog;
+use crate::types::{RequestLog, RequestStarted};
 
 /// `Send + Sync` because one instance is shared by every concurrent request.
 pub trait RequestObserver: Send + Sync {
+    /// CONTRACT.md §3.3 `request:started`, fired when the upstream response
+    /// head arrives.
+    ///
+    /// It therefore does **not** fire for the three proxy-origin failures — no
+    /// keys, connect failed, bad request — because no head ever arrives. Those
+    /// produce a `request:done` with no preceding `request:started`, which any
+    /// consumer pairing the two by `id` has to tolerate.
+    fn on_request_started(&self, started: RequestStarted);
+
     fn on_request(&self, log: RequestLog);
 }
 
@@ -23,6 +32,15 @@ pub trait RequestObserver: Send + Sync {
 pub struct TracingObserver;
 
 impl RequestObserver for TracingObserver {
+    fn on_request_started(&self, started: RequestStarted) {
+        tracing::debug!(
+            id = %started.id,
+            endpoint = %started.endpoint,
+            streamed = started.streamed,
+            "request started"
+        );
+    }
+
     fn on_request(&self, log: RequestLog) {
         tracing::debug!(
             endpoint = %log.endpoint,
@@ -43,6 +61,7 @@ impl RequestObserver for TracingObserver {
 #[derive(Default)]
 pub struct RecordingObserver {
     logs: std::sync::Mutex<Vec<RequestLog>>,
+    started: std::sync::Mutex<Vec<RequestStarted>>,
 }
 
 impl RecordingObserver {
@@ -52,6 +71,10 @@ impl RecordingObserver {
 
     pub fn logs(&self) -> Vec<RequestLog> {
         self.logs.lock().unwrap().clone()
+    }
+
+    pub fn started(&self) -> Vec<RequestStarted> {
+        self.started.lock().unwrap().clone()
     }
 
     /// The single record, panicking otherwise — the assertion nearly every
@@ -64,6 +87,10 @@ impl RecordingObserver {
 }
 
 impl RequestObserver for RecordingObserver {
+    fn on_request_started(&self, started: RequestStarted) {
+        self.started.lock().unwrap().push(started);
+    }
+
     fn on_request(&self, log: RequestLog) {
         self.logs.lock().unwrap().push(log);
     }

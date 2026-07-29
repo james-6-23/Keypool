@@ -863,6 +863,107 @@ async fn streaming_requests_are_flagged_as_streamed() {
     assert_eq!(log.client_status, 200);
 }
 
+// ── CONTRACT §3.3: request:started / request:done pairing ───────────────────
+
+#[tokio::test]
+async fn request_started_is_emitted_and_pairs_with_done_by_id() {
+    let mock = MockUpstream::start(Behavior::Sse {
+        frames: vec![r#"{"a":1}"#.into()],
+        gap: Duration::from_millis(10),
+    })
+    .await;
+    let pool = CountingKeySource::with_keys(2);
+    let (proxy, obs) = start_proxy_observed(&mock.base, pool).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(r#"{"stream":true}"#)
+        .send()
+        .await
+        .unwrap();
+    let _ = resp.bytes().await.unwrap();
+
+    let started = obs.started();
+    assert_eq!(started.len(), 1, "exactly one request:started");
+    let s = &started[0];
+    let done = obs.only();
+
+    // The pairing key. Without this the dashboard cannot complete the row it
+    // inserted on `started`.
+    assert_eq!(s.id, done.id);
+
+    assert_eq!(s.endpoint, "/v1/chat/completions");
+    assert!(
+        s.streamed,
+        "streaming is known at the head, so it must be set"
+    );
+    assert_eq!(s.key_id.as_deref(), Some("key-0"));
+    // Masked, never plaintext — same rule as everywhere else.
+    let masked = s.key_masked.clone().unwrap();
+    assert!(masked.contains("..."), "{masked}");
+    assert!(
+        !masked.contains("poolkey0000"),
+        "plaintext key in the event"
+    );
+}
+
+#[tokio::test]
+async fn total_ms_equals_latency_ms_before_phase_10() {
+    // CONTRACT.md §3.1 interim behaviour. Not a placeholder: for every
+    // non-streaming request the two are genuinely equal and always will be.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: "{}".into(),
+    })
+    .await;
+    let (proxy, obs) = start_proxy_observed(&mock.base, keys()).await;
+
+    client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    let log = obs.only();
+    assert_eq!(log.total_ms, log.latency_ms);
+}
+
+#[tokio::test]
+async fn proxy_origin_failures_emit_done_without_started() {
+    // §3.3 fires `request:started` when the upstream response head arrives.
+    // These three never get a head, so they produce a `done` with no `started`
+    // before it. Anything pairing the events by id has to tolerate that.
+    //
+    // no keys
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let (proxy, obs) = start_proxy_observed(&mock.base, Arc::new(StaticKeySource::empty())).await;
+    client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(obs.logs().len(), 1);
+    assert!(
+        obs.started().is_empty(),
+        "no upstream head arrived, so request:started must not fire"
+    );
+    assert_eq!(obs.only().error_kind, Some(ErrorKind::NoKeys));
+
+    // connect failed
+    let (proxy2, obs2) = start_proxy_observed("http://127.0.0.1:1", keys()).await;
+    client()
+        .post(format!("{proxy2}/v1/messages"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(obs2.logs().len(), 1);
+    assert!(obs2.started().is_empty());
+    assert_eq!(obs2.only().error_kind, Some(ErrorKind::ConnectFailed));
+}
+
 #[tokio::test]
 async fn health_reports_key_availability_without_revealing_it() {
     let proxy = start_proxy("http://127.0.0.1:1", keys()).await;

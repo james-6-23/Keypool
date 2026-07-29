@@ -104,13 +104,43 @@ pub struct RequestLog {
     pub status_code: Option<u16>,
     /// What the proxy returned to the **client**. Never absent.
     pub client_status: u16,
+    /// Milliseconds from receiving the client request to the **upstream
+    /// response head** arriving. Same meaning for streaming and non-streaming,
+    /// so the two are directly comparable in one column.
+    ///
+    /// CONTRACT.md §3.1 pins this permanently: Phase 10 moves `request:done`
+    /// to end-of-stream but must **not** redefine this field.
     pub latency_ms: u64,
+    /// Milliseconds until the response body finished. Equal to `latency_ms`
+    /// for non-streaming requests, and equal to it everywhere until Phase 10
+    /// gains the ability to observe stream end.
+    pub total_ms: u64,
     pub streamed: bool,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub retry_count: u32,
     /// Display only. Wording is not stable; never branch on it.
     pub error: Option<String>,
+}
+
+/// CONTRACT.md §3.3, payload of `request:started`.
+///
+/// Emitted the moment the upstream response head arrives, so the dashboard can
+/// show an in-flight row immediately. Once Phase 10 moves `request:done` to
+/// end-of-stream, a multi-minute completion would otherwise leave the live
+/// view blank for exactly the requests a user most wants to watch. The frontend
+/// pairs the two events by `id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestStarted {
+    /// Matches the `id` of the `RequestLog` that follows.
+    pub id: String,
+    pub ts: DateTime<Utc>,
+    pub endpoint: String,
+    pub model: Option<String>,
+    pub key_id: Option<String>,
+    pub key_masked: Option<String>,
+    pub streamed: bool,
 }
 
 /// CONTRACT.md §3.2. Returned by `keys_add_bulk` (Phase 6).
@@ -218,6 +248,7 @@ mod tests {
             status_code: None,
             client_status: 503,
             latency_ms: 7,
+            total_ms: 7,
             streamed: false,
             prompt_tokens: None,
             completion_tokens: None,
@@ -228,12 +259,57 @@ mod tests {
 
         assert_eq!(v["attemptedKeyIds"], serde_json::json!(["a", "b"]));
         assert_eq!(v["clientStatus"], 503);
+        assert_eq!(v["latencyMs"], 7);
+        assert_eq!(v["totalMs"], 7);
         assert!(v["statusCode"].is_null());
         assert_eq!(v["origin"], "proxy");
         assert_eq!(v["errorKind"], "noKeys");
         // The snake_case originals must not leak through.
         assert!(v.get("client_status").is_none());
         assert!(v.get("attempted_key_ids").is_none());
+        assert!(v.get("total_ms").is_none());
+    }
+
+    /// CONTRACT.md §3.3. The `id` is what the frontend pairs against the
+    /// `request:done` that follows, so the field set is load-bearing.
+    #[test]
+    fn request_started_matches_the_contract_payload() {
+        let v: serde_json::Value = serde_json::from_str(&json_of(&RequestStarted {
+            id: "req-1".into(),
+            ts: DateTime::from_timestamp(0, 0).unwrap(),
+            endpoint: "/v1/chat/completions".into(),
+            model: None,
+            key_id: Some("key-0".into()),
+            key_masked: Some("sk-or-v1-abc...wxyz".into()),
+            streamed: true,
+        }))
+        .unwrap();
+
+        assert_eq!(v["id"], "req-1");
+        assert_eq!(v["endpoint"], "/v1/chat/completions");
+        assert_eq!(v["keyId"], "key-0");
+        assert_eq!(v["keyMasked"], "sk-or-v1-abc...wxyz");
+        assert_eq!(v["streamed"], true);
+        assert!(v["model"].is_null());
+        assert!(v["ts"].is_string());
+        assert!(v.get("key_id").is_none(), "snake_case leaked");
+
+        // The payload is deliberately a strict subset of RequestLog — no
+        // status, no timings. Anything a consumer could mistake for a result
+        // would be wrong at this point, since the body has not been relayed.
+        for absent in [
+            "clientStatus",
+            "statusCode",
+            "origin",
+            "errorKind",
+            "latencyMs",
+            "totalMs",
+        ] {
+            assert!(
+                v.get(absent).is_none(),
+                "{absent} must not be in the started payload"
+            );
+        }
     }
 
     /// CONTRACT.md §3.2.1 renamed this field from `index` to `line` in v3, and

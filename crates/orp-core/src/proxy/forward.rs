@@ -55,7 +55,7 @@ use uuid::Uuid;
 use crate::proxy::headers;
 use crate::proxy::keysource::KeyLease;
 use crate::proxy::server::AppState;
-use crate::types::{ErrorKind, RequestLog, RequestOrigin};
+use crate::types::{ErrorKind, RequestLog, RequestOrigin, RequestStarted};
 
 /// Cap on the buffered request body. CONTRACT.md §2.1 requires buffering the
 /// whole body so a retry can re-send it; buffering without a cap is a one-line
@@ -268,7 +268,22 @@ impl Recorder {
 
     /// The upstream answered. Its status is relayed verbatim, so the two status
     /// fields agree — including when the upstream itself said 502.
+    ///
+    /// This is the only path that fires `request:started`, because it is the
+    /// only one where a response head exists. CONTRACT.md §3.3's interim
+    /// behaviour has both events go out back to back here; Phase 10 moves
+    /// `request:done` to end-of-stream and they separate.
     fn finish_upstream(self, state: &AppState, status: StatusCode, streamed: bool) {
+        state.observer.on_request_started(RequestStarted {
+            id: self.id.clone(),
+            ts: self.ts,
+            endpoint: self.endpoint.clone(),
+            model: None,
+            key_id: self.last_key.as_ref().and_then(|k| k.id.clone()),
+            key_masked: self.last_key.as_ref().map(|k| k.masked()),
+            streamed,
+        });
+
         let failed = status.is_client_error() || status.is_server_error();
         self.emit(
             state,
@@ -300,6 +315,10 @@ impl Recorder {
         // Attempts beyond the first. Always 0 until Phase 5 adds the loop.
         let retry_count = self.attempted_key_ids.len().saturating_sub(1) as u32;
 
+        // Time to the response head. §3.1 pins this meaning permanently, so
+        // Phase 10 must not repoint it at the end of the stream.
+        let latency_ms = self.started.elapsed().as_millis() as u64;
+
         state.observer.on_request(RequestLog {
             id: self.id,
             ts: self.ts,
@@ -314,7 +333,12 @@ impl Recorder {
             error_kind,
             status_code: upstream_status.map(|s| s.as_u16()),
             client_status: client_status.as_u16(),
-            latency_ms: self.started.elapsed().as_millis() as u64,
+            latency_ms,
+            // CONTRACT.md §3.1: identical to `latency_ms` until Phase 10 can
+            // observe the end of a stream. Deliberately not "0" or "null" —
+            // for every non-streaming request the two are genuinely equal, and
+            // that stays true forever.
+            total_ms: latency_ms,
             streamed,
             prompt_tokens: None,
             completion_tokens: None,
