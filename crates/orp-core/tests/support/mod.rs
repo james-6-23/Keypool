@@ -60,6 +60,9 @@ pub enum Behavior {
     /// the total response takes `frames.len() * gap`. That difference is what
     /// the streaming test measures.
     Sse { frames: Vec<String>, gap: Duration },
+    /// A different answer per request, so a retry loop can be driven through a
+    /// scripted sequence. The last entry repeats once the script runs out.
+    Sequence(Vec<Behavior>),
     /// Exact bytes plus exact headers, with nothing computed for us. Needed to
     /// serve a body whose `content-encoding` claims compression.
     Raw {
@@ -158,7 +161,21 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
 
     // Clone out of the lock: the guard is not `Send` and must not be held
     // across the `.await`s below.
-    let behavior = state.behavior.lock().unwrap().clone();
+    let behavior = {
+        let mut guard = state.behavior.lock().unwrap();
+        match &mut *guard {
+            Behavior::Sequence(steps) => {
+                // Consume one step per request, holding on the last so a loop
+                // that runs longer than the script still gets a sane answer.
+                if steps.len() > 1 {
+                    steps.remove(0)
+                } else {
+                    steps.first().cloned().unwrap_or(Behavior::Echo)
+                }
+            }
+            other => other.clone(),
+        }
+    };
 
     match behavior {
         Behavior::Echo => {
@@ -212,6 +229,8 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
                 .unwrap()
         }
 
+        Behavior::Sequence(_) => unreachable!("a sequence is unwrapped above"),
+
         Behavior::Raw {
             status,
             headers,
@@ -260,10 +279,15 @@ pub async fn start_proxy_observed(
 
 /// The full Phase 4 wiring: key pool and request log both in SQLite.
 pub async fn start_proxy_with_store(upstream_base: &str, store: Store) -> String {
+    start_proxy_with_config(upstream_base, store, Config::default()).await
+}
+
+/// As above, but with retry limits and cooldowns under the test's control.
+pub async fn start_proxy_with_config(upstream_base: &str, store: Store, config: Config) -> String {
     let config = Config {
         port: 0,
         upstream_base: upstream_base.to_string(),
-        ..Config::default()
+        ..config
     };
     let state = AppState::with_store(config, store).expect("build AppState");
     spawn(router(state)).await
@@ -326,7 +350,8 @@ impl CountingKeySource {
 }
 
 impl KeySource for CountingKeySource {
-    fn next(&self) -> Option<KeyLease> {
+    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+        let _ = exclude; // the pool is already single-use per index
         let i = self.handed_out.fetch_add(1, Ordering::SeqCst);
         self.secrets.get(i).map(|secret| KeyLease {
             id: Some(format!("key-{i}")),

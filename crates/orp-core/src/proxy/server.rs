@@ -149,7 +149,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "upstreamBase": state.config.upstream_base,
         // Whether a key is available at all, without revealing it. Saves a
         // round trip to OpenRouter when someone is debugging a 503.
-        "hasKey": state.keys.next().is_some(),
+        "hasKey": state.keys.next(&[]).is_some(),
     }))
 }
 
@@ -160,7 +160,7 @@ pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let total_keys = store.keys_count()?;
     let state = AppState::with_store(config, store)?;
 
-    if state.keys.next().is_none() {
+    if state.keys.next(&[]).is_none() {
         tracing::warn!(
             "no usable key ({total_keys} in the pool) — every proxied request \
              will return 503 until one is imported"

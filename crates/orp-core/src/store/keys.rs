@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{decode_ts, encode_ts, Store};
 use crate::keyparse::parse_bulk;
-use crate::proxy::{KeyLease, KeySource};
+use crate::proxy::{KeyAction, KeyLease, KeySource};
 use crate::types::{mask_key, ApiKey, BulkImportResult, KeyStatus};
 use crate::{Error, Result};
 
@@ -203,8 +203,57 @@ impl Store {
         status_from_str(&s)
     }
 
+    /// Apply CONTRACT.md §2.2's verdict for one attempt.
+    ///
+    /// The only place a key's `status` changes as a result of traffic. A user
+    /// toggle goes through `keys_set_enabled`, and §2.3's prober through
+    /// `mark_probe_result` — keeping the three apart is what stops one of them
+    /// quietly undoing another.
+    pub(crate) fn apply_key_action(&self, id: &str, action: KeyAction) -> Result<()> {
+        let conn = self.lock();
+        match action {
+            KeyAction::Untouched => {}
+            KeyAction::Succeeded => {
+                conn.execute(
+                    "UPDATE keys SET consecutive_failures = 0, last_error = NULL, \
+                     status = CASE WHEN status = 'cooling' THEN 'active' ELSE status END, \
+                     cooldown_until = CASE WHEN status = 'cooling' THEN NULL ELSE cooldown_until END \
+                     WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+            KeyAction::Cool(d) => {
+                let until = Utc::now() + chrono::Duration::from_std(d).unwrap_or_default();
+                // A disabled key must not be quietly promoted to cooling —
+                // that would put it back in the selection pool when its
+                // cooldown lapsed, undoing an explicit user decision.
+                conn.execute(
+                    "UPDATE keys SET status = CASE WHEN status IN ('dead','disabled') \
+                     THEN status ELSE 'cooling' END, \
+                     cooldown_until = ?1, consecutive_failures = consecutive_failures + 1 \
+                     WHERE id = ?2",
+                    params![encode_ts(until), id],
+                )?;
+            }
+            KeyAction::Kill => {
+                conn.execute(
+                    "UPDATE keys SET status = 'dead', cooldown_until = NULL, \
+                     consecutive_failures = consecutive_failures + 1 WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Park a key in `cooling` directly. Test-only: production code reaches
+    /// this state through [`Store::apply_key_action`] under §2.2's verdicts.
+    pub fn apply_key_action_for_test(&self, id: &str, cooldown: std::time::Duration) -> Result<()> {
+        self.apply_key_action(id, KeyAction::Cool(cooldown))
+    }
+
     /// Per-key accounting after a request. Touches counters only — never
-    /// `status`, which is Phase 5-7's business.
+    /// `status`, which belongs to `apply_key_action`.
     pub(crate) fn record_key_usage(&self, key_id: &str, tokens: u64) -> Result<()> {
         let conn = self.lock();
         conn.execute(
@@ -216,13 +265,14 @@ impl Store {
     }
 }
 
-/// The Phase 4 [`KeySource`]: reads the pool from the database.
+/// The database-backed [`KeySource`]: round-robin over the live pool, with
+/// CONTRACT.md §2.2's verdicts written back through [`KeySource::report`].
 ///
-/// Selection is deliberately trivial — the first `active` key in insertion
-/// order, every time. Round-robin, cooldown awareness and failure reporting are
-/// Phase 5, and putting a half-rotation here would mean reviewing the retry
-/// boundary work against a moving target. The trait shape is unchanged, so
-/// Phase 5 swaps the body of `next` and adds `report`.
+/// Rotation is least-recently-used rather than a counter: `ORDER BY
+/// last_used_at NULLS FIRST` spreads load without keeping any state in memory,
+/// so it survives a restart and behaves correctly with several requests in
+/// flight. A never-used key always goes first, which also means a freshly
+/// imported batch gets exercised straight away.
 pub struct DbKeySource {
     store: Store,
 }
@@ -234,19 +284,53 @@ impl DbKeySource {
 }
 
 impl KeySource for DbKeySource {
-    fn next(&self) -> Option<KeyLease> {
+    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+        // Cooling keys whose time has passed are usable again. Reading the
+        // expiry here rather than waiting for §2.3's prober means a 60s
+        // rate-limit cooldown ends on time even if the probe tick is late.
+        // The *status* stays `cooling` until the prober confirms — this only
+        // governs selection.
+        let now = encode_ts(Utc::now());
         let conn = self.store.lock();
-        conn.query_row(
-            "SELECT id, secret FROM keys WHERE status = 'active' ORDER BY rowid LIMIT 1",
-            [],
-            |r| {
-                Ok(KeyLease {
-                    id: Some(r.get(0)?),
-                    secret: r.get(1)?,
-                })
-            },
-        )
+
+        let placeholders = if exclude.is_empty() {
+            String::new()
+        } else {
+            let list = (0..exclude.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("AND id NOT IN ({list})")
+        };
+
+        let sql = format!(
+            "SELECT id, secret FROM keys \
+             WHERE (status = 'active' OR (status = 'cooling' AND cooldown_until <= ?1)) \
+             {placeholders} \
+             ORDER BY last_used_at IS NOT NULL, last_used_at, rowid LIMIT 1"
+        );
+
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now];
+        for id in exclude {
+            params.push(id);
+        }
+
+        conn.query_row(&sql, params.as_slice(), |r| {
+            Ok(KeyLease {
+                id: Some(r.get(0)?),
+                secret: r.get(1)?,
+            })
+        })
         .ok()
+    }
+
+    fn report(&self, lease: &KeyLease, action: KeyAction) {
+        let Some(id) = &lease.id else { return };
+        if let Err(e) = self.store.apply_key_action(id, action) {
+            // Losing a verdict degrades rotation quality but must not fail a
+            // request that has already been answered.
+            tracing::error!(key = %lease.masked(), error = %e, "could not record key outcome");
+        }
     }
 }
 
@@ -399,15 +483,21 @@ mod tests {
             .unwrap();
         let src = DbKeySource::new(s.clone());
 
-        assert_eq!(src.next().unwrap().id.as_deref(), Some(r.added[0].as_str()));
+        assert_eq!(
+            src.next(&[]).unwrap().id.as_deref(),
+            Some(r.added[0].as_str())
+        );
 
         // Park the first: selection moves on rather than failing.
         s.keys_set_enabled(&r.added[0], false).unwrap();
-        assert_eq!(src.next().unwrap().id.as_deref(), Some(r.added[1].as_str()));
+        assert_eq!(
+            src.next(&[]).unwrap().id.as_deref(),
+            Some(r.added[1].as_str())
+        );
 
         // Nothing active at all is `None`, which the proxy turns into a 503.
         s.keys_set_enabled(&r.added[1], false).unwrap();
-        assert!(src.next().is_none());
+        assert!(src.next(&[]).is_none());
     }
 
     #[test]
@@ -438,6 +528,6 @@ mod tests {
         assert!(k.last_used_at.is_some());
 
         // And it stays out of selection after the restart.
-        assert!(DbKeySource::new(reopened).next().is_none());
+        assert!(DbKeySource::new(reopened).next(&[]).is_none());
     }
 }

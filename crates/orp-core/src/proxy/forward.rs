@@ -40,7 +40,7 @@
 //! `compressed_bodies_are_relayed_without_re_encoding` in `tests/forwarding.rs`
 //! fails with "content-encoding was dropped — reqwest decompressed the body".
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -54,6 +54,7 @@ use uuid::Uuid;
 
 use crate::proxy::headers;
 use crate::proxy::keysource::KeyLease;
+use crate::proxy::policy;
 use crate::proxy::server::AppState;
 use crate::types::{ErrorKind, RequestLog, RequestOrigin, RequestStarted};
 
@@ -111,82 +112,164 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         parts.uri.query(),
     );
 
-    let Some(lease) = state.keys.next() else {
-        // CONTRACT.md §1 groups "no usable key" with the upstream failures and
-        // gives them one pair of `type` strings, so the distinguishing detail
-        // lives in the message and the 503 rather than in a bespoke type name.
-        let msg = format!(
-            "no usable API key: set {} to an OpenRouter key",
-            crate::proxy::keysource::EnvKeySource::VAR
-        );
-        rec.finish_proxy(
-            &state,
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some(ErrorKind::NoKeys),
-            &msg,
-        );
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            dialect,
-            UPSTREAM_ERROR,
-            msg,
-        );
+    // ─────────────────────── RETRYABLE REGION — CONTRACT.md §2.1 ───────────────
+    //
+    // Everything inside this loop is repeatable: the body is an untouched
+    // `Bytes`, no key verdict is final, and not one byte has reached the
+    // client. `retry_max` is TOTAL attempts (§1), and `retry_budget_secs` caps
+    // wall-clock so that three 10s connect timeouts cannot outlast the
+    // client's own patience.
+    //
+    // There is no `tokio::spawn` here and there must never be: the upstream
+    // response is dropped when the client disconnects only because it stays
+    // owned by this task. §2.2 spells this out.
+    let deadline = started + Duration::from_secs(state.config.retry_budget_secs);
+    let mut tried: Vec<String> = Vec::new();
+    let mut attempts: u32 = 0;
+    let mut issued_a_request = false;
+    let mut last_transport_error: Option<String> = None;
+
+    let upstream = loop {
+        let Some(lease) = state.keys.next(&tried) else {
+            // Reached only when we hold no usable response: either the pool was
+            // empty to begin with, or every attempt failed at the transport
+            // layer. A retryable *status* never lands here — that path relays
+            // the response it already has, above.
+            //
+            // §1: 503 only if we never got as far as asking; once a request has
+            // gone out, running dry is a 502.
+            let (status, kind, msg) = if issued_a_request && attempts == 1 {
+                // One key, one attempt, and it never reached a response head.
+                // "Retries exhausted" would imply we burned through a pool;
+                // the honest diagnosis is that the upstream was unreachable.
+                let detail = last_transport_error.clone().unwrap_or_default();
+                (
+                    StatusCode::BAD_GATEWAY,
+                    if detail.is_empty() {
+                        ErrorKind::RetriesExhausted
+                    } else {
+                        ErrorKind::ConnectFailed
+                    },
+                    format!("could not reach the upstream: {detail}"),
+                )
+            } else if issued_a_request {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    ErrorKind::RetriesExhausted,
+                    format!("every available key failed after {attempts} attempt(s)"),
+                )
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ErrorKind::NoKeys,
+                    "no usable API key: import one, or wait for a cooling key to recover"
+                        .to_string(),
+                )
+            };
+            rec.finish_proxy(&state, status, Some(kind), &msg);
+            return error_response(status, dialect, UPSTREAM_ERROR, msg);
+        };
+
+        // Recorded before the attempt: if the client vanishes mid-flight the
+        // key must still show up in `attemptedKeyIds`.
+        rec.attempt(&lease);
+        // Track every lease, including id-less ones from single-key sources.
+        // Keying only on `lease.id` left `tried` empty for those, so exclusion
+        // silently did nothing and the loop re-leased the same key until the
+        // attempt budget ran out. The masked form is stable per key and
+        // carries no secret. Distinct from `attemptedKeyIds`, which is pool
+        // ids only, per CONTRACT.md §3.1.
+        tried.push(lease.id.clone().unwrap_or_else(|| lease.masked()));
+        attempts += 1;
+
+        let out_headers = headers::upstream_request_headers(&parts.headers, &lease.secret);
+        // Cloning `Bytes` bumps a refcount; the payload is not copied. This is
+        // the whole reason §2.1 insists on buffering the body up front.
+        let attempt =
+            attempt_upstream(&state.http, &parts.method, &url, out_headers, body.clone()).await;
+        issued_a_request = true;
+
+        let budget_spent = Instant::now() >= deadline;
+        let attempts_spent = attempts >= state.config.retry_max;
+
+        match attempt {
+            Ok(resp) => {
+                let d = policy::classify(resp.status(), &state.config);
+                state.keys.report(&lease, d.key_action);
+
+                if !d.retry {
+                    break resp;
+                }
+                // Out of road in any sense — attempts, wall clock, or keys —
+                // while holding a real upstream response. Relaying it beats
+                // synthesising a 502: the client learns the actual reason (a
+                // 429, say), `statusCode` stays honest, and `attemptedKeyIds`
+                // still records how many keys were burned getting here.
+                //
+                // Checking for a next key *before* dropping this response is
+                // what keeps the three exhaustion routes consistent; an
+                // earlier version synthesised a 502 when the pool ran dry and
+                // relayed when the attempt count ran out, which is the same
+                // situation with two different answers.
+                let out_of_keys = state.keys.next(&tried).is_none();
+                if attempts_spent || budget_spent || out_of_keys {
+                    tracing::warn!(
+                        attempts,
+                        budget_spent,
+                        out_of_keys,
+                        status = resp.status().as_u16(),
+                        "giving up; relaying the last upstream response"
+                    );
+                    break resp;
+                }
+                tracing::info!(
+                    key = %lease.masked(), status = resp.status().as_u16(),
+                    "retryable upstream status; trying another key"
+                );
+            }
+            Err(e) => {
+                let d = policy::classify_transport_failure(&state.config);
+                state.keys.report(&lease, d.key_action);
+                tracing::warn!(%url, key = %lease.masked(), error = %e, "upstream request failed");
+                last_transport_error = Some(e.to_string());
+
+                if attempts_spent || budget_spent {
+                    // Never reached a response head, so `statusCode` is null and
+                    // this is proxy-origin. One attempt is `connectFailed`;
+                    // more than one means we spent the budget getting nowhere.
+                    let kind = if attempts > 1 {
+                        ErrorKind::RetriesExhausted
+                    } else {
+                        ErrorKind::ConnectFailed
+                    };
+                    let msg = format!(
+                        "could not reach the upstream after {attempts} attempt(s): {}",
+                        last_transport_error.unwrap_or_default()
+                    );
+                    rec.finish_proxy(&state, StatusCode::BAD_GATEWAY, Some(kind), &msg);
+                    return error_response(StatusCode::BAD_GATEWAY, dialect, UPSTREAM_ERROR, msg);
+                }
+            }
+        }
     };
-
-    // Recorded before the attempt, not after: if the attempt panics or the
-    // client vanishes mid-flight, the key still has to appear in
-    // `attemptedKeyIds`. Phase 5 calls this once per iteration.
-    rec.attempt(&lease);
-
-    let out_headers = headers::upstream_request_headers(&parts.headers, &lease.secret);
-
-    // ───────────────────────── retryable region starts ─────────────────────────
-    // Phase 5 wraps *this call and nothing else* in `loop { .. }`, consulting
-    // CONTRACT.md §2.2 on the returned status to decide continue-or-break.
-    let attempt = attempt_upstream(&state.http, &parts.method, &url, out_headers, body).await;
 
     // ══════════════════════ RETRY BOUNDARY — CONTRACT.md §2.1 ══════════════════
     //
-    // Above this line nothing is committed: the body is still an intact `Bytes`
-    // we can re-send, no key outcome is final, and not one byte has reached the
-    // client. That is the entire retryable window.
-    //
-    // Below this line we commit. `relay_response` decides streaming-vs-buffered
-    // from the response head and then starts writing to the client. Once the
-    // status line is out, an upstream failure mid-stream can only be recorded —
-    // §2.1: "一旦开始向客户端写 body，永不重试".
+    // The loop above is the entire retryable window. Below this line we commit:
+    // `relay_response` decides streaming-vs-buffered from the response head and
+    // starts writing. Once the status line is out, an upstream failure mid-stream
+    // can only be recorded — §2.1: "一旦开始向客户端写 body，永不重试".
     //
     // If a future change makes you want to retry from below here, the answer is
     // no: the client has already been told what is happening.
     // ═══════════════════════════════════════════════════════════════════════════
-
-    let upstream = match attempt {
-        Ok(resp) => resp,
-        Err(e) => {
-            // Phase 5: this is CONTRACT.md §2.2's last row (network timeout /
-            // connect failure) — cool the key for 15s and try the next one.
-            // With one env key there is nothing to rotate to, so it surfaces.
-            // When Phase 5 gives up after `retryMax` keys, the same 502 goes
-            // out but the kind becomes `RetriesExhausted`.
-            tracing::warn!(%url, key = %lease.masked(), error = %e, "upstream request failed");
-            let msg = format!("could not reach the upstream: {e}");
-            rec.finish_proxy(
-                &state,
-                StatusCode::BAD_GATEWAY,
-                Some(ErrorKind::ConnectFailed),
-                &msg,
-            );
-            return error_response(StatusCode::BAD_GATEWAY, dialect, UPSTREAM_ERROR, msg);
-        }
-    };
 
     let status = upstream.status();
     let streaming = is_event_stream(upstream.headers());
     tracing::info!(
         method = %parts.method,
         path = %parts.uri.path(),
-        key = %lease.masked(),
-        key_id = ?lease.id,
+        attempts,
         status = status.as_u16(),
         streaming,
         head_ms = started.elapsed().as_millis() as u64,

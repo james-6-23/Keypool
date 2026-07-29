@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use crate::proxy::policy::KeyAction;
 use crate::types::mask_key;
 
 /// One key checked out for one upstream attempt.
@@ -42,9 +43,22 @@ impl fmt::Debug for KeyLease {
 
 /// `Send + Sync` because one instance is shared by every concurrent request.
 pub trait KeySource: Send + Sync {
-    /// `None` means nothing is usable right now — no key configured (Phase 1-3)
-    /// or every key cooling/dead (Phase 5). The caller turns that into a 503.
-    fn next(&self) -> Option<KeyLease>;
+    /// Lease a usable key, skipping any already tried **on this request**.
+    ///
+    /// `exclude` matters under concurrency: without it a round-robin pool can
+    /// hand back a key the current retry loop has just cooled, and the loop
+    /// burns an attempt re-testing a key it already knows is bad.
+    ///
+    /// `None` means nothing usable is left. The caller turns that into a 503
+    /// if it never reached the upstream, or a 502 if it did — CONTRACT.md §1.
+    fn next(&self, exclude: &[String]) -> Option<KeyLease>;
+
+    /// Apply CONTRACT.md §2.2's verdict for one attempt.
+    ///
+    /// Separate from `next` because the pool cannot infer the outcome: only
+    /// the caller sees the status code, and only [`crate::proxy::policy`]
+    /// decides what it means. Sources without mutable state ignore it.
+    fn report(&self, _lease: &KeyLease, _action: KeyAction) {}
 }
 
 /// Phase 1-3 default: a single key from the `ORP_KEY` environment variable.
@@ -67,7 +81,12 @@ impl EnvKeySource {
 }
 
 impl KeySource for EnvKeySource {
-    fn next(&self) -> Option<KeyLease> {
+    /// One key and no pool, so exclusion is moot: if it has been tried, there
+    /// is nothing else to offer.
+    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+        if !exclude.is_empty() {
+            return None;
+        }
         self.key.clone().map(|secret| KeyLease { id: None, secret })
     }
 }
@@ -96,7 +115,10 @@ impl StaticKeySource {
 }
 
 impl KeySource for StaticKeySource {
-    fn next(&self) -> Option<KeyLease> {
+    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+        if !exclude.is_empty() {
+            return None;
+        }
         self.lease.clone()
     }
 }
@@ -108,12 +130,12 @@ mod tests {
     #[test]
     fn static_source_yields_its_key() {
         let s = StaticKeySource::new("sk-or-v1-abc");
-        assert_eq!(s.next().unwrap().secret, "sk-or-v1-abc");
+        assert_eq!(s.next(&[]).unwrap().secret, "sk-or-v1-abc");
     }
 
     #[test]
     fn empty_source_yields_nothing() {
-        assert!(StaticKeySource::empty().next().is_none());
+        assert!(StaticKeySource::empty().next(&[]).is_none());
     }
 
     #[test]
