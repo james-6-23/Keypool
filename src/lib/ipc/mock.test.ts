@@ -1,9 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockIpc, keyVerdict } from './mock';
+import { isKnownEndpoint } from './types';
 import type { ApiKey, IpcApi, KeyStatus, LogsListResult } from './types';
 
 function freshIpc(): IpcApi {
   return createMockIpc({ liveEvents: false, latency: 0 });
+}
+
+/**
+ * A larger seeded sample, for assertions about outcomes that are only a
+ * percent or two of traffic. Asserting those against 200 rows makes the test
+ * depend on where the RNG lands rather than on the rule being tested.
+ */
+function bigSample(): IpcApi {
+  return createMockIpc({ liveEvents: false, latency: 0, logCount: 3000 });
 }
 
 describe('keyVerdict — CONTRACT.md §2.2', () => {
@@ -95,6 +105,55 @@ describe('mock ipc', () => {
     expect(second.items[0]!.ts <= first.items.at(-1)!.ts).toBe(true);
   });
 
+  it('returns an opaque cursor, not a bare timestamp', async () => {
+    const { nextBefore } = await ipc.logsList({ limit: 10 });
+    expect(nextBefore).not.toBeNull();
+    // If this ever parses as a date, someone has reverted to a raw `ts` and
+    // the timestamp-tie bug is back.
+    expect(Number.isNaN(Date.parse(nextBefore as string))).toBe(true);
+  });
+
+  it('rejects a cursor the frontend made up from a ts', async () => {
+    const { items } = await ipc.logsList({ limit: 10 });
+    const fabricated = items.at(-1)!.ts;
+    // Fails loudly rather than silently skipping rows — which is the whole
+    // reason §3.2 made the cursor opaque.
+    await expect(
+      ipc.logsList({ limit: 10, before: fabricated }),
+    ).rejects.toThrow(/cursor/i);
+  });
+
+  it('does not drop the second of two rows sharing a timestamp', async () => {
+    // The exact bug cited in §3.2: paging on `ts <` skips a tied row. With 300
+    // logs in a 200-log window the mock generates ties, so walking the whole
+    // set by cursor must still see every id exactly once.
+    const dense = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      logCount: 300,
+    });
+    const all = await dense.logsList({ limit: 1000 });
+    const tsCounts = new Map<string, number>();
+    for (const l of all.items) {
+      tsCounts.set(l.ts, (tsCounts.get(l.ts) ?? 0) + 1);
+    }
+    const hasTies = [...tsCounts.values()].some((n) => n > 1);
+
+    const seen: string[] = [];
+    let before: string | undefined;
+    for (let guard = 0; guard < 200; guard += 1) {
+      const page: LogsListResult = await dense.logsList({ limit: 7, before });
+      seen.push(...page.items.map((l) => l.id));
+      if (page.nextBefore === null) break;
+      before = page.nextBefore;
+    }
+
+    expect(seen).toHaveLength(all.items.length);
+    expect(new Set(seen).size).toBe(all.items.length);
+    // Only meaningful if ties actually occurred in the seed.
+    expect(hasTies).toBe(true);
+  });
+
   it('reports nextBefore === null on the last page', async () => {
     const all = await ipc.logsList({ limit: 500 });
     expect(all.items).toHaveLength(200);
@@ -170,6 +229,53 @@ describe('mock ipc', () => {
     }
   });
 
+  it('carries a method on every log', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((l) => l.method.length > 0)).toBe(true);
+  });
+
+  it('logs router rejections with an off-route path and no key', async () => {
+    const { items } = await bigSample().logsList({ limit: 5000 });
+    const misrouted = items.filter((l) => l.errorKind === 'notRouted');
+    expect(misrouted.length).toBeGreaterThan(0);
+    for (const log of misrouted) {
+      // Either the path is one we do not serve, or it is a real path reached
+      // with the wrong method — the 405 case, which is why `method` exists.
+      const wrongPath = !isKnownEndpoint(log.endpoint);
+      const wrongMethod = log.clientStatus === 405;
+      expect(wrongPath || wrongMethod).toBe(true);
+      expect(log.origin).toBe('proxy');
+      expect(log.statusCode).toBeNull();
+      expect([404, 405]).toContain(log.clientStatus);
+      // Turned away by the router, so no key was ever selected.
+      expect(log.keyId).toBeNull();
+      expect(log.attemptedKeyIds).toEqual([]);
+    }
+  });
+
+  it('a misconfigured client produces nothing but notRouted', async () => {
+    // The scenario the field exists for: a wrong base URL is not an occasional
+    // blip, it is 100% of that client's traffic — and before v3.3 it rendered
+    // as an empty dashboard.
+    const bad = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      misrouted: true,
+    });
+    const { items } = await bad.logsList({ limit: 500 });
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((l) => l.errorKind === 'notRouted')).toBe(true);
+    expect(
+      items.every(
+        (l) => !isKnownEndpoint(l.endpoint) || l.clientStatus === 405,
+      ),
+    ).toBe(true);
+    // Every one of them is an error, so the dashboard cannot read as idle.
+    const errors = await bad.logsList({ limit: 500, onlyErrors: true });
+    expect(errors.total).toBe(items.length);
+  });
+
   it('records totalMs, equal to latencyMs before Phase 10', async () => {
     const { items } = await ipc.logsList({ limit: 500 });
     expect(items.length).toBeGreaterThan(0);
@@ -180,7 +286,11 @@ describe('mock ipc', () => {
   });
 
   it('marks streamTruncated, which is otherwise identical to success', async () => {
-    const { items } = await ipc.logsList({ limit: 500 });
+    // Large sample on purpose: streamTruncated is ~1% of traffic, so asserting
+    // on 200 seeded rows makes the test depend on where the RNG happens to
+    // land rather than on the rule. A previous version of this broke the
+    // moment an unrelated rng() call shifted the stream.
+    const { items } = await bigSample().logsList({ limit: 5000 });
     const truncated = items.filter((l) => l.errorKind === 'streamTruncated');
     expect(truncated.length).toBeGreaterThan(0);
     for (const log of truncated) {
@@ -194,7 +304,7 @@ describe('mock ipc', () => {
   });
 
   it('treats badRequest as proxy-origin and keyless', async () => {
-    const { items } = await ipc.logsList({ limit: 500 });
+    const { items } = await bigSample().logsList({ limit: 5000 });
     const rejected = items.filter((l) => l.errorKind === 'badRequest');
     expect(rejected.length).toBeGreaterThan(0);
     for (const log of rejected) {
@@ -206,8 +316,9 @@ describe('mock ipc', () => {
   });
 
   it('counts every non-null errorKind as an error, including truncation', async () => {
-    const all = await ipc.logsList({ limit: 500 });
-    const errors = await ipc.logsList({ limit: 500, onlyErrors: true });
+    const sample = bigSample();
+    const all = await sample.logsList({ limit: 5000 });
+    const errors = await sample.logsList({ limit: 5000, onlyErrors: true });
     const expected = all.items.filter((l) => l.errorKind !== null);
     expect(errors.items).toHaveLength(expected.length);
     // A truncated stream is a 200 but still an error — a status-code-based

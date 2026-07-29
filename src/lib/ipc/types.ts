@@ -49,8 +49,25 @@ export interface Settings {
   launchAtLogin: boolean;
 }
 
-/** The three routes the proxy exposes. CONTRACT.md §1. */
-export type Endpoint = '/v1/chat/completions' | '/v1/messages' | '/v1/models';
+/**
+ * The three routes the proxy actually serves (CONTRACT.md §1).
+ *
+ * NOTE: this is NOT the type of `RequestLog.endpoint`, which is a bare string.
+ * A `notRouted` log carries whatever path the client actually asked for. Use
+ * this union only for filtering and grouping known routes.
+ */
+export type KnownEndpoint =
+  '/v1/chat/completions' | '/v1/messages' | '/v1/models';
+
+export const KNOWN_ENDPOINTS: readonly KnownEndpoint[] = [
+  '/v1/chat/completions',
+  '/v1/messages',
+  '/v1/models',
+];
+
+export function isKnownEndpoint(value: string): value is KnownEndpoint {
+  return (KNOWN_ENDPOINTS as readonly string[]).includes(value);
+}
 
 /** Who to blame for a failure. UI must branch on this, never on `error`. */
 export type RequestOrigin = 'upstream' | 'proxy';
@@ -73,13 +90,33 @@ export type ErrorKind =
    * statusCode 200, clientStatus 200, origin 'upstream'.
    */
   | 'streamTruncated'
+  /**
+   * The path or method is not a route this proxy serves — a 404 or 405 from
+   * the router, before the forwarding core runs.
+   *
+   * Base-URL misconfiguration is the most common user error with this proxy:
+   * `/api` vs `/api/v1` is easy to confuse, Claude Code appends
+   * `/v1/messages` itself, and OpenAI clients append `/chat/completions` to a
+   * base already ending in `/v1`. Without this, a misconfigured client renders
+   * as "no traffic at all" when the truth is "traffic is arriving and all of
+   * it is being turned away" — opposite diagnoses, opposite fixes.
+   */
+  | 'notRouted'
   /** Success. `null` is unambiguous — nothing else means success. */
   | null;
 
 export interface RequestLog {
   id: string;
   ts: string;
-  endpoint: Endpoint;
+  /**
+   * The path the client actually asked for. Usually one of the three canonical
+   * routes, but for `errorKind === 'notRouted'` it is whatever was requested
+   * (e.g. `/v1/completions`). A bare string, not a union — filter on known
+   * values and bucket the rest as "other".
+   */
+  endpoint: string;
+  /** GET / POST / etc. Needed to diagnose a 405 on an otherwise valid path. */
+  method: string;
   model: string | null;
   /** The key finally used, or the last one attempted. */
   keyId: string | null;
@@ -202,15 +239,29 @@ export type KeysProbeArgs = {
  */
 export type LogsListArgs = {
   limit: number;
+  /**
+   * OPAQUE CURSOR. Pass back the `nextBefore` you were handed, verbatim; omit
+   * it for the first page.
+   *
+   * Do not build one from a row's `ts` and do not parse it. The backend
+   * encodes more than a timestamp — paging by string-compared timestamps let
+   * two rows sharing a timestamp straddle a page boundary, and the second one
+   * silently vanished. Treating this as an opaque string keeps that class of
+   * bug out of the frontend permanently.
+   */
   before?: string;
-  endpoint?: Endpoint;
+  /** Matched against `RequestLog.endpoint`, which is a bare string. */
+  endpoint?: string;
   onlyErrors?: boolean;
 };
 
 export interface LogsListResult {
   items: RequestLog[];
   total: number;
-  /** Cursor for the next page, or null when this is the last page. */
+  /**
+   * Opaque cursor for the next page, or null on the last page. Echo it back
+   * as `before` unmodified.
+   */
   nextBefore: string | null;
 }
 
@@ -235,7 +286,9 @@ export interface RequestStarted {
   /** Matches the `id` of the RequestLog in the paired `request:done`. */
   id: string;
   ts: string;
-  endpoint: Endpoint;
+  /** Bare string, matching `RequestLog.endpoint`. No `method` here: a router
+   *  rejection never reaches a response head, so it never emits a started. */
+  endpoint: string;
   model: string | null;
   keyId: string | null;
   keyMasked: string | null;

@@ -40,6 +40,8 @@ export function selectIpc(
  *   ?streamMs=4000 hold streamed requests open between request:started and
  *                  request:done, previewing the Phase 10 shape so the
  *                  in-flight UI is observable rather than only unit-tested
+ *   ?misrouted=1   simulate a client pointed at the wrong base URL, so every
+ *                  request lands on a path the proxy does not serve
  */
 function mockOptionsFromUrl(): MockOptions {
   if (typeof window === 'undefined') return {};
@@ -53,6 +55,7 @@ function mockOptionsFromUrl(): MockOptions {
   if (Number.isFinite(streamMs) && streamMs > 0) {
     options.streamDelayMs = streamMs;
   }
+  if (params.get('misrouted') !== null) options.misrouted = true;
   return options;
 }
 

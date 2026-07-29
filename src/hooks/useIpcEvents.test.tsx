@@ -53,6 +53,7 @@ function doneEvent(id: string, over: Partial<RequestLog> = {}): RequestLog {
     id,
     ts: new Date().toISOString(),
     endpoint: '/v1/messages',
+    method: 'POST',
     model: 'anthropic/claude-sonnet-4',
     keyId: 'key-1',
     keyMasked: 'sk-or-v1-aaa...bbbb',

@@ -16,6 +16,7 @@ import {
   RefreshCcwDot,
   Scissors,
   ServerCrash,
+  SignpostBig,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -32,7 +33,12 @@ interface KindPresentation {
   label: string;
   /** What the user should actually do about it. */
   explanation: string;
-  tone: 'proxy' | 'upstream';
+  /**
+   * Who has to act. `client` is its own tone because it is the only failure
+   * fixed entirely in the user's own configuration rather than in the pool or
+   * upstream — it should not read as an outage.
+   */
+  tone: 'proxy' | 'upstream' | 'client';
 }
 
 const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
@@ -71,6 +77,13 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
       'The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending.',
     tone: 'proxy',
   },
+  notRouted: {
+    icon: SignpostBig,
+    label: 'No route',
+    explanation:
+      'This path and method are not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with.',
+    tone: 'client',
+  },
   streamTruncated: {
     icon: Scissors,
     label: 'Cut off',
@@ -101,7 +114,15 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
 
   const presentation = PRESENTATION[errorKind];
   const Icon = presentation.icon;
-  const proxyOrigin = origin === 'proxy';
+  const clientFault = presentation.tone === 'client';
+
+  // Headline names who has to act. `notRouted` has origin 'proxy' but calling
+  // it a proxy-side failure would point the user at the wrong thing entirely.
+  const heading = clientFault
+    ? 'Client configuration'
+    : origin === 'proxy'
+      ? 'Proxy-side failure'
+      : 'Upstream error';
 
   return (
     <Tooltip>
@@ -110,7 +131,11 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
           <span
             className={cn(
               'tabular font-medium',
-              clientStatus >= 500 ? 'text-status-dead' : 'text-status-cooling',
+              clientFault
+                ? 'text-primary'
+                : clientStatus >= 500
+                  ? 'text-status-dead'
+                  : 'text-status-cooling',
             )}
           >
             {clientStatus}
@@ -118,16 +143,25 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
           <Icon
             className={cn(
               'h-3 w-3 shrink-0',
-              proxyOrigin ? 'text-status-cooling' : 'text-muted-foreground',
+              clientFault
+                ? 'text-primary'
+                : origin === 'proxy'
+                  ? 'text-status-cooling'
+                  : 'text-muted-foreground',
             )}
           />
         </span>
       </TooltipTrigger>
       <TooltipContent className="max-w-sm">
         <div className="mb-1 font-medium">
-          {proxyOrigin ? 'Proxy-side failure' : 'Upstream error'} ·{' '}
-          {presentation.label}
+          {heading} · {presentation.label}
         </div>
+        {/* For a routing miss the path IS the diagnosis, so lead with it. */}
+        {clientFault && (
+          <p className="mb-1 font-mono text-2xs">
+            {log.method} {log.endpoint}
+          </p>
+        )}
         <p className="leading-relaxed text-muted-foreground">
           {presentation.explanation}
         </p>
@@ -152,9 +186,11 @@ export function OriginTag({ log }: { log: RequestLog }) {
     <span
       className={cn(
         'rounded px-1.5 py-0.5 text-2xs font-medium',
-        presentation.tone === 'proxy'
-          ? 'bg-status-cooling/15 text-status-cooling'
-          : 'bg-status-dead/15 text-status-dead',
+        presentation.tone === 'client'
+          ? 'bg-primary/15 text-primary'
+          : presentation.tone === 'proxy'
+            ? 'bg-status-cooling/15 text-status-cooling'
+            : 'bg-status-dead/15 text-status-dead',
       )}
     >
       {presentation.label}

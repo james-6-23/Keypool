@@ -12,7 +12,6 @@ import { maskKey, parseKeys } from '@/lib/keyParser';
 import type {
   ApiKey,
   BulkImportResult,
-  Endpoint,
   ErrorKind,
   IpcApi,
   IpcEventMap,
@@ -23,6 +22,7 @@ import type {
   KeysSetEnabledArgs,
   KeysSetLabelArgs,
   KeyStatus,
+  KnownEndpoint,
   LogsListArgs,
   LogsListResult,
   RequestLog,
@@ -86,11 +86,61 @@ const MODELS = [
   'deepseek/deepseek-chat',
 ] as const;
 
-const ENDPOINTS: readonly Endpoint[] = [
+const ENDPOINTS: readonly KnownEndpoint[] = [
   '/v1/chat/completions',
   '/v1/messages',
   '/v1/models',
 ];
+
+/** The method each canonical route accepts (§1). */
+const METHOD_FOR: Record<KnownEndpoint, string> = {
+  '/v1/chat/completions': 'POST',
+  '/v1/messages': 'POST',
+  '/v1/models': 'GET',
+};
+
+/**
+ * Paths a misconfigured client genuinely produces — the base-URL confusions
+ * the contract calls out, not invented ones: a doubled `/v1`, a base that
+ * still carries `/api`, a missing prefix, the legacy completions route, and a
+ * right-path-wrong-method 405.
+ */
+const MISROUTED: ReadonlyArray<{ path: string; method: string }> = [
+  { path: '/v1/v1/messages', method: 'POST' },
+  { path: '/api/v1/chat/completions', method: 'POST' },
+  { path: '/v1/completions', method: 'POST' },
+  { path: '/chat/completions', method: 'POST' },
+  { path: '/v1/models', method: 'POST' },
+  { path: '/v1/embeddings', method: 'POST' },
+];
+
+const NOT_ROUTED_ERROR = 'No route matches this path and method on the proxy.';
+
+// ---------------------------------------------------------------------------
+// Opaque logs cursor (§3.2)
+// ---------------------------------------------------------------------------
+
+/**
+ * The real backend's cursor is opaque and encodes more than a timestamp. The
+ * mock encodes `ts` and `id` the same way, so the frontend is developed
+ * against something it genuinely cannot parse — if anyone tries to build a
+ * cursor out of a bare `ts`, `decodeCursor` rejects it instead of silently
+ * skipping rows.
+ */
+function encodeCursor(ts: string, id: string): string {
+  return `c1.${btoa(`${ts}|${id}`)}`;
+}
+
+function decodeCursor(cursor: string): { ts: string; id: string } | null {
+  if (!cursor.startsWith('c1.')) return null;
+  try {
+    const [ts, id] = atob(cursor.slice(3)).split('|');
+    if (ts === undefined || id === undefined) return null;
+    return { ts, id };
+  } catch {
+    return null;
+  }
+}
 
 const RATE_LIMIT_ERROR =
   'Rate limit exceeded: free-models-per-day. Try again later.';
@@ -396,13 +446,57 @@ function buildSeedLogs(
   keys: ApiKey[],
   now: number,
   count: number,
+  /** When true every seeded request is a router rejection — the history a
+   *  misconfigured client actually leaves behind. */
+  misrouted = false,
 ): RequestLog[] {
   const logs: RequestLog[] = [];
+  let lastTs = new Date(now).toISOString();
   for (let i = 0; i < count; i += 1) {
     const key = pick(rng, keys);
-    const endpoint = pick(rng, ENDPOINTS);
-    const isModels = endpoint === '/v1/models';
+    const canonical = pick(rng, ENDPOINTS);
+    const isModels = canonical === '/v1/models';
     const roll = rng();
+    // Occasionally reuse the previous timestamp. Two requests landing in the
+    // same millisecond is ordinary under load, and it is exactly the case that
+    // broke `ts <` pagination — so the seed has to actually produce it.
+    const reuseTs = i > 0 && rng() < 0.06;
+    if (!reuseTs) {
+      lastTs = new Date(now - i * randomInt(rng, 3_000, 30_000)).toISOString();
+    }
+    const ts = lastTs;
+
+    // Router rejections are produced before the forwarding core runs, so they
+    // carry an arbitrary path and no key at all.
+    if (misrouted || roll >= 0.995) {
+      const bad = pick(rng, MISROUTED);
+      // One draw, used for both: §3.1 pins totalMs === latencyMs until Phase 10.
+      const routerLatency = randomInt(rng, 0, 3);
+      logs.push({
+        id: uuid(rng),
+        ts,
+        endpoint: bad.path,
+        method: bad.method,
+        model: null,
+        keyId: null,
+        keyMasked: null,
+        attemptedKeyIds: [],
+        origin: 'proxy',
+        errorKind: 'notRouted',
+        statusCode: null,
+        clientStatus: bad.path === '/v1/models' ? 405 : 404,
+        latencyMs: routerLatency,
+        totalMs: routerLatency,
+        streamed: false,
+        promptTokens: null,
+        completionTokens: null,
+        retryCount: 0,
+        error: NOT_ROUTED_ERROR,
+      });
+      continue;
+    }
+
+    const endpoint: string = canonical;
 
     let statusCode: number | null;
     let clientStatus: number;
@@ -482,8 +576,9 @@ function buildSeedLogs(
 
     logs.push({
       id: uuid(rng),
-      ts: new Date(now - i * randomInt(rng, 3_000, 30_000)).toISOString(),
+      ts,
       endpoint,
+      method: METHOD_FOR[canonical],
       model: isModels ? null : pick(rng, MODELS),
       keyId: keyless ? null : key.id,
       keyMasked: keyless ? null : key.keyMasked,
@@ -554,6 +649,13 @@ export interface MockOptions {
    * that shape observable rather than merely unit-tested.
    */
   streamDelayMs?: number;
+  /**
+   * Simulate a client pointed at the wrong base URL: every request lands on a
+   * path the proxy does not serve, producing a stream of `notRouted` logs.
+   * This is the scenario §3.1 says the field exists for — without it the
+   * Dashboard reads as "no traffic" when traffic is in fact 100% rejected.
+   */
+  misrouted?: boolean;
 }
 
 export function createMockIpc(options: MockOptions = {}): IpcApi {
@@ -564,13 +666,14 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     logCount = 200,
     keyCount = 12,
     streamDelayMs = 0,
+    misrouted = false,
   } = options;
 
   const rng = makeRng(seed);
   const now = Date.now();
 
   let keys = buildSeedKeys(rng, now, keyCount);
-  let logs = buildSeedLogs(rng, keys, now, logCount);
+  let logs = buildSeedLogs(rng, keys, now, logCount, misrouted);
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let running = true;
   let startedAt = now - 4 * 3600 * 1000;
@@ -618,8 +721,14 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
     const usable = keys.filter((k) => k.status === 'active');
     const ts = new Date().toISOString();
-    const endpoint = pick(rng, ENDPOINTS);
-    const isModels = endpoint === '/v1/models';
+    const canonical = pick(rng, ENDPOINTS);
+    const endpoint: string = canonical;
+    const isModels = canonical === '/v1/models';
+
+    // A misconfigured client sends *everything* to the wrong path, so this is
+    // a mode rather than an occasional event — that is what makes the
+    // dashboard look dead while traffic is in fact pouring in.
+    const misroutedClient = misrouted ? pick(rng, MISROUTED) : null;
 
     /**
      * A failure that never reached an upstream response head. Per §3.3 these
@@ -636,6 +745,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         id: uuid(rng),
         ts,
         endpoint,
+        method: METHOD_FOR[canonical],
         model: isModels ? null : pick(rng, MODELS),
         keyId: null,
         keyMasked: null,
@@ -657,6 +767,40 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       emit('request:done', log);
       emit('server:status', status());
     };
+
+    /**
+     * A router rejection: the path or method is not one we serve, so axum
+     * turns it away before the forwarding core runs. Like the keyless
+     * failures it emits `done` with no `started`, but it also carries an
+     * arbitrary path rather than a canonical route.
+     */
+    if (misroutedClient !== null) {
+      const latencyMs = randomInt(rng, 0, 3);
+      const log: RequestLog = {
+        id: uuid(rng),
+        ts,
+        endpoint: misroutedClient.path,
+        method: misroutedClient.method,
+        model: null,
+        keyId: null,
+        keyMasked: null,
+        attemptedKeyIds: [],
+        origin: 'proxy',
+        errorKind: 'notRouted',
+        statusCode: null,
+        clientStatus: misroutedClient.path === '/v1/models' ? 405 : 404,
+        latencyMs,
+        totalMs: latencyMs,
+        streamed: false,
+        promptTokens: null,
+        completionTokens: null,
+        retryCount: 0,
+        error: NOT_ROUTED_ERROR,
+      };
+      logs = [log, ...logs];
+      emit('request:done', log);
+      return;
+    }
 
     // Pool exhausted: the request never leaves the proxy (§1).
     if (usable.length === 0) {
@@ -724,6 +868,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       id: uuid(rng),
       ts,
       endpoint,
+      method: METHOD_FOR[canonical],
       model: isModels ? null : pick(rng, MODELS),
       keyId: key.id,
       keyMasked: key.keyMasked,
@@ -1051,17 +1196,31 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         filtered = filtered.filter(isErrorLog);
       }
 
-      // Cursor pagination (§3.2). `before` is the ts of the previous page's
-      // last row; strictly-less-than so that row is not repeated. Rows are
-      // newest-first, so "older than the cursor" is the next page.
+      // Cursor pagination (§3.2). The cursor is OPAQUE: it encodes ts AND id,
+      // and resumes by locating that exact row. Paging on `ts <` alone drops
+      // the second of any two rows sharing a timestamp, which is the bug the
+      // contract cites. Encoding it means a frontend that tried to synthesise
+      // a cursor from a bare `ts` would fail loudly here instead of silently
+      // skipping rows.
       const cursor = args.before;
-      const from =
-        cursor === undefined
-          ? 0
-          : (() => {
-              const i = filtered.findIndex((l) => l.ts < cursor);
-              return i === -1 ? filtered.length : i;
-            })();
+      let from = 0;
+      if (cursor !== undefined) {
+        const decoded = decodeCursor(cursor);
+        if (decoded === null) {
+          throw new Error(
+            'Malformed logs cursor. Pass back the nextBefore you were given, unmodified.',
+          );
+        }
+        const at = filtered.findIndex((l) => l.id === decoded.id);
+        if (at !== -1) {
+          from = at + 1;
+        } else {
+          // The cursor row was filtered out or deleted since. Fall back to the
+          // timestamp, including ties, so nothing is skipped.
+          const i = filtered.findIndex((l) => l.ts <= decoded.ts);
+          from = i === -1 ? filtered.length : i;
+        }
+      }
 
       const items = filtered.slice(from, from + args.limit);
       const last = items.at(-1);
@@ -1070,7 +1229,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       return {
         items,
         total: filtered.length,
-        nextBefore: hasMore && last !== undefined ? last.ts : null,
+        nextBefore:
+          hasMore && last !== undefined ? encodeCursor(last.ts, last.id) : null,
       };
     },
 

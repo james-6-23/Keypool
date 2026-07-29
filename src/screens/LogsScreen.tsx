@@ -21,15 +21,20 @@ import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
-import type { Endpoint, LogsListArgs } from '@/lib/ipc';
+import { isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
+import type { LogsListArgs } from '@/lib/ipc';
 
 const PAGE_SIZE = 50;
 
+/**
+ * `endpoint` filters by exact match, so "any path that is NOT one of ours"
+ * cannot be expressed as a query — see the note in the report. The dropdown
+ * therefore offers only the three real routes; unrouted paths are made
+ * unmistakable in the table instead, and the errors-only toggle surfaces them.
+ */
 const ENDPOINT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'all', label: 'All endpoints' },
-  { value: '/v1/chat/completions', label: '/v1/chat/completions' },
-  { value: '/v1/messages', label: '/v1/messages' },
-  { value: '/v1/models', label: '/v1/models' },
+  ...KNOWN_ENDPOINTS.map((e) => ({ value: e, label: e })),
 ];
 
 export function LogsScreen() {
@@ -55,7 +60,7 @@ export function LogsScreen() {
     const base: LogsListArgs = { limit: PAGE_SIZE };
     const cursor = cursors[pageIndex];
     if (cursor !== undefined) base.before = cursor;
-    if (endpoint !== 'all') base.endpoint = endpoint as Endpoint;
+    if (endpoint !== 'all') base.endpoint = endpoint;
     if (onlyErrors) base.onlyErrors = true;
     return base;
   }, [cursors, pageIndex, endpoint, onlyErrors]);
@@ -170,7 +175,7 @@ export function LogsScreen() {
                 <th className="w-20 px-2 py-1.5 text-left font-medium">
                   Failure
                 </th>
-                <th className="px-2 py-1.5 text-left font-medium">Endpoint</th>
+                <th className="px-2 py-1.5 text-left font-medium">Request</th>
                 <th className="px-2 py-1.5 text-left font-medium">Model</th>
                 <th className="px-2 py-1.5 text-left font-medium">Key</th>
                 <th className="px-2 py-1.5 text-right font-medium">Latency</th>
@@ -226,9 +231,45 @@ export function LogsScreen() {
                       <td className="px-2 py-1.5">
                         <OriginTag log={log} />
                       </td>
-                      <td className="px-2 py-1.5 font-mono text-2xs text-muted-foreground">
-                        {log.endpoint}
-                      </td>
+                      {(() => {
+                        // For a routing miss, highlight the part that is
+                        // actually wrong: usually the path, but for a 405 the
+                        // path is fine and the METHOD is the whole diagnosis.
+                        const routingMiss = log.errorKind === 'notRouted';
+                        const pathKnown = isKnownEndpoint(log.endpoint);
+                        const blameMethod = routingMiss && pathKnown;
+                        const blamePath = routingMiss && !pathKnown;
+                        const bad =
+                          'font-medium text-primary underline decoration-dotted underline-offset-2';
+                        return (
+                          <td
+                            className="px-2 py-1.5 font-mono text-2xs"
+                            title={
+                              routingMiss
+                                ? blameMethod
+                                  ? `This proxy does not accept ${log.method} on ${log.endpoint}`
+                                  : "Not a route this proxy serves — check your client's base URL"
+                                : undefined
+                            }
+                          >
+                            <span
+                              className={cn(
+                                'mr-1',
+                                blameMethod ? bad : 'text-muted-foreground/70',
+                              )}
+                            >
+                              {log.method}
+                            </span>
+                            <span
+                              className={cn(
+                                blamePath ? bad : 'text-muted-foreground',
+                              )}
+                            >
+                              {log.endpoint}
+                            </span>
+                          </td>
+                        );
+                      })()}
                       <td className="max-w-[14rem] truncate px-2 py-1.5">
                         {log.model ?? (
                           <span className="text-muted-foreground">—</span>
