@@ -33,7 +33,9 @@ export const LANGUAGES: ReadonlyArray<{ value: Language; label: string }> = [
  * everything else gets English, which is the safer default for a language we
  * have no translation for.
  */
-export function guessLanguage(nav: string | undefined = globalThis.navigator?.language): Language {
+export function guessLanguage(
+  nav: string | undefined = globalThis.navigator?.language,
+): Language {
   return nav?.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 }
 

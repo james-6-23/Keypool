@@ -75,5 +75,310 @@
       "label": "Cut off",
       "help": "The response started successfully and then died partway through, so the client got partial output. Retrying is impossible once a stream has begun, so this was recorded rather than repaired — and it is still billable, because the tokens were generated."
     }
+  },
+  "common": {
+    "cancel": "Cancel",
+    "save": "Save",
+    "reset": "Reset",
+    "listSeparator": ", ",
+    "none": "—",
+    "close": "Close"
+  },
+  "import": {
+    "trigger": "Bulk import",
+    "title": "Import keys",
+    "description": "Paste OpenRouter keys separated by newlines or commas. Whitespace is trimmed and repeats within the paste are dropped automatically.",
+    "textareaAria": "Keys to import",
+    "submit": "Import",
+    "submitCount": "Import {{count}}",
+    "skippedHeading": "Skipped lines",
+    "skippedLine": "Line {{line}} — {{reasons}}",
+    "moreLines": "+{{count}} more lines",
+    "cannotDedupeNote": "Keys already in your pool cannot be detected before submitting — stored keys are masked, so there is nothing to compare against. The exact duplicate count comes back from the server.",
+    "preview": {
+      "ready": "ready to import",
+      "repeated": "repeated in paste",
+      "skipped_one": "line will be skipped",
+      "skipped_other": "lines will be skipped"
+    },
+    "reason": {
+      "badPrefix": "does not start with sk-or-v1-",
+      "tooShort": "too short to be a key"
+    },
+    "result": {
+      "added": "{{count}} added",
+      "duplicatesExisting": "{{count}} already in pool",
+      "duplicatesInPaste": "{{count}} repeated in paste",
+      "invalid": "{{count}} invalid"
+    },
+    "toast": {
+      "ok": "Keys imported",
+      "none": "Nothing imported",
+      "failed": "Import failed"
+    }
+  },
+  "usage": {
+    "rangeAria": "Time range",
+    "refreshAria": "Refresh usage",
+    "range": {
+      "1h": "Last hour",
+      "24h": "Last 24 hours",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days"
+    },
+    "inRange": "{{formatted}} requests in range",
+    "empty": "No requests in this range.",
+    "stat": {
+      "requests": "Requests",
+      "tokens": "Tokens",
+      "errorRate": "Error rate",
+      "keysUsed": "Keys used",
+      "inRange": "in range",
+      "total": "{{formatted}} total",
+      "failed": "{{count}} failed",
+      "distinct": "distinct in range"
+    },
+    "byKey": "By key",
+    "byModel": "By model",
+    "col": {
+      "key": "Key",
+      "model": "Model",
+      "requests": "Requests",
+      "tokens": "Tokens"
+    },
+    "attributionNote": "Only requests that reached a key are attributed. Failures where the pool was empty have no key to bill, so they count towards the error rate but appear in neither table."
+  },
+  "settings": {
+    "seconds": "seconds",
+    "dirty": "Unsaved changes",
+    "clean": "All changes saved",
+    "toast": {
+      "saved": "Settings saved",
+      "savedHint": "Port and upstream changes apply on next server start.",
+      "failed": "Could not save settings"
+    },
+    "language": {
+      "label": "Language",
+      "help": "Applies to this window, the menu bar, and the error messages the proxy sends back — those are translated too, so a failure never arrives in a language you did not choose."
+    },
+    "port": {
+      "label": "Listen port",
+      "help": "The local port the proxy binds to on 127.0.0.1. Your clients point at this. Must be 1024–65535; anything lower needs root."
+    },
+    "upstream": {
+      "label": "Upstream base URL",
+      "help": "Where requests get forwarded. Only change this if you are pointing at an OpenRouter-compatible mirror."
+    },
+    "rotation": {
+      "label": "Rotation strategy",
+      "help": "How the next key is chosen for each request. Round-robin cycles evenly through every active key; it is the only strategy in v1.",
+      "roundRobin": "Round robin"
+    },
+    "retryMax": {
+      "label": "Max attempts",
+      "help": "Total tries a single request gets, counting the first one — so 3 means one attempt plus two retries, not four tries. Each attempt uses a different key. Retrying only happens before the upstream starts responding; once bytes are flowing to your client, a failure is final.",
+      "suffix": "attempts total"
+    },
+    "retryBudget": {
+      "label": "Retry time budget",
+      "help": "Wall-clock ceiling on retrying. Whichever limit is hit first wins: with 3 attempts and a 20s budget, a request that burns 20 seconds on two slow attempts stops there and never makes the third. Keeps a pile of slow failures from stacking into a request your client already abandoned."
+    },
+    "cooldownRate": {
+      "label": "Rate-limit cooldown",
+      "help": "How long a key sits out after the upstream returns 429. Repeated failures double this, up to 30 minutes."
+    },
+    "cooldownServer": {
+      "label": "Server-error cooldown",
+      "help": "How long a key sits out after a timeout or a 5xx. Shorter than the rate-limit cooldown because these are usually transient upstream blips, not your key's fault."
+    },
+    "probe": {
+      "label": "Probe interval",
+      "help": "How often the background task checks whether cooled-down keys are usable again. Dead keys are never probed automatically — you have to trigger those by hand."
+    },
+    "autostart": {
+      "label": "Start proxy on app launch",
+      "help": "Bring the proxy up automatically when or-proxy opens, so you do not have to press Start every time."
+    },
+    "loginItem": {
+      "label": "Launch at login",
+      "help": "Register or-proxy as a macOS login item so it starts with your session."
+    },
+    "err": {
+      "portNumber": "Port must be a number",
+      "portInt": "Port must be a whole number",
+      "portLow": "Ports below 1024 need root privileges",
+      "portHigh": "The highest valid port is 65535",
+      "upstreamEmpty": "Upstream base cannot be empty",
+      "upstreamUrl": "Must be a full URL, e.g. https://openrouter.ai/api",
+      "number": "Must be a number",
+      "integer": "Must be a whole number",
+      "atLeast1s": "Must be at least 1 second",
+      "capHour": "Cap is 1 hour",
+      "attemptsLow": "At least one attempt is required — 1 means no retrying",
+      "attemptsHigh": "More than 10 attempts just delays the error",
+      "budgetHigh": "Beyond 5 minutes the client has almost certainly given up",
+      "probeLow": "Probing more often than every 10s wastes quota"
+    }
+  },
+  "dashboard": {
+    "running": "Running",
+    "stopped": "Stopped",
+    "start": "Start",
+    "stop": "Stop",
+    "copied": "Copied",
+    "copyFailed": "Could not copy to clipboard",
+    "copyAria": "Copy base URL",
+    "toast": {
+      "started": "Proxy started",
+      "stopped": "Proxy stopped",
+      "stoppedHint": "No longer accepting connections.",
+      "toggleFailed": "Could not change server state"
+    },
+    "stat": {
+      "total": "Total keys"
+    },
+    "hint": {
+      "inPool": "in the pool",
+      "inRotation": "in rotation",
+      "benched": "temporarily benched",
+      "needsProbe": "needs manual probe",
+      "turnedOff": "turned off by you"
+    },
+    "recent": "Recent requests",
+    "liveCount": "live · {{count}} since this screen opened",
+    "waiting": "Waiting for traffic. Point a client at the base URL above.",
+    "stoppedIdle": "Server is stopped, so nothing is being proxied.",
+    "inFlight": "in flight",
+    "inFlightTitle": "Response head received, body still streaming",
+    "banner": {
+      "notRouted": {
+        "title": "Requests are hitting paths this proxy does not serve",
+        "detail": "{{count}} of the last {{total}} were turned away before any key was used — {{paths}}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and OpenAI clients append their own."
+      },
+      "noKeys": {
+        "title": "Requests are being rejected — no usable keys",
+        "detail": "The pool has nothing active, so requests fail before reaching OpenRouter. Import more keys, re-enable disabled ones, or wait for cooling keys to recover."
+      },
+      "connectFailed": {
+        "title": "Cannot reach OpenRouter",
+        "detail": "Several requests failed before getting a response. Your keys are fine — this is the network or the upstream."
+      },
+      "retriesExhausted": {
+        "title": "Requests are burning through keys",
+        "detail": "Multiple requests tried every retry and still failed. Check the Keys screen for a wave of cooling or dead keys."
+      },
+      "streamTruncated": {
+        "title": "Streams are dying partway through",
+        "detail": "Several responses started fine and then cut off. Retrying is impossible once a stream has begun, so clients saw partial output. Usually an upstream or network problem."
+      },
+      "badRequest": {
+        "title": "The proxy is rejecting requests",
+        "detail": "Requests are being refused before reaching OpenRouter — usually an oversized body. Check what your client is sending."
+      }
+    },
+    "up": "up {{uptime}}"
+  },
+  "logs": {
+    "filterEndpointAria": "Filter by endpoint",
+    "filterOutcomeAria": "Filter by outcome",
+    "refreshAria": "Refresh",
+    "allEndpoints": "All endpoints",
+    "errorsOnly": "Errors only",
+    "loading": "Loading logs…",
+    "empty": "No requests match these filters.",
+    "totalRequests": "{{total}} requests",
+    "newSince": "{{count}} new — refresh",
+    "range": "{{range}} of {{total}}",
+    "prev": "Prev",
+    "next": "Next",
+    "page": "page {{page}}",
+    "showDetails": "Show details",
+    "hideDetails": "Hide details",
+    "anotherMethod": "another method",
+    "blameMethodTitle": "{{path}} only accepts {{allowed}} — you sent {{sent}}",
+    "blamePathTitle": "Not a route this proxy serves — check your client's base URL",
+    "col": {
+      "time": "Time",
+      "status": "Status",
+      "failure": "Failure",
+      "request": "Request",
+      "model": "Model",
+      "key": "Key",
+      "latency": "Latency",
+      "tokens": "Tokens",
+      "stream": "Stream",
+      "tried": "Tried"
+    },
+    "outcome": {
+      "all": "Any outcome",
+      "success": "Successes only",
+      "notRouted": "Routing misses",
+      "upstreamStatus": "Upstream errors",
+      "noKeys": "No usable key",
+      "connectFailed": "Upstream unreachable",
+      "retriesExhausted": "Retries exhausted",
+      "streamTruncated": "Streams cut off",
+      "badRequest": "Rejected by proxy"
+    },
+    "detail": {
+      "error": "Error",
+      "toHead": "To response head",
+      "toBody": "To body finished",
+      "identical": "(identical until stream timing lands)",
+      "keysTried": "Keys tried ({{count}}, in order)",
+      "final": " (final)"
+    }
+  },
+  "keys": {
+    "searchPlaceholder": "Search mask or label…",
+    "searchAria": "Search keys",
+    "clearSearchAria": "Clear search",
+    "filterAria": "Filter by status",
+    "selectAllAria": "Select all visible keys",
+    "allStatuses": "All statuses",
+    "countOf": "{{shown}} of {{total}}",
+    "probeAll": "Probe all",
+    "probe": "Probe",
+    "delete": "Delete",
+    "clear": "Clear",
+    "selected": "{{count}} selected",
+    "emptyPool": "No keys yet. Use “Bulk import” to paste some in.",
+    "emptyFilter": "No keys match this filter.",
+    "addLabel": "add label…",
+    "labelFor": "Label for {{mask}}",
+    "editLabelFor": "Edit label for {{mask}}",
+    "enableKey": "Enable key",
+    "disableKey": "Disable key",
+    "probeThis": "Probe this key",
+    "deleteKey": "Delete key",
+    "tokensTitle": "{{formatted}} tokens",
+    "col": {
+      "label": "Label",
+      "status": "Status",
+      "fails": "Fails",
+      "lastError": "Last error",
+      "lastUsed": "Last used",
+      "reqs": "Reqs",
+      "tokens": "Tokens",
+      "actions": "Actions"
+    },
+    "toast": {
+      "probed": "Probed {{count}} keys",
+      "probedHint": "{{count}} came back active.",
+      "probeFailed": "Probe failed",
+      "deleted": "Deleted {{count}} keys",
+      "deleteFailed": "Delete failed",
+      "toggleFailed": "Could not change key",
+      "labelFailed": "Could not save label"
+    }
+  },
+  "time": {
+    "never": "never",
+    "future": "in the future",
+    "justNow": "just now",
+    "secsAgo": "{{n}}s ago",
+    "minsAgo": "{{n}}m ago",
+    "hoursAgo": "{{n}}h ago",
+    "daysAgo": "{{n}}d ago"
   }
 }

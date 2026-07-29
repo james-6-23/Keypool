@@ -12,7 +12,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { useAddKeys } from '@/hooks/useIpc';
-import { INVALID_REASON_LABEL, invalidLines, parseKeys } from '@/lib/keyParser';
+import { INVALID_REASON_KEY, invalidLines, parseKeys } from '@/lib/keyParser';
+import { useTranslation } from '@/lib/i18n';
 
 export function BulkImportDialog({
   onImported,
@@ -20,6 +21,7 @@ export function BulkImportDialog({
   /** Receives the ids of newly added keys so the table can highlight them. */
   onImported?: (addedIds: string[]) => void;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [raw, setRaw] = useState('');
   const addKeys = useAddKeys();
@@ -41,13 +43,13 @@ export function BulkImportDialog({
     const map = new Map<number, Set<string>>();
     for (const entry of parsed.invalid) {
       const set = map.get(entry.line) ?? new Set<string>();
-      set.add(INVALID_REASON_LABEL[entry.reason]);
+      set.add(t(INVALID_REASON_KEY[entry.reason]));
       map.set(entry.line, set);
     }
     return [...map.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([line, reasons]) => [line, [...reasons]] as const);
-  }, [parsed.invalid]);
+  }, [parsed.invalid, t]);
 
   const reset = () => {
     setRaw('');
@@ -57,29 +59,43 @@ export function BulkImportDialog({
   const submit = () => {
     addKeys.mutate(raw, {
       onSuccess: (result) => {
-        const bits = [`${result.added.length} added`];
+        const bits = [t('import.result.added', { count: result.added.length })];
         // The two duplicate kinds mean different things: one is a slip, the
         // other is the normal cost of re-importing your key file.
         if (result.duplicatesExisting > 0) {
-          bits.push(`${result.duplicatesExisting} already in pool`);
+          bits.push(
+            t('import.result.duplicatesExisting', {
+              count: result.duplicatesExisting,
+            }),
+          );
         }
         if (result.duplicatesInPaste > 0) {
-          bits.push(`${result.duplicatesInPaste} repeated in paste`);
+          bits.push(
+            t('import.result.duplicatesInPaste', {
+              count: result.duplicatesInPaste,
+            }),
+          );
         }
         if (result.invalid.length > 0) {
-          bits.push(`${result.invalid.length} invalid`);
+          bits.push(
+            t('import.result.invalid', { count: result.invalid.length }),
+          );
         }
         if (result.added.length > 0) {
-          toast.success('Keys imported', { description: bits.join(' · ') });
+          toast.success(t('import.toast.ok'), {
+            description: bits.join(' · '),
+          });
           onImported?.(result.added);
         } else {
-          toast.warning('Nothing imported', { description: bits.join(' · ') });
+          toast.warning(t('import.toast.none'), {
+            description: bits.join(' · '),
+          });
         }
         setOpen(false);
         reset();
       },
       onError: (error: Error) => {
-        toast.error('Import failed', { description: error.message });
+        toast.error(t('import.toast.failed'), { description: error.message });
       },
     });
   };
@@ -95,17 +111,14 @@ export function BulkImportDialog({
       <DialogTrigger asChild>
         <Button size="sm">
           <Upload className="h-3.5 w-3.5" />
-          Bulk import
+          {t('import.trigger')}
         </Button>
       </DialogTrigger>
 
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Import keys</DialogTitle>
-          <DialogDescription>
-            Paste OpenRouter keys separated by newlines or commas. Whitespace is
-            trimmed and repeats within the paste are dropped automatically.
-          </DialogDescription>
+          <DialogTitle>{t('import.title')}</DialogTitle>
+          <DialogDescription>{t('import.description')}</DialogDescription>
         </DialogHeader>
 
         <textarea
@@ -114,7 +127,7 @@ export function BulkImportDialog({
           rows={9}
           spellCheck={false}
           autoComplete="off"
-          aria-label="Keys to import"
+          aria-label={t('import.textareaAria')}
           placeholder={'sk-or-v1-...\nsk-or-v1-...'}
           className="w-full resize-y rounded-md border border-input bg-transparent p-2.5 font-mono text-xs leading-relaxed shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
@@ -125,14 +138,18 @@ export function BulkImportDialog({
             <strong className="tabular text-status-active">
               {parsed.valid.length}
             </strong>{' '}
-            <span className="text-muted-foreground">ready to import</span>
+            <span className="text-muted-foreground">
+              {t('import.preview.ready')}
+            </span>
           </span>
           {parsed.duplicatesInPaste > 0 && (
             <span>
               <strong className="tabular text-status-cooling">
                 {parsed.duplicatesInPaste}
               </strong>{' '}
-              <span className="text-muted-foreground">repeated in paste</span>
+              <span className="text-muted-foreground">
+                {t('import.preview.repeated')}
+              </span>
             </span>
           )}
           {parsed.invalid.length > 0 && (
@@ -141,7 +158,7 @@ export function BulkImportDialog({
                 {badLines.length}
               </strong>{' '}
               <span className="text-muted-foreground">
-                {badLines.length === 1 ? 'line' : 'lines'} will be skipped
+                {t('import.preview.skipped', { count: badLines.length })}
               </span>
             </span>
           )}
@@ -151,7 +168,7 @@ export function BulkImportDialog({
           <div className="max-h-24 overflow-y-auto rounded-md border border-status-dead/30 bg-status-dead/5 p-2">
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-status-dead">
               <AlertTriangle className="h-3 w-3" />
-              Skipped lines
+              {t('import.skippedHeading')}
             </div>
             {/*
               Line number and reason only — never the line content. A near-miss
@@ -165,11 +182,16 @@ export function BulkImportDialog({
             <ul className="space-y-0.5 text-2xs text-muted-foreground">
               {reasonsByLine.slice(0, 12).map(([line, reasons]) => (
                 <li key={line}>
-                  Line {line + 1} — {reasons.join(', ')}
+                  {t('import.skippedLine', {
+                    line: line + 1,
+                    reasons: reasons.join(t('common.listSeparator')),
+                  })}
                 </li>
               ))}
               {reasonsByLine.length > 12 && (
-                <li>+{reasonsByLine.length - 12} more lines</li>
+                <li>
+                  {t('import.moreLines', { count: reasonsByLine.length - 12 })}
+                </li>
               )}
             </ul>
           </div>
@@ -177,9 +199,7 @@ export function BulkImportDialog({
 
         {parsed.valid.length > 0 && (
           <p className="text-2xs leading-relaxed text-muted-foreground">
-            Keys already in your pool cannot be detected before submitting —
-            stored keys are masked, so there is nothing to compare against. The
-            exact duplicate count comes back from the server.
+            {t('import.cannotDedupeNote')}
           </p>
         )}
 
@@ -189,11 +209,13 @@ export function BulkImportDialog({
             onClick={() => setOpen(false)}
             disabled={addKeys.isPending}
           >
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button onClick={submit} disabled={!canSubmit}>
             {addKeys.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-            Import {parsed.valid.length > 0 ? parsed.valid.length : ''}
+            {parsed.valid.length > 0
+              ? t('import.submitCount', { count: parsed.valid.length })
+              : t('import.submit')}
           </Button>
         </DialogFooter>
       </DialogContent>

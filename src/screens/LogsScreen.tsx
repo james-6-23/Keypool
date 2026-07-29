@@ -21,15 +21,14 @@ import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
+import { currentLocale, useTranslation } from '@/lib/i18n';
 import { allowedMethodFor, isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
 import type { ErrorKindFilter, LogsListArgs } from '@/lib/ipc';
 
 const PAGE_SIZE = 50;
 
-const ENDPOINT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: 'all', label: 'All endpoints' },
-  ...KNOWN_ENDPOINTS.map((e) => ({ value: e, label: e })),
-];
+/** Endpoint paths are data, so they are their own label; only "all" is prose. */
+const ENDPOINT_VALUES: ReadonlyArray<string> = ['all', ...KNOWN_ENDPOINTS];
 
 /**
  * Filtering by failure kind (§3.2, v3.5). This is the axis that makes "show me
@@ -37,19 +36,21 @@ const ENDPOINT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
  * "any path that is NOT one of our three" has no query form — and isolating
  * those is precisely what a user drowning in 404s needs.
  */
-const ERROR_KIND_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: 'all', label: 'Any outcome' },
-  { value: 'success', label: 'Successes only' },
-  { value: 'notRouted', label: 'Routing misses' },
-  { value: 'upstreamStatus', label: 'Upstream errors' },
-  { value: 'noKeys', label: 'No usable key' },
-  { value: 'connectFailed', label: 'Upstream unreachable' },
-  { value: 'retriesExhausted', label: 'Retries exhausted' },
-  { value: 'streamTruncated', label: 'Streams cut off' },
-  { value: 'badRequest', label: 'Rejected by proxy' },
+/** Values are the wire filter (§3.2 `ErrorKindFilter`); only labels translate. */
+const ERROR_KIND_VALUES: ReadonlyArray<string> = [
+  'all',
+  'success',
+  'notRouted',
+  'upstreamStatus',
+  'noKeys',
+  'connectFailed',
+  'retriesExhausted',
+  'streamTruncated',
+  'badRequest',
 ];
 
 export function LogsScreen() {
+  const { t } = useTranslation();
   const [endpoint, setEndpoint] = useState<string>('all');
   const [errorKind, setErrorKind] = useState<string>('all');
   const [onlyErrors, setOnlyErrors] = useState(false);
@@ -119,13 +120,18 @@ export function LogsScreen() {
             setEndpoint(v);
           }}
         >
-          <SelectTrigger className="w-52" aria-label="Filter by endpoint">
+          <SelectTrigger
+            className="w-52"
+            aria-label={t('logs.filterEndpointAria')}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ENDPOINT_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                <span className="font-mono text-xs">{option.label}</span>
+            {ENDPOINT_VALUES.map((value) => (
+              <SelectItem key={value} value={value}>
+                <span className="font-mono text-xs">
+                  {value === 'all' ? t('logs.allEndpoints') : value}
+                </span>
               </SelectItem>
             ))}
           </SelectContent>
@@ -138,13 +144,16 @@ export function LogsScreen() {
             setErrorKind(v);
           }}
         >
-          <SelectTrigger className="w-48" aria-label="Filter by outcome">
+          <SelectTrigger
+            className="w-48"
+            aria-label={t('logs.filterOutcomeAria')}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ERROR_KIND_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
+            {ERROR_KIND_VALUES.map((value) => (
+              <SelectItem key={value} value={value}>
+                {t(`logs.outcome.${value}`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -160,12 +169,14 @@ export function LogsScreen() {
             }}
           />
           <Label htmlFor="only-errors" className="cursor-pointer text-xs">
-            Errors only
+            {t('logs.errorsOnly')}
           </Label>
         </div>
 
         <span className="tabular text-xs text-muted-foreground">
-          {total.toLocaleString('en-US')} requests
+          {t('logs.totalRequests', {
+            total: total.toLocaleString(currentLocale()),
+          })}
         </span>
 
         <div className="ml-auto flex items-center gap-2">
@@ -175,14 +186,14 @@ export function LogsScreen() {
               onClick={refresh}
               className="rounded-full border border-status-active/40 bg-status-active/10 px-2.5 py-1 text-2xs font-medium text-status-active transition-colors hover:bg-status-active/20"
             >
-              {newSinceRefresh} new — refresh
+              {t('logs.newSince', { count: newSinceRefresh })}
             </button>
           )}
           <Button
             variant="ghost"
             size="icon"
             onClick={refresh}
-            aria-label="Refresh"
+            aria-label={t('logs.refreshAria')}
           >
             <RefreshCw
               className={cn('h-3.5 w-3.5', logs.isFetching && 'animate-spin')}
@@ -195,31 +206,47 @@ export function LogsScreen() {
         {logs.isLoading ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
-            Loading logs…
+            {t('logs.loading')}
           </div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
-            No requests match these filters.
+            {t('logs.empty')}
           </div>
         ) : (
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-muted/95 text-2xs uppercase tracking-wide text-muted-foreground backdrop-blur">
               <tr className="border-b">
                 <th className="w-8" />
-                <th className="px-2 py-1.5 text-left font-medium">Time</th>
+                <th className="px-2 py-1.5 text-left font-medium">
+                  {t('logs.col.time')}
+                </th>
                 <th className="w-16 px-2 py-1.5 text-left font-medium">
-                  Status
+                  {t('logs.col.status')}
                 </th>
                 <th className="w-20 px-2 py-1.5 text-left font-medium">
-                  Failure
+                  {t('logs.col.failure')}
                 </th>
-                <th className="px-2 py-1.5 text-left font-medium">Request</th>
-                <th className="px-2 py-1.5 text-left font-medium">Model</th>
-                <th className="px-2 py-1.5 text-left font-medium">Key</th>
-                <th className="px-2 py-1.5 text-right font-medium">Latency</th>
-                <th className="px-2 py-1.5 text-right font-medium">Tokens</th>
-                <th className="px-2 py-1.5 text-center font-medium">Stream</th>
-                <th className="px-2 py-1.5 text-right font-medium">Tried</th>
+                <th className="px-2 py-1.5 text-left font-medium">
+                  {t('logs.col.request')}
+                </th>
+                <th className="px-2 py-1.5 text-left font-medium">
+                  {t('logs.col.model')}
+                </th>
+                <th className="px-2 py-1.5 text-left font-medium">
+                  {t('logs.col.key')}
+                </th>
+                <th className="px-2 py-1.5 text-right font-medium">
+                  {t('logs.col.latency')}
+                </th>
+                <th className="px-2 py-1.5 text-right font-medium">
+                  {t('logs.col.tokens')}
+                </th>
+                <th className="px-2 py-1.5 text-center font-medium">
+                  {t('logs.col.stream')}
+                </th>
+                <th className="px-2 py-1.5 text-right font-medium">
+                  {t('logs.col.tried')}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -243,7 +270,9 @@ export function LogsScreen() {
                           <button
                             type="button"
                             aria-label={
-                              isOpen ? 'Hide details' : 'Show details'
+                              isOpen
+                                ? t('logs.hideDetails')
+                                : t('logs.showDetails')
                             }
                             aria-expanded={isOpen}
                             onClick={(e) => {
@@ -285,8 +314,14 @@ export function LogsScreen() {
                             title={
                               routingMiss
                                 ? blameMethod
-                                  ? `${log.endpoint} only accepts ${allowedMethodFor(log.endpoint) ?? 'another method'} — you sent ${log.method}`
-                                  : "Not a route this proxy serves — check your client's base URL"
+                                  ? t('logs.blameMethodTitle', {
+                                      path: log.endpoint,
+                                      allowed:
+                                        allowedMethodFor(log.endpoint) ??
+                                        t('logs.anotherMethod'),
+                                      sent: log.method,
+                                    })
+                                  : t('logs.blamePathTitle')
                                 : undefined
                             }
                           >
@@ -356,7 +391,7 @@ export function LogsScreen() {
                           {log.error !== null && (
                             <>
                               <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                Error · {log.origin}
+                                {t('logs.detail.error')} · {log.origin}
                                 {log.errorKind === null
                                   ? ''
                                   : ` · ${log.errorKind}`}
@@ -369,7 +404,7 @@ export function LogsScreen() {
                           <div className="mt-2 flex flex-wrap gap-6">
                             <div>
                               <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                To response head
+                                {t('logs.detail.toHead')}
                               </div>
                               <div className="tabular text-2xs">
                                 {log.latencyMs}ms
@@ -377,13 +412,13 @@ export function LogsScreen() {
                             </div>
                             <div>
                               <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                To body finished
+                                {t('logs.detail.toBody')}
                               </div>
                               <div className="tabular text-2xs">
                                 {log.totalMs}ms
                                 {log.totalMs === log.latencyMs && (
                                   <span className="ml-1 text-muted-foreground">
-                                    (identical until stream timing lands)
+                                    {t('logs.detail.identical')}
                                   </span>
                                 )}
                               </div>
@@ -393,15 +428,16 @@ export function LogsScreen() {
                           {log.attemptedKeyIds.length > 1 && (
                             <div className="mt-2">
                               <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                Keys tried ({log.attemptedKeyIds.length}, in
-                                order)
+                                {t('logs.detail.keysTried', {
+                                  count: log.attemptedKeyIds.length,
+                                })}
                               </div>
                               <ol className="space-y-0.5 font-mono text-2xs text-muted-foreground">
                                 {log.attemptedKeyIds.map((id, i) => (
                                   <li key={`${id}-${i}`}>
                                     {i + 1}. {id}
                                     {i === log.attemptedKeyIds.length - 1
-                                      ? ' (final)'
+                                      ? t('logs.detail.final')
                                       : ''}
                                   </li>
                                 ))}
@@ -422,8 +458,10 @@ export function LogsScreen() {
       {/* Cursor pagination */}
       <div className="flex shrink-0 items-center gap-3 border-t px-3 py-1.5">
         <span className="tabular text-xs text-muted-foreground">
-          {items.length === 0 ? '0' : `${rangeStart}–${rangeEnd}`} of{' '}
-          {total.toLocaleString('en-US')}
+          {t('logs.range', {
+            range: items.length === 0 ? '0' : `${rangeStart}–${rangeEnd}`,
+            total: total.toLocaleString(currentLocale()),
+          })}
         </span>
         <div className="ml-auto flex items-center gap-1">
           <Button
@@ -433,10 +471,10 @@ export function LogsScreen() {
             disabled={pageIndex === 0 || logs.isFetching}
           >
             <ChevronLeft className="h-3 w-3" />
-            Prev
+            {t('logs.prev')}
           </Button>
           <span className="tabular px-2 text-xs text-muted-foreground">
-            page {pageIndex + 1}
+            {t('logs.page', { page: pageIndex + 1 })}
           </span>
           <Button
             variant="outline"
@@ -446,7 +484,7 @@ export function LogsScreen() {
             }
             disabled={nextBefore === null || logs.isFetching}
           >
-            Next
+            {t('logs.next')}
             <ChevronRight className="h-3 w-3" />
           </Button>
         </div>

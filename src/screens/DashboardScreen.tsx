@@ -14,6 +14,7 @@ import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useKeys, useServerStatus, useServerToggle } from '@/hooks/useIpc';
 import { completedOnly, useRecentRequests } from '@/hooks/useIpcEvents';
 import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
+import { useTranslation } from '@/lib/i18n';
 import type { ErrorKind, KeyStatus } from '@/lib/ipc';
 
 function Stat({
@@ -53,6 +54,7 @@ function Stat({
 }
 
 export function DashboardScreen() {
+  const { t } = useTranslation();
   const status = useServerStatus();
   const keys = useKeys();
   const toggle = useServerToggle();
@@ -100,54 +102,53 @@ export function DashboardScreen() {
       const shown = paths.slice(0, 3).join(', ');
       const more = paths.length > 3 ? `, +${paths.length - 3} more` : '';
       return {
-        title: 'Requests are hitting paths this proxy does not serve',
-        detail: `${misses.length} of the last ${window.length} were turned away before any key was used — ${shown}${more}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and OpenAI clients append their own.`,
+        title: t('dashboard.banner.notRouted.title'),
+        detail: t('dashboard.banner.notRouted.detail', {
+          count: misses.length,
+          total: window.length,
+          paths: `${shown}${more}`,
+        }),
         tone: 'client',
       };
     }
 
     if (count('noKeys') > 0) {
       return {
-        title: 'Requests are being rejected — no usable keys',
-        detail:
-          'The pool has nothing active, so requests fail before reaching OpenRouter. Import more keys, re-enable disabled ones, or wait for cooling keys to recover.',
+        title: t('dashboard.banner.noKeys.title'),
+        detail: t('dashboard.banner.noKeys.detail'),
         tone: 'proxy',
       };
     }
     if (count('connectFailed') >= 2) {
       return {
-        title: 'Cannot reach OpenRouter',
-        detail:
-          'Several requests failed before getting a response. Your keys are fine — this is the network or the upstream.',
+        title: t('dashboard.banner.connectFailed.title'),
+        detail: t('dashboard.banner.connectFailed.detail'),
         tone: 'proxy',
       };
     }
     if (count('retriesExhausted') >= 2) {
       return {
-        title: 'Requests are burning through keys',
-        detail:
-          'Multiple requests tried every retry and still failed. Check the Keys screen for a wave of cooling or dead keys.',
+        title: t('dashboard.banner.retriesExhausted.title'),
+        detail: t('dashboard.banner.retriesExhausted.detail'),
         tone: 'proxy',
       };
     }
     if (count('streamTruncated') >= 2) {
       return {
-        title: 'Streams are dying partway through',
-        detail:
-          'Several responses started fine and then cut off. Retrying is impossible once a stream has begun, so clients saw partial output. Usually an upstream or network problem.',
+        title: t('dashboard.banner.streamTruncated.title'),
+        detail: t('dashboard.banner.streamTruncated.detail'),
         tone: 'proxy',
       };
     }
     if (count('badRequest') >= 2) {
       return {
-        title: 'The proxy is rejecting requests',
-        detail:
-          'Requests are being refused before reaching OpenRouter — usually an oversized body. Check what your client is sending.',
+        title: t('dashboard.banner.badRequest.title'),
+        detail: t('dashboard.banner.badRequest.detail'),
         tone: 'proxy',
       };
     }
     return null;
-  }, [recent]);
+  }, [recent, t]);
 
   const running = status.data?.running ?? false;
   const port = status.data?.port ?? 3100;
@@ -155,22 +156,27 @@ export function DashboardScreen() {
 
   const copyBase = (value: string) => {
     void navigator.clipboard.writeText(value).then(
-      () => toast.success('Copied', { description: value }),
-      () => toast.error('Could not copy to clipboard'),
+      () => toast.success(t('dashboard.copied'), { description: value }),
+      () => toast.error(t('dashboard.copyFailed')),
     );
   };
 
   const onToggle = () => {
     toggle.mutate(!running, {
       onSuccess: (next) => {
-        toast.success(next.running ? 'Proxy started' : 'Proxy stopped', {
-          description: next.running
-            ? `Listening on 127.0.0.1:${next.port}`
-            : 'No longer accepting connections.',
-        });
+        toast.success(
+          next.running
+            ? t('dashboard.toast.started')
+            : t('dashboard.toast.stopped'),
+          {
+            description: next.running
+              ? `Listening on 127.0.0.1:${next.port}`
+              : t('dashboard.toast.stoppedHint'),
+          },
+        );
       },
       onError: (error: Error) => {
-        toast.error('Could not change server state', {
+        toast.error(t('dashboard.toast.toggleFailed'), {
           description: error.message,
         });
       },
@@ -197,11 +203,13 @@ export function DashboardScreen() {
               </span>
               <div>
                 <div className="text-base font-semibold leading-tight">
-                  {running ? 'Running' : 'Stopped'}
+                  {running ? t('dashboard.running') : t('dashboard.stopped')}
                 </div>
                 <div className="tabular text-xs text-muted-foreground">
                   {running
-                    ? `up ${formatUptime(status.data?.uptimeSecs ?? 0)}`
+                    ? t('dashboard.up', {
+                        uptime: formatUptime(status.data?.uptimeSecs ?? 0),
+                      })
                     : 'proxy is not accepting connections'}
                 </div>
               </div>
@@ -215,7 +223,7 @@ export function DashboardScreen() {
                 variant="ghost"
                 size="icon"
                 onClick={() => copyBase(baseUrl)}
-                aria-label="Copy base URL"
+                aria-label={t('dashboard.copyAria')}
               >
                 <Copy className="h-3.5 w-3.5" />
               </Button>
@@ -234,7 +242,7 @@ export function DashboardScreen() {
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
-              {running ? 'Stop' : 'Start'}
+              {running ? t('dashboard.stop') : t('dashboard.start')}
             </Button>
           </CardContent>
         </Card>
@@ -281,50 +289,48 @@ export function DashboardScreen() {
         {/* Key counts */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <Stat
-            title="Total keys"
+            title={t('dashboard.stat.total')}
             value={String(status.data?.totalKeys ?? 0)}
-            hint="in the pool"
+            hint={t('dashboard.hint.inPool')}
           />
           <Stat
-            title="Active"
+            title={t('keyStatus.active.label')}
             value={String(counts.active)}
             tone="active"
-            hint="in rotation"
+            hint={t('dashboard.hint.inRotation')}
           />
           <Stat
-            title="Cooling"
+            title={t('keyStatus.cooling.label')}
             value={String(counts.cooling)}
             tone="cooling"
-            hint="temporarily benched"
+            hint={t('dashboard.hint.benched')}
           />
           <Stat
-            title="Dead"
+            title={t('keyStatus.dead.label')}
             value={String(counts.dead)}
             tone="dead"
-            hint="needs manual probe"
+            hint={t('dashboard.hint.needsProbe')}
           />
           <Stat
-            title="Disabled"
+            title={t('keyStatus.disabled.label')}
             value={String(counts.disabled)}
             tone="disabled"
-            hint="turned off by you"
+            hint={t('dashboard.hint.turnedOff')}
           />
         </div>
 
         {/* Live request strip */}
         <Card className="min-h-0">
           <CardHeader className="flex-row items-center justify-between">
-            <CardTitle>Recent requests</CardTitle>
+            <CardTitle>{t('dashboard.recent')}</CardTitle>
             <span className="text-2xs text-muted-foreground">
-              live · {recent.length} since this screen opened
+              {t('dashboard.liveCount', { count: recent.length })}
             </span>
           </CardHeader>
           <CardContent className="px-0 pb-0">
             {recent.length === 0 ? (
               <div className="px-4 pb-4 text-xs text-muted-foreground">
-                {running
-                  ? 'Waiting for traffic. Point a client at the base URL above.'
-                  : 'Server is stopped, so nothing is being proxied.'}
+                {running ? t('dashboard.waiting') : t('dashboard.stoppedIdle')}
               </div>
             ) : (
               <div className="max-h-[19rem] overflow-y-auto border-t">
@@ -352,7 +358,7 @@ export function DashboardScreen() {
                             {inFlight ? (
                               <span
                                 className="flex items-center gap-1 text-muted-foreground"
-                                title="Response head received, body still streaming"
+                                title={t('dashboard.inFlightTitle')}
                               >
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               </span>
@@ -363,7 +369,7 @@ export function DashboardScreen() {
                           <td className="w-20 py-1.5">
                             {inFlight ? (
                               <span className="text-2xs text-muted-foreground">
-                                in flight
+                                {t('dashboard.inFlight')}
                               </span>
                             ) : (
                               <OriginTag log={row.log} />

@@ -11,13 +11,15 @@ import {
 } from '@/components/ui/select';
 import { useUsageSummary } from '@/hooks/useIpc';
 import { cn, formatCompact, formatNumber } from '@/lib/utils';
+import { useTranslation } from '@/lib/i18n';
 import type { UsageSummaryArgs } from '@/lib/ipc';
 
+/** `value` is state, not display — only the label is looked up. */
 const RANGES = [
-  { value: '1h', label: 'Last hour', hours: 1 },
-  { value: '24h', label: 'Last 24 hours', hours: 24 },
-  { value: '7d', label: 'Last 7 days', hours: 24 * 7 },
-  { value: '30d', label: 'Last 30 days', hours: 24 * 30 },
+  { value: '1h', hours: 1 },
+  { value: '24h', hours: 24 },
+  { value: '7d', hours: 24 * 7 },
+  { value: '30d', hours: 24 * 30 },
 ] as const;
 
 type RangeValue = (typeof RANGES)[number]['value'];
@@ -74,6 +76,7 @@ function Stat({
 }
 
 export function UsageScreen() {
+  const { t } = useTranslation();
   const [range, setRange] = useState<RangeValue>('24h');
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -101,13 +104,13 @@ export function UsageScreen() {
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 items-center gap-3 border-b px-3 py-2">
         <Select value={range} onValueChange={(v) => setRange(v as RangeValue)}>
-          <SelectTrigger className="w-40" aria-label="Time range">
+          <SelectTrigger className="w-40" aria-label={t('usage.rangeAria')}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {RANGES.map((r) => (
               <SelectItem key={r.value} value={r.value}>
-                {r.label}
+                {t(`usage.range.${r.value}`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -115,8 +118,11 @@ export function UsageScreen() {
 
         <span className="text-xs text-muted-foreground">
           {data === undefined
-            ? '—'
-            : `${formatNumber(data.totalRequests)} requests in range`}
+            ? t('common.none')
+            : t('usage.inRange', {
+                count: data.totalRequests,
+                formatted: formatNumber(data.totalRequests),
+              })}
         </span>
 
         <Button
@@ -124,7 +130,7 @@ export function UsageScreen() {
           size="icon"
           className="ml-auto"
           onClick={() => setRefreshToken((t) => t + 1)}
-          aria-label="Refresh usage"
+          aria-label={t('usage.refreshAria')}
         >
           <RefreshCw
             className={cn('h-3.5 w-3.5', usage.isFetching && 'animate-spin')}
@@ -144,49 +150,55 @@ export function UsageScreen() {
           </div>
         ) : data === undefined || data.totalRequests === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
-            No requests in this range.
+            {t('usage.empty')}
           </div>
         ) : (
           <div className="mx-auto flex max-w-5xl flex-col gap-4">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <Stat
-                title="Requests"
+                title={t('usage.stat.requests')}
                 value={formatNumber(data.totalRequests)}
-                hint="in range"
+                hint={t('usage.stat.inRange')}
               />
               <Stat
-                title="Tokens"
+                title={t('usage.stat.tokens')}
                 value={formatCompact(data.totalTokens)}
-                hint={`${formatNumber(data.totalTokens)} total`}
+                hint={t('usage.stat.total', {
+                  formatted: formatNumber(data.totalTokens),
+                })}
               />
               <Stat
-                title="Error rate"
+                title={t('usage.stat.errorRate')}
                 value={`${(data.errorRate * 100).toFixed(1)}%`}
                 tone={data.errorRate > 0.1 ? 'bad' : 'good'}
-                hint={`${Math.round(data.errorRate * data.totalRequests)} failed`}
+                hint={t('usage.stat.failed', {
+                  count: Math.round(data.errorRate * data.totalRequests),
+                })}
               />
               <Stat
-                title="Keys used"
+                title={t('usage.stat.keysUsed')}
                 value={String(data.byKey.length)}
-                hint="distinct in range"
+                hint={t('usage.stat.distinct')}
               />
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
               <Card>
                 <CardHeader>
-                  <CardTitle>By key</CardTitle>
+                  <CardTitle>{t('usage.byKey')}</CardTitle>
                 </CardHeader>
                 <CardContent className="px-0">
                   <table className="w-full text-xs">
                     <thead className="text-2xs uppercase tracking-wide text-muted-foreground">
                       <tr className="border-b">
-                        <th className="px-4 py-1 text-left font-medium">Key</th>
+                        <th className="px-4 py-1 text-left font-medium">
+                          {t('usage.col.key')}
+                        </th>
                         <th className="w-24 px-2 py-1 text-right font-medium">
-                          Requests
+                          {t('usage.col.requests')}
                         </th>
                         <th className="w-20 px-4 py-1 text-right font-medium">
-                          Tokens
+                          {t('usage.col.tokens')}
                         </th>
                       </tr>
                     </thead>
@@ -224,20 +236,20 @@ export function UsageScreen() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>By model</CardTitle>
+                  <CardTitle>{t('usage.byModel')}</CardTitle>
                 </CardHeader>
                 <CardContent className="px-0">
                   <table className="w-full text-xs">
                     <thead className="text-2xs uppercase tracking-wide text-muted-foreground">
                       <tr className="border-b">
                         <th className="px-4 py-1 text-left font-medium">
-                          Model
+                          {t('usage.col.model')}
                         </th>
                         <th className="w-24 px-2 py-1 text-right font-medium">
-                          Requests
+                          {t('usage.col.requests')}
                         </th>
                         <th className="w-20 px-4 py-1 text-right font-medium">
-                          Tokens
+                          {t('usage.col.tokens')}
                         </th>
                       </tr>
                     </thead>
@@ -271,9 +283,7 @@ export function UsageScreen() {
             </div>
 
             <p className="text-2xs leading-relaxed text-muted-foreground">
-              Only requests that reached a key are attributed. Failures where
-              the pool was empty have no key to bill, so they count towards the
-              error rate but appear in neither table.
+              {t('usage.attributionNote')}
             </p>
           </div>
         )}

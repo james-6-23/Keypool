@@ -1,3 +1,5 @@
+import { currentLocale } from '@/lib/i18n';
+
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -19,21 +21,31 @@ export function formatUptime(totalSecs: number): string {
   return parts.join(' ');
 }
 
-/** Compact relative time, e.g. "3m ago". Returns "never" for null. */
-export function formatRelative(iso: string | null, now = Date.now()): string {
-  if (iso === null) return 'never';
+/**
+ * Compact relative time, e.g. "3m ago" / "3 分钟前".
+ *
+ * Takes `t` rather than importing i18n, so this file stays a leaf with no
+ * dependency on the translation layer — and so the unit tests can pass a stub
+ * and assert on shape rather than on whichever locale happens to be loaded.
+ */
+export function formatRelative(
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  iso: string | null,
+  now = Date.now(),
+): string {
+  if (iso === null) return t('time.never');
   const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return 'never';
+  if (Number.isNaN(then)) return t('time.never');
   const deltaSecs = Math.round((now - then) / 1000);
-  if (deltaSecs < 0) return 'in the future';
-  if (deltaSecs < 5) return 'just now';
-  if (deltaSecs < 60) return `${deltaSecs}s ago`;
+  if (deltaSecs < 0) return t('time.future');
+  if (deltaSecs < 5) return t('time.justNow');
+  if (deltaSecs < 60) return t('time.secsAgo', { n: deltaSecs });
   const minutes = Math.floor(deltaSecs / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return t('time.minsAgo', { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t('time.hoursAgo', { n: hours });
   const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return t('time.daysAgo', { n: days });
 }
 
 /** Seconds remaining until an ISO timestamp; 0 once it has passed. */
@@ -45,7 +57,7 @@ export function secondsUntil(iso: string | null, now = Date.now()): number {
 }
 
 export function formatNumber(value: number): string {
-  return value.toLocaleString('en-US');
+  return value.toLocaleString(currentLocale());
 }
 
 /** 1234 -> "1.2k", 1234567 -> "1.2M". Used in dense table cells. */

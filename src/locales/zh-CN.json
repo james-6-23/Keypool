@@ -75,5 +75,309 @@
       "label": "流被截断",
       "help": "响应正常开始，然后中途断了，所以客户端只拿到了一部分输出。流一旦开始就无法重试，因此这里只做记录、不做补救 —— 而且这仍然会计费，因为 token 已经生成了。"
     }
+  },
+  "common": {
+    "cancel": "取消",
+    "save": "保存",
+    "reset": "重置",
+    "listSeparator": "、",
+    "none": "—",
+    "close": "关闭"
+  },
+  "import": {
+    "trigger": "批量导入",
+    "title": "导入 key",
+    "description": "粘贴 OpenRouter 的 key，用换行或逗号分隔。首尾空白会被去掉，粘贴内部的重复会自动忽略。",
+    "textareaAria": "待导入的 key",
+    "submit": "导入",
+    "submitCount": "导入 {{count}} 个",
+    "skippedHeading": "被跳过的行",
+    "skippedLine": "第 {{line}} 行 —— {{reasons}}",
+    "moreLines": "还有 {{count}} 行",
+    "cannotDedupeNote": "提交之前无法判断哪些 key 已经在池里 —— 已存的 key 是脱敏的，没有东西可以比对。准确的重复数量由服务端返回。",
+    "preview": {
+      "ready": "个可以导入",
+      "repeated": "个在粘贴内重复",
+      "skipped_other": "行会被跳过"
+    },
+    "reason": {
+      "badPrefix": "不是以 sk-or-v1- 开头",
+      "tooShort": "长度不足，不像是一个 key"
+    },
+    "result": {
+      "added": "新增 {{count}} 个",
+      "duplicatesExisting": "{{count}} 个池里已有",
+      "duplicatesInPaste": "{{count}} 个粘贴内重复",
+      "invalid": "{{count}} 个无效"
+    },
+    "toast": {
+      "ok": "导入完成",
+      "none": "没有导入任何 key",
+      "failed": "导入失败"
+    }
+  },
+  "usage": {
+    "rangeAria": "时间范围",
+    "refreshAria": "刷新用量",
+    "range": {
+      "1h": "最近 1 小时",
+      "24h": "最近 24 小时",
+      "7d": "最近 7 天",
+      "30d": "最近 30 天"
+    },
+    "inRange": "范围内 {{formatted}} 次请求",
+    "empty": "这个时间范围内没有请求。",
+    "stat": {
+      "requests": "请求数",
+      "tokens": "Token",
+      "errorRate": "错误率",
+      "keysUsed": "用到的 key",
+      "inRange": "范围内",
+      "total": "共 {{formatted}}",
+      "failed": "{{count}} 次失败",
+      "distinct": "范围内去重"
+    },
+    "byKey": "按 key 统计",
+    "byModel": "按模型统计",
+    "col": {
+      "key": "Key",
+      "model": "模型",
+      "requests": "请求数",
+      "tokens": "Token"
+    },
+    "attributionNote": "只有真正用到了 key 的请求才会被归因。池子为空导致的失败没有 key 可归，所以它们计入错误率，但不会出现在上面两张表里。"
+  },
+  "settings": {
+    "seconds": "秒",
+    "dirty": "有未保存的修改",
+    "clean": "所有修改已保存",
+    "toast": {
+      "saved": "设置已保存",
+      "savedHint": "端口和上游地址的修改会在下次启动代理时生效。",
+      "failed": "保存设置失败"
+    },
+    "language": {
+      "label": "界面语言",
+      "help": "同时作用于这个窗口、菜单栏，以及代理返回的错误提示 —— 那些也会翻译，所以出错时不会突然冒出一种你没选的语言。"
+    },
+    "port": {
+      "label": "监听端口",
+      "help": "代理在 127.0.0.1 上绑定的本地端口，你的客户端指向它。必须在 1024–65535 之间，更低的端口需要 root 权限。"
+    },
+    "upstream": {
+      "label": "上游地址",
+      "help": "请求转发到哪里。只有当你要指向一个 OpenRouter 兼容的镜像时才需要改。"
+    },
+    "rotation": {
+      "label": "轮换策略",
+      "help": "每个请求如何挑选下一个 key。轮询会均匀地依次使用每个可用 key —— v1 只有这一种策略。",
+      "roundRobin": "轮询"
+    },
+    "retryMax": {
+      "label": "最大尝试次数",
+      "help": "一个请求总共尝试几次，**包含第一次** —— 所以 3 表示 1 次首发加 2 次重试，不是 4 次。每次尝试换一个 key。重试只发生在上游开始响应之前；一旦字节已经在往你的客户端流，失败就是终局。",
+      "suffix": "次（含首次）"
+    },
+    "retryBudget": {
+      "label": "重试时间预算",
+      "help": "重试的墙上时钟上限。哪个限制先到就听哪个：3 次尝试配 20 秒预算时，如果前两次慢请求已经烧掉 20 秒，就到此为止，第三次不会发生。防止一堆慢失败堆叠成一个你的客户端早就放弃了的请求。"
+    },
+    "cooldownRate": {
+      "label": "限流冷却时长",
+      "help": "上游返回 429 后，这个 key 停用多久。连续失败会让时长翻倍，上限 30 分钟。"
+    },
+    "cooldownServer": {
+      "label": "服务端错误冷却时长",
+      "help": "超时或 5xx 之后 key 停用多久。比限流冷却短，因为这类通常是上游的短暂抖动，不是你的 key 的问题。"
+    },
+    "probe": {
+      "label": "探活间隔",
+      "help": "后台任务多久检查一次冷却中的 key 是否恢复可用。已失效的 key 永远不会被自动探活，需要你手动触发。"
+    },
+    "autostart": {
+      "label": "启动应用时自动开启代理",
+      "help": "打开 or-proxy 时自动把代理跑起来，省得每次都点一下启动。"
+    },
+    "loginItem": {
+      "label": "开机自启",
+      "help": "把 or-proxy 注册为 macOS 登录项，随你的登录会话一起启动。"
+    },
+    "err": {
+      "portNumber": "端口必须是数字",
+      "portInt": "端口必须是整数",
+      "portLow": "低于 1024 的端口需要 root 权限",
+      "portHigh": "端口最大是 65535",
+      "upstreamEmpty": "上游地址不能为空",
+      "upstreamUrl": "必须是完整的 URL，例如 https://openrouter.ai/api",
+      "number": "必须是数字",
+      "integer": "必须是整数",
+      "atLeast1s": "至少 1 秒",
+      "capHour": "上限 1 小时",
+      "attemptsLow": "至少要尝试 1 次 —— 填 1 表示不重试",
+      "attemptsHigh": "超过 10 次只是在拖延错误的到来",
+      "budgetHigh": "超过 5 分钟，客户端几乎肯定已经放弃了",
+      "probeLow": "比每 10 秒更频繁的探活是在浪费配额"
+    }
+  },
+  "dashboard": {
+    "running": "运行中",
+    "stopped": "已停止",
+    "start": "启动",
+    "stop": "停止",
+    "copied": "已复制",
+    "copyFailed": "无法写入剪贴板",
+    "copyAria": "复制 base URL",
+    "toast": {
+      "started": "代理已启动",
+      "stopped": "代理已停止",
+      "stoppedHint": "不再接受新连接。",
+      "toggleFailed": "无法改变服务状态"
+    },
+    "stat": {
+      "total": "key 总数"
+    },
+    "hint": {
+      "inPool": "池中总数",
+      "inRotation": "轮换中",
+      "benched": "临时停用",
+      "needsProbe": "需手动探活",
+      "turnedOff": "被你关掉的"
+    },
+    "recent": "最近的请求",
+    "liveCount": "实时 · 打开此页后共 {{count}} 条",
+    "waiting": "等待流量。把客户端指向上面那个 base URL。",
+    "stoppedIdle": "服务已停止，当前没有任何请求在被代理。",
+    "inFlight": "进行中",
+    "inFlightTitle": "响应头已到达，响应体还在传输",
+    "banner": {
+      "notRouted": {
+        "title": "有请求打在了本代理不服务的路径上",
+        "detail": "最近 {{total}} 条里有 {{count}} 条在动用任何 key 之前就被打回了 —— {{paths}}。这是客户端 base URL 配错，不是 key 或上游的问题：把客户端指向上面那个 base URL，不要多加路径段 —— Claude Code 和 OpenAI 客户端会自己补。"
+      },
+      "noKeys": {
+        "title": "请求正在被拒绝 —— 没有可用的 key",
+        "detail": "池里没有任何可用 key，所以请求在到达 OpenRouter 之前就失败了。导入更多 key、重新启用被停用的，或者等冷却中的恢复。"
+      },
+      "connectFailed": {
+        "title": "连不上 OpenRouter",
+        "detail": "多个请求在拿到响应之前就失败了。你的 key 没问题 —— 问题出在网络或上游。"
+      },
+      "retriesExhausted": {
+        "title": "请求正在大量消耗 key",
+        "detail": "多个请求把重试次数用尽仍然失败。去密钥页看看是不是有一批 key 同时进入了冷却或失效。"
+      },
+      "streamTruncated": {
+        "title": "响应流正在中途断开",
+        "detail": "多个响应正常开始后中途断了。流一旦开始就无法重试，所以客户端只拿到了部分输出。通常是上游或网络的问题。"
+      },
+      "badRequest": {
+        "title": "代理正在拒绝请求",
+        "detail": "请求在到达 OpenRouter 之前就被拒绝了 —— 通常是请求体过大。检查一下客户端发的内容。"
+      }
+    },
+    "up": "已运行 {{uptime}}"
+  },
+  "logs": {
+    "filterEndpointAria": "按路径筛选",
+    "filterOutcomeAria": "按结果筛选",
+    "refreshAria": "刷新",
+    "allEndpoints": "全部路径",
+    "errorsOnly": "只看错误",
+    "loading": "正在加载日志…",
+    "empty": "没有符合这些筛选条件的请求。",
+    "totalRequests": "共 {{total}} 条请求",
+    "newSince": "{{count}} 条新记录 —— 点击刷新",
+    "range": "{{range}} / 共 {{total}}",
+    "prev": "上一页",
+    "next": "下一页",
+    "page": "第 {{page}} 页",
+    "showDetails": "展开详情",
+    "hideDetails": "收起详情",
+    "anotherMethod": "其他方法",
+    "blameMethodTitle": "{{path}} 只接受 {{allowed}} —— 你发的是 {{sent}}",
+    "blamePathTitle": "这不是本代理服务的路径 —— 检查客户端的 base URL",
+    "col": {
+      "time": "时间",
+      "status": "状态",
+      "failure": "失败类型",
+      "request": "请求",
+      "model": "模型",
+      "key": "Key",
+      "latency": "延迟",
+      "tokens": "Token",
+      "stream": "流式",
+      "tried": "尝试"
+    },
+    "outcome": {
+      "all": "全部结果",
+      "success": "只看成功",
+      "notRouted": "路由未命中",
+      "upstreamStatus": "上游错误",
+      "noKeys": "无可用 key",
+      "connectFailed": "连不上上游",
+      "retriesExhausted": "重试耗尽",
+      "streamTruncated": "流被截断",
+      "badRequest": "被代理拒绝"
+    },
+    "detail": {
+      "error": "错误",
+      "toHead": "到响应头",
+      "toBody": "到响应体结束",
+      "identical": "（流式计时上线前，两者相同）",
+      "keysTried": "尝试过的 key（{{count}} 个，按顺序）",
+      "final": "（最终）"
+    }
+  },
+  "keys": {
+    "searchPlaceholder": "搜索掩码或备注…",
+    "searchAria": "搜索 key",
+    "clearSearchAria": "清除搜索",
+    "filterAria": "按状态筛选",
+    "selectAllAria": "全选当前可见的 key",
+    "allStatuses": "全部状态",
+    "countOf": "{{shown}} / 共 {{total}}",
+    "probeAll": "全部探活",
+    "probe": "探活",
+    "delete": "删除",
+    "clear": "取消选择",
+    "selected": "已选 {{count}} 个",
+    "emptyPool": "还没有 key。用「批量导入」粘一些进来。",
+    "emptyFilter": "没有符合这个筛选条件的 key。",
+    "addLabel": "添加备注…",
+    "labelFor": "{{mask}} 的备注",
+    "editLabelFor": "编辑 {{mask}} 的备注",
+    "enableKey": "启用这个 key",
+    "disableKey": "停用这个 key",
+    "probeThis": "探活这个 key",
+    "deleteKey": "删除这个 key",
+    "tokensTitle": "{{formatted}} 个 token",
+    "col": {
+      "label": "备注",
+      "status": "状态",
+      "fails": "失败",
+      "lastError": "最近错误",
+      "lastUsed": "最近使用",
+      "reqs": "请求",
+      "tokens": "Token",
+      "actions": "操作"
+    },
+    "toast": {
+      "probed": "已探活 {{count}} 个 key",
+      "probedHint": "{{count}} 个恢复为可用。",
+      "probeFailed": "探活失败",
+      "deleted": "已删除 {{count}} 个 key",
+      "deleteFailed": "删除失败",
+      "toggleFailed": "无法修改这个 key",
+      "labelFailed": "备注保存失败"
+    }
+  },
+  "time": {
+    "never": "从未",
+    "future": "在未来",
+    "justNow": "刚刚",
+    "secsAgo": "{{n}} 秒前",
+    "minsAgo": "{{n}} 分钟前",
+    "hoursAgo": "{{n}} 小时前",
+    "daysAgo": "{{n}} 天前"
   }
 }

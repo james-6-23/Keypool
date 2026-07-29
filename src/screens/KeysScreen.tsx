@@ -27,6 +27,7 @@ import {
   useSetKeyLabel,
 } from '@/hooks/useIpc';
 import { cn, formatCompact, formatNumber, formatRelative } from '@/lib/utils';
+import { useTranslation } from '@/lib/i18n';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
 
 const ROW_HEIGHT = 40;
@@ -44,6 +45,7 @@ const COLS =
   'grid grid-cols-[2rem_13rem_8rem_7.5rem_3.5rem_1fr_6rem_5rem_5.5rem_6.5rem] items-center gap-2 px-3';
 
 export function KeysScreen() {
+  const { t } = useTranslation();
   const keys = useKeys();
   const setEnabled = useSetKeyEnabled();
   const setLabel = useSetKeyLabel();
@@ -127,13 +129,14 @@ export function KeysScreen() {
     probe.mutate(ids, {
       onSuccess: (updated) => {
         const active = updated.filter((k) => k.status === 'active').length;
-        toast.success(
-          `Probed ${updated.length} ${updated.length === 1 ? 'key' : 'keys'}`,
-          { description: `${active} came back active.` },
-        );
+        toast.success(t('keys.toast.probed', { count: updated.length }), {
+          description: t('keys.toast.probedHint', { count: active }),
+        });
       },
       onError: (error: Error) =>
-        toast.error('Probe failed', { description: error.message }),
+        toast.error(t('keys.toast.probeFailed'), {
+          description: error.message,
+        }),
       onSettled: () => setProbing(new Set()),
     });
   };
@@ -141,13 +144,13 @@ export function KeysScreen() {
   const runDelete = (ids: string[]) => {
     remove.mutate(ids, {
       onSuccess: () => {
-        toast.success(
-          `Deleted ${ids.length} ${ids.length === 1 ? 'key' : 'keys'}`,
-        );
+        toast.success(t('keys.toast.deleted', { count: ids.length }));
         setSelected(new Set());
       },
       onError: (error: Error) =>
-        toast.error('Delete failed', { description: error.message }),
+        toast.error(t('keys.toast.deleteFailed'), {
+          description: error.message,
+        }),
     });
   };
 
@@ -157,7 +160,9 @@ export function KeysScreen() {
       { id: key.id, enabled: enabling },
       {
         onError: (error: Error) =>
-          toast.error('Could not change key', { description: error.message }),
+          toast.error(t('keys.toast.toggleFailed'), {
+            description: error.message,
+          }),
       },
     );
   };
@@ -171,15 +176,15 @@ export function KeysScreen() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search mask or label…"
-            aria-label="Search keys"
+            placeholder={t('keys.searchPlaceholder')}
+            aria-label={t('keys.searchAria')}
             className="h-8 w-56 pl-7"
           />
           {search !== '' && (
             <button
               type="button"
               onClick={() => setSearch('')}
-              aria-label="Clear search"
+              aria-label={t('keys.clearSearchAria')}
               className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
             >
               <X className="h-3 w-3" />
@@ -191,22 +196,25 @@ export function KeysScreen() {
           value={statusFilter}
           onValueChange={(v) => setStatusFilter(v as StatusFilter)}
         >
-          <SelectTrigger className="w-32" aria-label="Filter by status">
+          <SelectTrigger className="w-32" aria-label={t('keys.filterAria')}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {STATUS_FILTERS.map((value) => (
               <SelectItem key={value} value={value}>
                 {value === 'all'
-                  ? 'All statuses'
-                  : value[0]?.toUpperCase() + value.slice(1)}
+                  ? t('keys.allStatuses')
+                  : t(`keyStatus.${value}.label`)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
 
         <span className="tabular text-xs text-muted-foreground">
-          {filtered.length} of {keys.data?.length ?? 0}
+          {t('keys.countOf', {
+            shown: filtered.length,
+            total: keys.data?.length ?? 0,
+          })}
         </span>
 
         <div className="ml-auto flex items-center gap-2">
@@ -221,7 +229,7 @@ export function KeysScreen() {
             ) : (
               <Activity className="h-3.5 w-3.5" />
             )}
-            Probe all
+            {t('keys.probeAll')}
           </Button>
           <BulkImportDialog
             onImported={(ids) => setJustImported(new Set(ids))}
@@ -233,7 +241,7 @@ export function KeysScreen() {
       {selectedVisible.length > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-secondary/60 px-3 py-1.5">
           <span className="tabular text-xs font-medium">
-            {selectedVisible.length} selected
+            {t('keys.selected', { count: selectedVisible.length })}
           </span>
           <Button
             variant="outline"
@@ -242,7 +250,7 @@ export function KeysScreen() {
             disabled={probe.isPending}
           >
             <Activity className="h-3 w-3" />
-            Probe
+            {t('keys.probe')}
           </Button>
           <Button
             variant="destructive"
@@ -251,14 +259,14 @@ export function KeysScreen() {
             disabled={remove.isPending}
           >
             <Trash2 className="h-3 w-3" />
-            Delete
+            {t('keys.delete')}
           </Button>
           <Button
             variant="ghost"
             size="xs"
             onClick={() => setSelected(new Set())}
           >
-            Clear
+            {t('keys.clear')}
           </Button>
         </div>
       )}
@@ -274,18 +282,18 @@ export function KeysScreen() {
           checked={allVisibleSelected}
           indeterminate={selectedVisible.length > 0 && !allVisibleSelected}
           onCheckedChange={toggleAll}
-          aria-label="Select all visible keys"
+          aria-label={t('keys.selectAllAria')}
           disabled={visibleIds.length === 0}
         />
         <span>Key</span>
-        <span>Label</span>
-        <span>Status</span>
-        <span className="text-right">Fails</span>
-        <span>Last error</span>
-        <span>Last used</span>
-        <span className="text-right">Reqs</span>
-        <span className="text-right">Tokens</span>
-        <span className="text-right">Actions</span>
+        <span>{t('keys.col.label')}</span>
+        <span>{t('keys.col.status')}</span>
+        <span className="text-right">{t('keys.col.fails')}</span>
+        <span>{t('keys.col.lastError')}</span>
+        <span>{t('keys.col.lastUsed')}</span>
+        <span className="text-right">{t('keys.col.reqs')}</span>
+        <span className="text-right">{t('keys.col.tokens')}</span>
+        <span className="text-right">{t('keys.col.actions')}</span>
       </div>
 
       {/* Virtualized body */}
@@ -302,8 +310,8 @@ export function KeysScreen() {
         ) : filtered.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
             {(keys.data?.length ?? 0) === 0
-              ? 'No keys yet. Use “Bulk import” to paste some in.'
-              : 'No keys match this filter.'}
+              ? t('keys.emptyPool')
+              : t('keys.emptyFilter')}
           </div>
         ) : (
           <div
@@ -350,7 +358,7 @@ export function KeysScreen() {
                     <Input
                       autoFocus
                       defaultValue={key.label}
-                      aria-label={`Label for ${key.keyMasked}`}
+                      aria-label={t('keys.labelFor', { mask: key.keyMasked })}
                       className="h-6 px-1 text-xs"
                       onBlur={(e) => {
                         const next = e.target.value.trim();
@@ -360,7 +368,7 @@ export function KeysScreen() {
                             { id: key.id, label: next },
                             {
                               onError: (error: Error) =>
-                                toast.error('Could not save label', {
+                                toast.error(t('keys.toast.labelFailed'), {
                                   description: error.message,
                                 }),
                             },
@@ -379,13 +387,15 @@ export function KeysScreen() {
                     <button
                       type="button"
                       onClick={() => setEditingLabel(key.id)}
-                      aria-label={`Edit label for ${key.keyMasked}`}
+                      aria-label={t('keys.editLabelFor', {
+                        mask: key.keyMasked,
+                      })}
                       className={cn(
                         'truncate rounded px-1 py-0.5 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         key.label === '' && 'text-muted-foreground',
                       )}
                     >
-                      {key.label === '' ? 'add label…' : key.label}
+                      {key.label === '' ? t('keys.addLabel') : key.label}
                     </button>
                   )}
 
@@ -423,7 +433,7 @@ export function KeysScreen() {
                   )}
 
                   <span className="truncate text-muted-foreground">
-                    {formatRelative(key.lastUsedAt)}
+                    {formatRelative(t, key.lastUsedAt)}
                   </span>
 
                   <span className="tabular text-right text-muted-foreground">
@@ -432,7 +442,9 @@ export function KeysScreen() {
 
                   <span
                     className="tabular text-right text-muted-foreground"
-                    title={`${formatNumber(key.totalTokens)} tokens`}
+                    title={t('keys.tokensTitle', {
+                      formatted: formatNumber(key.totalTokens),
+                    })}
                   >
                     {formatCompact(key.totalTokens)}
                   </span>
@@ -440,7 +452,9 @@ export function KeysScreen() {
                   <span className="flex items-center justify-end gap-0.5">
                     <RowAction
                       label={
-                        key.status === 'disabled' ? 'Enable key' : 'Disable key'
+                        key.status === 'disabled'
+                          ? t('keys.enableKey')
+                          : t('keys.disableKey')
                       }
                       onClick={() => toggleEnabled(key)}
                     >
@@ -455,7 +469,7 @@ export function KeysScreen() {
                     </RowAction>
 
                     <RowAction
-                      label="Probe this key"
+                      label={t('keys.probeThis')}
                       onClick={() => runProbe([key.id])}
                       disabled={isProbing}
                     >
@@ -467,7 +481,7 @@ export function KeysScreen() {
                     </RowAction>
 
                     <RowAction
-                      label="Delete key"
+                      label={t('keys.deleteKey')}
                       onClick={() => runDelete([key.id])}
                       destructive
                     >

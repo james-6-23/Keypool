@@ -114,9 +114,13 @@ export function maskKey(plaintext: string): string {
   return `${KEY_PREFIX}${body.slice(0, 3)}...${body.slice(-4)}`;
 }
 
-export const INVALID_REASON_LABEL: Record<InvalidKeyReason, string> = {
-  badPrefix: 'does not start with sk-or-v1-',
-  tooShort: 'too short to be a key',
+/**
+ * Locale keys, not prose. The reason itself is a discriminator from the
+ * contract and must stay untranslated; only its rendering is looked up.
+ */
+export const INVALID_REASON_KEY: Record<InvalidKeyReason, string> = {
+  badPrefix: 'import.reason.badPrefix',
+  tooShort: 'import.reason.tooShort',
 };
 
 /** Distinct line numbers, for summarising "3 lines will be skipped". */

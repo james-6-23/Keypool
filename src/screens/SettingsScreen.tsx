@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   useForm,
   Controller,
@@ -22,49 +23,58 @@ import {
 import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
 import { cn } from '@/lib/utils';
 import type { Settings } from '@/lib/ipc';
+import { i18n, LANGUAGES, setLanguage, useTranslation } from '@/lib/i18n';
 
-const settingsSchema = z.object({
-  port: z
-    .number({ message: 'Port must be a number' })
-    .int('Port must be a whole number')
-    .min(1024, 'Ports below 1024 need root privileges')
-    .max(65535, 'The highest valid port is 65535'),
-  upstreamBase: z
-    .string()
-    .trim()
-    .min(1, 'Upstream base cannot be empty')
-    .url('Must be a full URL, e.g. https://openrouter.ai/api'),
-  rotation: z.literal('roundRobin'),
-  retryMax: z
-    .number({ message: 'Must be a number' })
-    .int('Must be a whole number')
-    .min(1, 'At least one attempt is required — 1 means no retrying')
-    .max(10, 'More than 10 attempts just delays the error'),
-  retryBudgetSecs: z
-    .number({ message: 'Must be a number' })
-    .int('Must be a whole number')
-    .min(1, 'Must be at least 1 second')
-    .max(300, 'Beyond 5 minutes the client has almost certainly given up'),
-  cooldownRateLimitSecs: z
-    .number({ message: 'Must be a number' })
-    .int('Must be a whole number')
-    .min(1, 'Must be at least 1 second')
-    .max(3600, 'Cap is 1 hour'),
-  cooldownServerErrorSecs: z
-    .number({ message: 'Must be a number' })
-    .int('Must be a whole number')
-    .min(1, 'Must be at least 1 second')
-    .max(3600, 'Cap is 1 hour'),
-  probeIntervalSecs: z
-    .number({ message: 'Must be a number' })
-    .int('Must be a whole number')
-    .min(10, 'Probing more often than every 10s wastes quota')
-    .max(3600, 'Cap is 1 hour'),
-  autostartServer: z.boolean(),
-  launchAtLogin: z.boolean(),
-});
+/**
+ * A factory rather than a module constant: validation messages are the ones a
+ * user reads while actively fighting the form, so leaving them English would
+ * defeat the point of translating the labels above them.
+ */
+function makeSchema(t: (key: string) => string) {
+  return z.object({
+    port: z
+      .number({ message: t('settings.err.portNumber') })
+      .int(t('settings.err.portInt'))
+      .min(1024, t('settings.err.portLow'))
+      .max(65535, t('settings.err.portHigh')),
+    upstreamBase: z
+      .string()
+      .trim()
+      .min(1, t('settings.err.upstreamEmpty'))
+      .url(t('settings.err.upstreamUrl')),
+    rotation: z.literal('roundRobin'),
+    retryMax: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(1, t('settings.err.attemptsLow'))
+      .max(10, t('settings.err.attemptsHigh')),
+    retryBudgetSecs: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(1, t('settings.err.atLeast1s'))
+      .max(300, t('settings.err.budgetHigh')),
+    cooldownRateLimitSecs: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(1, t('settings.err.atLeast1s'))
+      .max(3600, t('settings.err.capHour')),
+    cooldownServerErrorSecs: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(1, t('settings.err.atLeast1s'))
+      .max(3600, t('settings.err.capHour')),
+    probeIntervalSecs: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(10, t('settings.err.probeLow'))
+      .max(3600, t('settings.err.capHour')),
+    autostartServer: z.boolean(),
+    launchAtLogin: z.boolean(),
+    language: z.enum(['zh-CN', 'en']),
+  });
+}
 
-type SettingsForm = z.infer<typeof settingsSchema>;
+type SettingsForm = z.infer<ReturnType<typeof makeSchema>>;
 
 function Field({
   label,
@@ -162,6 +172,7 @@ function NumberField({
  * to controlled a render later, which React logs as an error.
  */
 function SettingsForm({ initial }: { initial: Settings }) {
+  const { t } = useTranslation();
   const update = useUpdateSettings();
 
   const {
@@ -170,7 +181,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
     reset,
     formState: { errors, isDirty },
   } = useForm<SettingsForm>({
-    resolver: zodResolver(settingsSchema),
+    // Rebuilt when the language changes so a validation error already on
+    // screen re-renders in the new language rather than staying stale.
+    resolver: zodResolver(useMemo(() => makeSchema(t), [t])),
     defaultValues: initial,
   });
 
@@ -178,16 +191,23 @@ function SettingsForm({ initial }: { initial: Settings }) {
     update.mutate(values, {
       onSuccess: (saved) => {
         reset(saved);
-        toast.success('Settings saved', {
-          description: 'Port and upstream changes apply on next server start.',
+        // Switch before the toast, and read from the i18n instance rather than
+        // the `t` captured at render: otherwise the confirmation for "I changed
+        // the language" arrives in the language you just left, which reads like
+        // the setting did not take. Same reason the tray is relabelled on the
+        // Rust side rather than at next launch.
+        setLanguage(saved.language);
+        toast.success(i18n.t('settings.toast.saved'), {
+          description: i18n.t('settings.toast.savedHint'),
         });
       },
       onError: (error: Error) =>
-        toast.error('Could not save settings', { description: error.message }),
+        toast.error(t('settings.toast.failed'), { description: error.message }),
     });
   };
 
   return renderForm({
+    t,
     control,
     errors,
     isDirty,
@@ -221,6 +241,7 @@ export function SettingsScreen() {
 }
 
 function renderForm({
+  t,
   control,
   errors,
   isDirty,
@@ -228,6 +249,7 @@ function renderForm({
   onSubmit,
   onReset,
 }: {
+  t: (key: string) => string;
   control: Control<SettingsForm>;
   errors: FieldErrors<SettingsForm>;
   isDirty: boolean;
@@ -239,17 +261,42 @@ function renderForm({
     <form onSubmit={onSubmit} className="flex h-full flex-col" noValidate>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 py-2">
+          <Field
+            label={t('settings.language.label')}
+            help={t('settings.language.help')}
+            htmlFor="language"
+          >
+            <Controller
+              name="language"
+              control={control}
+              render={({ field }) => (
+                <Select value={field.value} onValueChange={field.onChange}>
+                  <SelectTrigger id="language">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {LANGUAGES.map((l) => (
+                      <SelectItem key={l.value} value={l.value}>
+                        {l.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            />
+          </Field>
+
           <NumberField
             name="port"
             control={control}
             errors={errors}
-            label="Listen port"
-            help="The local port the proxy binds to on 127.0.0.1. Your clients point at this. Must be 1024–65535; anything lower needs root."
+            label={t('settings.port.label')}
+            help={t('settings.port.help')}
           />
 
           <Field
-            label="Upstream base URL"
-            help="Where requests get forwarded. Only change this if you are pointing at an OpenRouter-compatible mirror."
+            label={t('settings.upstream.label')}
+            help={t('settings.upstream.help')}
             htmlFor="upstreamBase"
             error={errors.upstreamBase?.message}
           >
@@ -269,8 +316,8 @@ function renderForm({
           </Field>
 
           <Field
-            label="Rotation strategy"
-            help="How the next key is chosen for each request. Round-robin cycles evenly through every active key; it is the only strategy in v1."
+            label={t('settings.rotation.label')}
+            help={t('settings.rotation.help')}
             htmlFor="rotation"
           >
             <Controller
@@ -282,7 +329,9 @@ function renderForm({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="roundRobin">Round robin</SelectItem>
+                    <SelectItem value="roundRobin">
+                      {t('settings.rotation.roundRobin')}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               )}
@@ -293,50 +342,50 @@ function renderForm({
             name="retryMax"
             control={control}
             errors={errors}
-            label="Max attempts"
-            help="Total tries a single request gets, counting the first one — so 3 means one attempt plus two retries, not four tries. Each attempt uses a different key. Retrying only happens before the upstream starts responding; once bytes are flowing to your client, a failure is final."
-            suffix="attempts total"
+            label={t('settings.retryMax.label')}
+            help={t('settings.retryMax.help')}
+            suffix={t('settings.retryMax.suffix')}
           />
 
           <NumberField
             name="retryBudgetSecs"
             control={control}
             errors={errors}
-            label="Retry time budget"
-            help="Wall-clock ceiling on retrying. Whichever limit is hit first wins: with 3 attempts and a 20s budget, a request that burns 20 seconds on two slow attempts stops there and never makes the third. Keeps a pile of slow failures from stacking into a request your client already abandoned."
-            suffix="seconds"
+            label={t('settings.retryBudget.label')}
+            help={t('settings.retryBudget.help')}
+            suffix={t('settings.seconds')}
           />
 
           <NumberField
             name="cooldownRateLimitSecs"
             control={control}
             errors={errors}
-            label="Rate-limit cooldown"
-            help="How long a key sits out after the upstream returns 429. Repeated failures double this, up to 30 minutes."
-            suffix="seconds"
+            label={t('settings.cooldownRate.label')}
+            help={t('settings.cooldownRate.help')}
+            suffix={t('settings.seconds')}
           />
 
           <NumberField
             name="cooldownServerErrorSecs"
             control={control}
             errors={errors}
-            label="Server-error cooldown"
-            help="How long a key sits out after a timeout or a 5xx. Shorter than the rate-limit cooldown because these are usually transient upstream blips, not your key's fault."
-            suffix="seconds"
+            label={t('settings.cooldownServer.label')}
+            help={t('settings.cooldownServer.help')}
+            suffix={t('settings.seconds')}
           />
 
           <NumberField
             name="probeIntervalSecs"
             control={control}
             errors={errors}
-            label="Probe interval"
-            help="How often the background task checks whether cooled-down keys are usable again. Dead keys are never probed automatically — you have to trigger those by hand."
-            suffix="seconds"
+            label={t('settings.probe.label')}
+            help={t('settings.probe.help')}
+            suffix={t('settings.seconds')}
           />
 
           <Field
-            label="Start proxy on app launch"
-            help="Bring the proxy up automatically when or-proxy opens, so you do not have to press Start every time."
+            label={t('settings.autostart.label')}
+            help={t('settings.autostart.help')}
             htmlFor="autostartServer"
           >
             <Controller
@@ -353,8 +402,8 @@ function renderForm({
           </Field>
 
           <Field
-            label="Launch at login"
-            help="Register or-proxy as a macOS login item so it starts with your session."
+            label={t('settings.loginItem.label')}
+            help={t('settings.loginItem.help')}
             htmlFor="launchAtLogin"
           >
             <Controller
@@ -379,7 +428,7 @@ function renderForm({
         )}
       >
         <span className="text-xs text-muted-foreground">
-          {isDirty ? 'Unsaved changes' : 'All changes saved'}
+          {isDirty ? t('settings.dirty') : t('settings.clean')}
         </span>
         <div className="ml-auto flex items-center gap-2">
           <Button
@@ -390,7 +439,7 @@ function renderForm({
             disabled={!isDirty || isPending}
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset
+            {t('common.reset')}
           </Button>
           <Button type="submit" size="sm" disabled={!isDirty || isPending}>
             {isPending ? (
@@ -398,7 +447,7 @@ function renderForm({
             ) : (
               <Save className="h-3.5 w-3.5" />
             )}
-            Save
+            {t('common.save')}
           </Button>
         </div>
       </div>

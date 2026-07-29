@@ -85,9 +85,7 @@ export function App() {
               variant="ghost"
               size="icon"
               onClick={toggleTheme}
-              aria-label={
-                theme === 'dark' ? t('app.toLight') : t('app.toDark')
-              }
+              aria-label={theme === 'dark' ? t('app.toLight') : t('app.toDark')}
             >
               {theme === 'dark' ? (
                 <Sun className="h-4 w-4" />
