@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use orp_core::proxy::StaticKeySource;
+use orp_core::types::{ErrorKind, RequestOrigin};
 use serde_json::Value;
-use support::{client, start_proxy, Behavior, MockUpstream, TEST_KEY};
+use support::{client, start_proxy, start_proxy_observed, Behavior, MockUpstream, TEST_KEY};
 
 fn keys() -> Arc<StaticKeySource> {
     Arc::new(StaticKeySource::new(TEST_KEY))
@@ -576,6 +577,149 @@ async fn upstream_error_bodies_are_never_reshaped() {
 
     assert_eq!(resp.status(), 429);
     assert_eq!(resp.text().await.unwrap(), upstream_body);
+}
+
+// ── CONTRACT §3.1: statusCode vs clientStatus, origin, errorKind ─────────────
+
+#[tokio::test]
+async fn no_usable_key_is_recorded_as_proxy_origin_no_keys() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, Arc::new(StaticKeySource::empty())).await;
+
+    client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    let log = logs.only();
+    assert_eq!(log.origin, RequestOrigin::Proxy);
+    assert_eq!(log.error_kind, Some(ErrorKind::NoKeys));
+    assert_eq!(log.status_code, None, "the upstream never answered");
+    assert_eq!(log.client_status, 503);
+    assert!(log.attempted_key_ids.is_empty(), "no key was ever tried");
+}
+
+#[tokio::test]
+async fn connect_failure_is_recorded_as_proxy_origin_connect_failed() {
+    let (proxy, logs) = start_proxy_observed("http://127.0.0.1:1", keys()).await;
+
+    client()
+        .post(format!("{proxy}/v1/messages"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    let log = logs.only();
+    assert_eq!(log.origin, RequestOrigin::Proxy);
+    assert_eq!(log.error_kind, Some(ErrorKind::ConnectFailed));
+    assert_eq!(log.status_code, None);
+    assert_eq!(log.client_status, 502);
+    assert_eq!(log.endpoint, "/v1/messages");
+}
+
+#[tokio::test]
+async fn a_real_upstream_502_is_distinguishable_from_our_own() {
+    // The exact confusion the pre-v2 contract permitted: both failures hand the
+    // client a 502, so a UI keying off the status code alone would say
+    // "OpenRouter is down" when in fact we could not reach it, or the reverse.
+    // `origin` and `errorKind` separate them, and `statusCode` is null in one
+    // case and 502 in the other.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 502,
+        body: r#"{"error":"openrouter is having a bad day"}"#.into(),
+    })
+    .await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 502);
+    let upstream_502 = logs.only();
+
+    let (proxy2, logs2) = start_proxy_observed("http://127.0.0.1:1", keys()).await;
+    client()
+        .post(format!("{proxy2}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    let proxy_502 = logs2.only();
+
+    // Identical from the client's point of view...
+    assert_eq!(upstream_502.client_status, 502);
+    assert_eq!(proxy_502.client_status, 502);
+
+    // ...and unambiguous in the log.
+    assert_eq!(upstream_502.origin, RequestOrigin::Upstream);
+    assert_eq!(upstream_502.error_kind, Some(ErrorKind::UpstreamStatus));
+    assert_eq!(
+        upstream_502.status_code,
+        Some(502),
+        "a genuine upstream 502 must record the upstream's own status"
+    );
+
+    assert_eq!(proxy_502.origin, RequestOrigin::Proxy);
+    assert_eq!(proxy_502.error_kind, Some(ErrorKind::ConnectFailed));
+    assert_eq!(proxy_502.status_code, None);
+
+    assert_ne!(upstream_502.origin, proxy_502.origin);
+    assert_ne!(upstream_502.error_kind, proxy_502.error_kind);
+    assert_ne!(upstream_502.status_code, proxy_502.status_code);
+}
+
+#[tokio::test]
+async fn success_records_matching_statuses_and_no_error_kind() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: "{}".into(),
+    })
+    .await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+
+    client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    let log = logs.only();
+    assert_eq!(log.origin, RequestOrigin::Upstream);
+    assert_eq!(log.error_kind, None);
+    assert_eq!(log.status_code, Some(200));
+    assert_eq!(log.client_status, 200);
+    assert_eq!(log.retry_count, 0);
+    assert!(log.error.is_none());
+    assert!(!log.streamed);
+}
+
+#[tokio::test]
+async fn streaming_requests_are_flagged_as_streamed() {
+    let mock = MockUpstream::start(Behavior::Sse {
+        frames: vec![r#"{"a":1}"#.into()],
+        gap: Duration::from_millis(10),
+    })
+    .await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(r#"{"stream":true}"#)
+        .send()
+        .await
+        .unwrap();
+    let _ = resp.bytes().await.unwrap();
+
+    let log = logs.only();
+    assert!(log.streamed);
+    assert_eq!(log.status_code, Some(200));
+    assert_eq!(log.client_status, 200);
 }
 
 #[tokio::test]

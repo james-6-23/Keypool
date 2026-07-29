@@ -18,7 +18,7 @@ use axum::response::Response;
 use axum::Router;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
-use orp_core::proxy::{router, AppState, KeySource};
+use orp_core::proxy::{router, AppState, KeySource, RecordingObserver};
 use orp_core::Config;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -235,6 +235,16 @@ fn json_response(status: StatusCode, body: String) -> Response {
 
 /// Start the proxy under test in front of `upstream_base`. Returns its base URL.
 pub async fn start_proxy(upstream_base: &str, keys: Arc<dyn KeySource>) -> String {
+    start_proxy_observed(upstream_base, keys).await.0
+}
+
+/// As [`start_proxy`], but also hands back the observer, which is the only way
+/// to read the `RequestLog` the proxy produced until the Phase 4 store exists.
+/// Needed to assert the CONTRACT §3.1 discriminators.
+pub async fn start_proxy_observed(
+    upstream_base: &str,
+    keys: Arc<dyn KeySource>,
+) -> (String, Arc<RecordingObserver>) {
     let config = Config {
         // `port` is ignored: we bind the listener ourselves so the OS can pick
         // a free one. Only `upstream_base` matters to the forwarding core.
@@ -242,8 +252,9 @@ pub async fn start_proxy(upstream_base: &str, keys: Arc<dyn KeySource>) -> Strin
         upstream_base: upstream_base.to_string(),
         ..Config::default()
     };
-    let state = AppState::with_key_source(config, keys).expect("build AppState");
-    spawn(router(state)).await
+    let observer = RecordingObserver::new();
+    let state = AppState::build(config, keys, observer.clone()).expect("build AppState");
+    (spawn(router(state)).await, observer)
 }
 
 async fn spawn(app: Router) -> String {

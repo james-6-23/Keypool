@@ -41,6 +41,37 @@ pub struct ServerStatus {
     pub last_error: Option<String>,
 }
 
+/// Who to blame for a failure. CONTRACT.md §3.1: the UI branches on this, never
+/// on the free-text `error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestOrigin {
+    Upstream,
+    Proxy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorKind {
+    /// No usable key, so the request was never sent. Client gets 503.
+    NoKeys,
+    /// Burned through `retryMax` keys and still failed. Client gets 502.
+    RetriesExhausted,
+    /// Could not reach the upstream at all (DNS/TLS/timeout). Client gets 502.
+    ConnectFailed,
+    /// The upstream returned an error status, which was relayed verbatim.
+    UpstreamStatus,
+}
+
+/// CONTRACT.md §3.1.
+///
+/// The `statusCode` / `clientStatus` split is the point of v2 and is easy to
+/// collapse back by accident: `statusCode` is what the *upstream* said and is
+/// `None` whenever it never answered, while `clientStatus` is what we actually
+/// wrote to the client and always exists. They coincide on a relayed upstream
+/// error and diverge on every proxy-origin one — which is exactly how the UI
+/// tells "your keys ran out" apart from "OpenRouter is down", since both show
+/// the client a 502/503.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLog {
@@ -48,16 +79,55 @@ pub struct RequestLog {
     pub ts: DateTime<Utc>,
     pub endpoint: String,
     pub model: Option<String>,
+    /// The key finally used, or the last one attempted.
     pub key_id: Option<String>,
     pub key_masked: Option<String>,
-    /// `None` when the upstream was never reached (network-level failure).
+    /// Every key tried this request, in order, including the final one.
+    /// `retryCount` alone cannot express *which* keys failed on the way.
+    pub attempted_key_ids: Vec<String>,
+    pub origin: RequestOrigin,
+    /// `None` on success.
+    pub error_kind: Option<ErrorKind>,
+    /// The **upstream's** status. Always `None` when `origin` is `Proxy`.
     pub status_code: Option<u16>,
+    /// What the proxy returned to the **client**. Never absent.
+    pub client_status: u16,
     pub latency_ms: u64,
     pub streamed: bool,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub retry_count: u32,
+    /// Display only. Wording is not stable; never branch on it.
     pub error: Option<String>,
+}
+
+/// CONTRACT.md §3.2. Returned by `keys_add_bulk` (Phase 6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkImportResult {
+    /// Ids of newly added keys, so the UI can highlight and scroll to them.
+    pub added: Vec<String>,
+    pub duplicates_in_paste: usize,
+    pub duplicates_existing: usize,
+    pub invalid: Vec<InvalidKeyLine>,
+}
+
+/// Deliberately carries no key material — see the security callout in
+/// CONTRACT.md §3.2. A near-miss line is usually a truncated or mistyped real
+/// key, so echoing it back would leak key-shaped material into the UI and logs.
+/// Only the position and the reason travel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvalidKeyLine {
+    pub index: usize,
+    pub reason: InvalidKeyReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InvalidKeyReason {
+    BadPrefix,
+    TooShort,
 }
 
 /// `sk-or-v1-abcdef...wxyz` — keeps enough for a human to tell keys apart.
@@ -83,5 +153,64 @@ mod tests {
     #[test]
     fn fully_masks_short_input() {
         assert_eq!(mask_key("short"), "*****");
+    }
+
+    /// `src/lib/ipc/types.ts` is a hand-written mirror, so these strings are the
+    /// actual interface. A rename here is a silent break there.
+    #[test]
+    fn discriminators_serialise_to_the_contract_strings() {
+        assert_eq!(json_of(&RequestOrigin::Upstream), "\"upstream\"");
+        assert_eq!(json_of(&RequestOrigin::Proxy), "\"proxy\"");
+
+        assert_eq!(json_of(&ErrorKind::NoKeys), "\"noKeys\"");
+        assert_eq!(
+            json_of(&ErrorKind::RetriesExhausted),
+            "\"retriesExhausted\""
+        );
+        assert_eq!(json_of(&ErrorKind::ConnectFailed), "\"connectFailed\"");
+        assert_eq!(json_of(&ErrorKind::UpstreamStatus), "\"upstreamStatus\"");
+
+        assert_eq!(json_of(&InvalidKeyReason::BadPrefix), "\"badPrefix\"");
+        assert_eq!(json_of(&InvalidKeyReason::TooShort), "\"tooShort\"");
+
+        // `null`, not an omitted field: the TS type is `ErrorKind | null`.
+        assert_eq!(json_of(&Option::<ErrorKind>::None), "null");
+    }
+
+    fn json_of<T: Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+
+    #[test]
+    fn request_log_uses_camel_case_field_names() {
+        let log = RequestLog {
+            id: "1".into(),
+            ts: DateTime::from_timestamp(0, 0).unwrap(),
+            endpoint: "/v1/messages".into(),
+            model: None,
+            key_id: None,
+            key_masked: None,
+            attempted_key_ids: vec!["a".into(), "b".into()],
+            origin: RequestOrigin::Proxy,
+            error_kind: Some(ErrorKind::NoKeys),
+            status_code: None,
+            client_status: 503,
+            latency_ms: 7,
+            streamed: false,
+            prompt_tokens: None,
+            completion_tokens: None,
+            retry_count: 0,
+            error: Some("no usable API key".into()),
+        };
+        let v: serde_json::Value = serde_json::from_str(&json_of(&log)).unwrap();
+
+        assert_eq!(v["attemptedKeyIds"], serde_json::json!(["a", "b"]));
+        assert_eq!(v["clientStatus"], 503);
+        assert!(v["statusCode"].is_null());
+        assert_eq!(v["origin"], "proxy");
+        assert_eq!(v["errorKind"], "noKeys");
+        // The snake_case originals must not leak through.
+        assert!(v.get("client_status").is_none());
+        assert!(v.get("attempted_key_ids").is_none());
     }
 }

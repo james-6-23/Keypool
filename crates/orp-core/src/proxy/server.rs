@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 use crate::proxy::forward;
 use crate::proxy::keysource::{EnvKeySource, KeySource};
+use crate::proxy::observer::{RequestObserver, TracingObserver};
 use crate::{Config, Error, Result};
 
 /// How long to wait for the TCP+TLS handshake before giving up.
@@ -35,6 +36,10 @@ pub struct AppState {
     /// handlers never learn which one it is. Phase 5 swaps `EnvKeySource` for
     /// the rotating pool here and touches nothing else.
     pub keys: Arc<dyn KeySource>,
+    /// Where finished requests go (CONTRACT.md §3.3). Phase 4 swaps in the
+    /// sqlite store and Phase 8 the Tauri `request:done` emit; like `keys`,
+    /// the handler never learns which is installed.
+    pub observer: Arc<dyn RequestObserver>,
     /// One client for the whole process. `reqwest::Client` is an `Arc` inside,
     /// so cloning is cheap and every clone shares the same connection pool —
     /// building one per request would mean a fresh TLS handshake every time.
@@ -48,10 +53,19 @@ impl AppState {
     }
 
     pub fn with_key_source(config: Config, keys: Arc<dyn KeySource>) -> Result<Self> {
+        Self::build(config, keys, Arc::new(TracingObserver))
+    }
+
+    pub fn build(
+        config: Config,
+        keys: Arc<dyn KeySource>,
+        observer: Arc<dyn RequestObserver>,
+    ) -> Result<Self> {
         Ok(Self {
             config: Arc::new(config),
             started_at: Instant::now(),
             keys,
+            observer,
             http: build_http_client()?,
         })
     }

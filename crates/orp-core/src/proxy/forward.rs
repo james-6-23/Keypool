@@ -46,12 +46,16 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::response::Response;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::proxy::headers;
+use crate::proxy::keysource::KeyLease;
 use crate::proxy::server::AppState;
+use crate::types::{ErrorKind, RequestLog, RequestOrigin};
 
 /// Cap on the buffered request body. CONTRACT.md §2.1 requires buffering the
 /// whole body so a retry can re-send it; buffering without a cap is a one-line
@@ -74,6 +78,10 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     // return below is already shaped for the caller (CONTRACT.md §1).
     let dialect = ErrorDialect::for_path(parts.uri.path());
 
+    // Accumulates the §3.1 record as we go. Every exit path below finishes it,
+    // which is why it is built here rather than at each `return`.
+    let mut rec = Recorder::new(&parts, started);
+
     // CONTRACT.md §2.1, first line of the pseudocode: buffer the body up front.
     // There is no retry yet, but doing it now is the whole point — an axum
     // `Body` is a one-shot stream and cannot be re-sent, whereas `Bytes` clones
@@ -82,12 +90,14 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let body = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(e) => {
-            return error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                dialect,
-                INVALID_REQUEST,
-                format!("could not read the request body (limit {MAX_BODY_BYTES} bytes): {e}"),
-            );
+            let msg =
+                format!("could not read the request body (limit {MAX_BODY_BYTES} bytes): {e}");
+            // A malformed client request never touched the upstream, so it is
+            // proxy-origin like the others. It has no CONTRACT `errorKind` —
+            // §3.1's four kinds are all about reaching the upstream — so the
+            // discriminator stays `None` and `clientStatus` carries the 413.
+            rec.finish_proxy(&state, StatusCode::PAYLOAD_TOO_LARGE, None, &msg);
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, dialect, INVALID_REQUEST, msg);
         }
     };
 
@@ -101,16 +111,28 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         // CONTRACT.md §1 groups "no usable key" with the upstream failures and
         // gives them one pair of `type` strings, so the distinguishing detail
         // lives in the message and the 503 rather than in a bespoke type name.
+        let msg = format!(
+            "no usable API key: set {} to an OpenRouter key",
+            crate::proxy::keysource::EnvKeySource::VAR
+        );
+        rec.finish_proxy(
+            &state,
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(ErrorKind::NoKeys),
+            &msg,
+        );
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             dialect,
             UPSTREAM_ERROR,
-            format!(
-                "no usable API key: set {} to an OpenRouter key",
-                crate::proxy::keysource::EnvKeySource::VAR
-            ),
+            msg,
         );
     };
+
+    // Recorded before the attempt, not after: if the attempt panics or the
+    // client vanishes mid-flight, the key still has to appear in
+    // `attemptedKeyIds`. Phase 5 calls this once per iteration.
+    rec.attempt(&lease);
 
     let out_headers = headers::upstream_request_headers(&parts.headers, &lease.secret);
 
@@ -140,13 +162,17 @@ pub async fn forward(state: AppState, req: Request) -> Response {
             // Phase 5: this is CONTRACT.md §2.2's last row (network timeout /
             // connect failure) — cool the key for 15s and try the next one.
             // With one env key there is nothing to rotate to, so it surfaces.
+            // When Phase 5 gives up after `retryMax` keys, the same 502 goes
+            // out but the kind becomes `RetriesExhausted`.
             tracing::warn!(%url, key = %lease.masked(), error = %e, "upstream request failed");
-            return error_response(
+            let msg = format!("could not reach the upstream: {e}");
+            rec.finish_proxy(
+                &state,
                 StatusCode::BAD_GATEWAY,
-                dialect,
-                UPSTREAM_ERROR,
-                format!("could not reach the upstream: {e}"),
+                Some(ErrorKind::ConnectFailed),
+                &msg,
             );
+            return error_response(StatusCode::BAD_GATEWAY, dialect, UPSTREAM_ERROR, msg);
         }
     };
 
@@ -163,7 +189,135 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         "upstream responded"
     );
 
+    // The upstream answered, so `origin` is `Upstream` and — crucially —
+    // `statusCode` and `clientStatus` are both its status, even when that
+    // status is itself a 502. That is what keeps a real OpenRouter outage
+    // distinguishable from our own inability to reach it.
+    //
+    // Emitted here rather than after the body finishes: for a stream, "the
+    // request is done" would otherwise mean minutes later. Phase 10 needs the
+    // end-of-stream moment for token counts and will have to revisit this.
+    rec.finish_upstream(&state, status, streaming);
+
     relay_response(upstream, streaming, dialect).await
+}
+
+/// Builds the CONTRACT.md §3.1 `RequestLog` for one request.
+///
+/// It exists to keep the `statusCode` / `clientStatus` distinction impossible
+/// to get wrong: there is no constructor that lets you set both freely. A
+/// proxy-origin failure goes through [`Recorder::finish_proxy`], which hard-
+/// codes `statusCode: None` and `origin: Proxy`; an upstream response goes
+/// through [`Recorder::finish_upstream`], which sets both to the same value.
+/// Collapsing the two concepts back together would take a deliberate edit here
+/// rather than an oversight at one of four call sites.
+struct Recorder {
+    id: String,
+    ts: DateTime<Utc>,
+    endpoint: String,
+    started: Instant,
+    attempted_key_ids: Vec<String>,
+    last_key: Option<KeyLease>,
+}
+
+impl Recorder {
+    fn new(parts: &http::request::Parts, started: Instant) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            ts: Utc::now(),
+            endpoint: parts.uri.path().to_string(),
+            started,
+            attempted_key_ids: Vec::new(),
+            last_key: None,
+        }
+    }
+
+    /// Call once per upstream attempt, before the attempt is made.
+    fn attempt(&mut self, lease: &KeyLease) {
+        // An env-var key has no pool id (CONTRACT.md §3.1 types this as
+        // `string[]`, so there is nothing to push until Phase 5 supplies ids).
+        if let Some(id) = &lease.id {
+            self.attempted_key_ids.push(id.clone());
+        }
+        self.last_key = Some(lease.clone());
+    }
+
+    /// The upstream never answered. §1: `statusCode` is null and `origin` is
+    /// `proxy` for every one of these.
+    fn finish_proxy(
+        self,
+        state: &AppState,
+        client_status: StatusCode,
+        kind: Option<ErrorKind>,
+        error: &str,
+    ) {
+        self.emit(
+            state,
+            RequestOrigin::Proxy,
+            kind,
+            None,
+            client_status,
+            false,
+            Some(error.to_string()),
+        );
+    }
+
+    /// The upstream answered. Its status is relayed verbatim, so the two status
+    /// fields agree — including when the upstream itself said 502.
+    fn finish_upstream(self, state: &AppState, status: StatusCode, streamed: bool) {
+        let failed = status.is_client_error() || status.is_server_error();
+        self.emit(
+            state,
+            RequestOrigin::Upstream,
+            failed.then_some(ErrorKind::UpstreamStatus),
+            Some(status),
+            status,
+            streamed,
+            failed.then(|| format!("upstream returned {}", status.as_u16())),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        self,
+        state: &AppState,
+        origin: RequestOrigin,
+        error_kind: Option<ErrorKind>,
+        upstream_status: Option<StatusCode>,
+        client_status: StatusCode,
+        streamed: bool,
+        error: Option<String>,
+    ) {
+        debug_assert!(
+            origin != RequestOrigin::Proxy || upstream_status.is_none(),
+            "CONTRACT.md §1: origin=proxy requires statusCode=null"
+        );
+
+        // Attempts beyond the first. Always 0 until Phase 5 adds the loop.
+        let retry_count = self.attempted_key_ids.len().saturating_sub(1) as u32;
+
+        state.observer.on_request(RequestLog {
+            id: self.id,
+            ts: self.ts,
+            endpoint: self.endpoint,
+            // Phase 10 reads this off the request body; leaving it null is
+            // better than half-parsing a body we promise not to touch.
+            model: None,
+            key_id: self.last_key.as_ref().and_then(|k| k.id.clone()),
+            key_masked: self.last_key.as_ref().map(|k| k.masked()),
+            attempted_key_ids: self.attempted_key_ids,
+            origin,
+            error_kind,
+            status_code: upstream_status.map(|s| s.as_u16()),
+            client_status: client_status.as_u16(),
+            latency_ms: self.started.elapsed().as_millis() as u64,
+            streamed,
+            prompt_tokens: None,
+            completion_tokens: None,
+            retry_count,
+            error,
+        });
+    }
 }
 
 /// One upstream round trip with one key, stopping the instant the response
@@ -284,15 +438,18 @@ impl ErrorDialect {
 /// each family has its own vocabulary — `api_error` is Anthropic's generic
 /// server-side failure, and there is no Anthropic equivalent of the name
 /// CONTRACT.md gives the OpenAI side.
+///
+/// Distinct from [`crate::types::ErrorKind`], which is the §3.1 discriminator
+/// the UI branches on. This one only picks wording inside an error body.
 #[derive(Debug, Clone, Copy)]
-struct ErrorKind {
+struct ErrorTypeNames {
     openai: &'static str,
     anthropic: &'static str,
 }
 
 /// Upstream unreachable, or (Phase 5) retries exhausted. CONTRACT.md §1 spells
 /// both of these strings out.
-const UPSTREAM_ERROR: ErrorKind = ErrorKind {
+const UPSTREAM_ERROR: ErrorTypeNames = ErrorTypeNames {
     openai: "upstream_error",
     anthropic: "api_error",
 };
@@ -300,7 +457,7 @@ const UPSTREAM_ERROR: ErrorKind = ErrorKind {
 /// The client's own request was unusable — we never got as far as the upstream.
 /// Not in CONTRACT.md's table, which only covers upstream-reachability
 /// failures; `invalid_request_error` is the name both families already use.
-const INVALID_REQUEST: ErrorKind = ErrorKind {
+const INVALID_REQUEST: ErrorTypeNames = ErrorTypeNames {
     openai: "invalid_request_error",
     anthropic: "invalid_request_error",
 };
@@ -308,7 +465,7 @@ const INVALID_REQUEST: ErrorKind = ErrorKind {
 fn error_response(
     status: StatusCode,
     dialect: ErrorDialect,
-    kind: ErrorKind,
+    kind: ErrorTypeNames,
     message: impl Into<String>,
 ) -> Response {
     let message = message.into();
