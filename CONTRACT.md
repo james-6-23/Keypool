@@ -349,6 +349,18 @@ export interface RequestStarted {
 > **Phase 10 之前的过渡行为**：两个事件在响应头到达时**连续发出**，`totalMs === latencyMs`，
 > `streamTruncated` 永不出现。前端现在就要按最终形态写，不要依赖这个过渡行为。
 
+> ### ⚠️ `request:done` 可能没有配对的 `request:started`
+>
+> `request:started` 只在**上游响应头到达时**才发——因为 `keyId`、`keyMasked`、`streamed`
+> 在那之前根本不可知，提前发就只能填假值。
+>
+> 所以三种 proxy-origin 失败（`noKeys`、`connectFailed`、`badRequest`）**只会发
+> `request:done`，没有前导的 `started`**。
+>
+> **前端必须实现「收到 done 但没有对应的进行中行」这条路径**，直接插入一行已完成记录。
+> 如果只写了「started 插入 → done 补全」，这三种失败会被静默丢弃——而它们恰恰是
+> 「你的 key 全废了」「连不上 OpenRouter」这类用户最需要看见的失败。
+
 > **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**
 > 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。
 > 没有逐个 emit，前端就只能挂一个几分钟的不透明转圈，这是不可接受的体验。
