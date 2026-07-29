@@ -10,6 +10,7 @@
  */
 
 import {
+  Ban,
   CloudOff,
   FileWarning,
   KeyRound,
@@ -77,11 +78,12 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
       'The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending.',
     tone: 'proxy',
   },
+  // Only used for the 404 flavour; 405 is handled by presentationFor below.
   notRouted: {
     icon: SignpostBig,
     label: 'No route',
     explanation:
-      'This path and method are not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with.',
+      'This path is not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with.',
     tone: 'client',
   },
   streamTruncated: {
@@ -92,6 +94,30 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
     tone: 'upstream',
   },
 };
+
+/**
+ * 405 shares `errorKind: 'notRouted'` with 404 but is a different user error,
+ * and §1 requires showing them apart. A 404 means the path is wrong. A 405
+ * means the path is *perfect* and only the verb is wrong — which is the
+ * crueller mistake, because the URL reads as correct and gives the user no
+ * signal at all. Rendering both as "No route" would send them re-checking the
+ * one part of their config that is already right.
+ */
+const METHOD_NOT_ALLOWED: KindPresentation = {
+  icon: Ban,
+  label: 'Bad method',
+  explanation:
+    'The path is correct — only the HTTP method is wrong, so nothing here is a key or upstream problem. /v1/models is a GET; /v1/chat/completions and /v1/messages are POST. The URL looking right is exactly why this one is confusing.',
+  tone: 'client',
+};
+
+export function presentationFor(log: RequestLog): KindPresentation | null {
+  if (log.errorKind === null) return null;
+  if (log.errorKind === 'notRouted' && log.clientStatus === 405) {
+    return METHOD_NOT_ALLOWED;
+  }
+  return PRESENTATION[log.errorKind];
+}
 
 export function failureLabel(kind: ErrorKind): string | null {
   return kind === null ? null : PRESENTATION[kind].label;
@@ -112,9 +138,13 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
     );
   }
 
-  const presentation = PRESENTATION[errorKind];
+  const presentation = presentationFor(log) as KindPresentation;
   const Icon = presentation.icon;
   const clientFault = presentation.tone === 'client';
+  // §1: a relayed upstream error can carry a whole burned retry chain. "Tried
+  // 3 keys, all rate-limited" is strictly more useful than the 502 this used
+  // to be synthesised into.
+  const burned = log.attemptedKeyIds.length;
 
   // Headline names who has to act. `notRouted` has origin 'proxy' but calling
   // it a proxy-side failure would point the user at the wrong thing entirely.
@@ -165,11 +195,16 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
         <p className="leading-relaxed text-muted-foreground">
           {presentation.explanation}
         </p>
+        {burned > 1 && (
+          <p className="mt-1 font-medium">
+            Tried {burned} keys before this — all failed the same way.
+          </p>
+        )}
         <p className="mt-1 leading-relaxed text-muted-foreground">
           Client received {clientStatus}.{' '}
           {statusCode === null
             ? 'Upstream never responded.'
-            : `Upstream returned ${statusCode}.`}
+            : `Upstream returned ${statusCode}, relayed as-is.`}
         </p>
       </TooltipContent>
     </Tooltip>
@@ -178,10 +213,10 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
 
 /** Compact origin tag for the Logs table. */
 export function OriginTag({ log }: { log: RequestLog }) {
-  if (log.errorKind === null) {
+  const presentation = presentationFor(log);
+  if (presentation === null) {
     return <span className="text-muted-foreground">—</span>;
   }
-  const presentation = PRESENTATION[log.errorKind];
   return (
     <span
       className={cn(

@@ -276,6 +276,96 @@ describe('mock ipc', () => {
     expect(errors.total).toBe(items.length);
   });
 
+  it('filters by errorKind — the axis endpoint cannot express', async () => {
+    const sample = bigSample();
+    const { items, total } = await sample.logsList({
+      limit: 5000,
+      errorKind: 'notRouted',
+    });
+    expect(items.length).toBeGreaterThan(0);
+    expect(total).toBe(items.length);
+    expect(items.every((l) => l.errorKind === 'notRouted')).toBe(true);
+  });
+
+  it('treats errorKind: null as "successes only", not "unset"', async () => {
+    const sample = bigSample();
+    const all = await sample.logsList({ limit: 5000 });
+    const ok = await sample.logsList({ limit: 5000, errorKind: null });
+    expect(ok.items.length).toBeGreaterThan(0);
+    expect(ok.items.every((l) => l.errorKind === null)).toBe(true);
+    // Must genuinely narrow — if `null` were read as "no filter" these match.
+    expect(ok.total).toBeLessThan(all.total);
+  });
+
+  it('paginates correctly under an errorKind filter', async () => {
+    const sample = bigSample();
+    const seen: string[] = [];
+    let before: string | undefined;
+    for (let guard = 0; guard < 200; guard += 1) {
+      const page: LogsListResult = await sample.logsList({
+        limit: 5,
+        errorKind: 'notRouted',
+        before,
+      });
+      expect(page.items.every((l) => l.errorKind === 'notRouted')).toBe(true);
+      seen.push(...page.items.map((l) => l.id));
+      if (page.nextBefore === null) break;
+      before = page.nextBefore;
+    }
+    const { total } = await sample.logsList({
+      limit: 5000,
+      errorKind: 'notRouted',
+    });
+    expect(seen).toHaveLength(total);
+    expect(new Set(seen).size).toBe(total);
+  });
+
+  it('relays a real upstream status when retries burn keys (§1)', async () => {
+    // v3.4: three rate-limited keys produce a genuine 429, not a synthesised
+    // 502. A 429 tells a client to back off; a 502 only says "gateway broken".
+    const { items } = await bigSample().logsList({ limit: 5000 });
+    const relayed = items.filter(
+      (l) => l.errorKind === 'upstreamStatus' && l.attemptedKeyIds.length > 1,
+    );
+    expect(relayed.length).toBeGreaterThan(0);
+    for (const log of relayed) {
+      expect(log.origin).toBe('upstream');
+      // Honest: we really did receive this response.
+      expect(log.statusCode).not.toBeNull();
+      expect(log.statusCode).toBe(log.clientStatus);
+      // The burn survives, which is what makes this better than a 502.
+      expect(log.retryCount).toBeGreaterThan(0);
+    }
+  });
+
+  it('reserves retriesExhausted for attempts that never got a head', async () => {
+    const { items } = await bigSample().logsList({ limit: 5000 });
+    const exhausted = items.filter((l) => l.errorKind === 'retriesExhausted');
+    expect(exhausted.length).toBeGreaterThan(0);
+    for (const log of exhausted) {
+      // Had any attempt reached a head, we would have relayed it instead.
+      expect(log.statusCode).toBeNull();
+      expect(log.origin).toBe('proxy');
+      // More than one attempt — a single failure is connectFailed.
+      expect(log.attemptedKeyIds.length).toBeGreaterThan(1);
+    }
+  });
+
+  it('distinguishes 404 from 405 within notRouted', async () => {
+    const { items } = await bigSample().logsList({
+      limit: 5000,
+      errorKind: 'notRouted',
+    });
+    const statuses = new Set(items.map((l) => l.clientStatus));
+    // Both flavours must occur — the UI has to render them differently.
+    expect(statuses.has(404)).toBe(true);
+    expect(statuses.has(405)).toBe(true);
+    // 405 is the case where the path is right and only the verb is wrong.
+    for (const log of items.filter((l) => l.clientStatus === 405)) {
+      expect(isKnownEndpoint(log.endpoint)).toBe(true);
+    }
+  });
+
   it('records totalMs, equal to latencyMs before Phase 10', async () => {
     const { items } = await ipc.logsList({ limit: 500 });
     expect(items.length).toBeGreaterThan(0);

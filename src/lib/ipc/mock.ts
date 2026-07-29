@@ -522,15 +522,29 @@ function buildSeedLogs(
       errorKind = f.errorKind;
       error = f.error;
       retryCount = randomInt(rng, 0, 2);
+    } else if (roll < 0.945) {
+      // §1 retry-exhaustion relay: every key was rate-limited, but we DID get
+      // real responses, so the last one is forwarded verbatim rather than
+      // replaced by a synthetic 502. The burn survives in retryCount /
+      // attemptedKeyIds, which says more than a 502 ever could.
+      statusCode = 429;
+      clientStatus = 429;
+      origin = 'upstream';
+      errorKind = 'upstreamStatus';
+      error = RATE_LIMIT_ERROR;
+      retryCount = 3;
     } else if (roll < 0.96) {
-      // Proxy could not reach upstream. §1: statusCode null, client gets 502.
+      // A single attempt that never reached a head — connectFailed, not
+      // retriesExhausted, which requires more than one try (§1).
       statusCode = null;
       clientStatus = 502;
       origin = 'proxy';
       errorKind = 'connectFailed';
       error = CONNECT_ERROR;
-      retryCount = randomInt(rng, 1, 3);
+      retryCount = 1;
     } else if (roll < 0.965) {
+      // Several attempts, none of which reached a response head. Only here is
+      // `statusCode: null` honest.
       statusCode = null;
       clientStatus = 502;
       origin = 'proxy';
@@ -824,6 +838,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     let origin: RequestOrigin;
     let errorKind: ErrorKind;
     let error: string | null;
+    /** Set when the request chewed through several keys before finishing. */
+    let burnedAllKeys = false;
 
     if (roll < 0.8) {
       statusCode = 200;
@@ -839,7 +855,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       origin = 'upstream';
       errorKind = 'streamTruncated';
       error = TRUNCATED_ERROR;
-    } else if (roll < 0.94) {
+    } else if (roll < 0.92) {
       const code = pick(rng, [429, 402, 401, 403, 502, 503]);
       const f = upstreamFailure(code);
       statusCode = code;
@@ -847,19 +863,36 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       origin = f.origin;
       errorKind = f.errorKind;
       error = f.error;
+    } else if (roll < 0.95) {
+      // §1: every key rate-limited, but real responses came back, so relay the
+      // last one rather than synthesising a 502.
+      statusCode = 429;
+      clientStatus = 429;
+      origin = 'upstream';
+      errorKind = 'upstreamStatus';
+      error = RATE_LIMIT_ERROR;
+      burnedAllKeys = true;
     } else {
       statusCode = null;
       clientStatus = 502;
       origin = 'proxy';
-      errorKind = rng() > 0.5 ? 'connectFailed' : 'retriesExhausted';
-      error = errorKind === 'connectFailed' ? CONNECT_ERROR : RETRIES_ERROR;
+      // retriesExhausted needs MORE than one attempt with no head at all;
+      // a single failed attempt is connectFailed (§1).
+      const many = rng() > 0.5;
+      errorKind = many ? 'retriesExhausted' : 'connectFailed';
+      error = many ? RETRIES_ERROR : CONNECT_ERROR;
+      burnedAllKeys = many;
     }
 
     const ok = errorKind === null;
     const truncated = errorKind === 'streamTruncated';
     /** A head arrived iff upstream actually answered. Gates request:started. */
     const gotHead = statusCode !== null;
-    const retryCount = ok ? 0 : randomInt(rng, 0, 2);
+    const retryCount = burnedAllKeys
+      ? Math.min(3, Math.max(2, usable.length))
+      : ok
+        ? 0
+        : randomInt(rng, 0, 1);
     const latencyMs =
       ok || truncated ? randomInt(rng, 180, 3800) : randomInt(rng, 40, 800);
     const streamed = (ok || truncated) && !isModels && rng() > 0.4;
@@ -1191,6 +1224,11 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       let filtered = logs;
       if (args.endpoint !== undefined) {
         filtered = filtered.filter((l) => l.endpoint === args.endpoint);
+      }
+      // §3.2: the correct axis for isolating one failure kind. Presence is
+      // what matters, not truthiness — `errorKind: null` selects successes.
+      if ('errorKind' in args) {
+        filtered = filtered.filter((l) => l.errorKind === args.errorKind);
       }
       if (args.onlyErrors === true) {
         filtered = filtered.filter(isErrorLog);

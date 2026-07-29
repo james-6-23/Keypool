@@ -75,11 +75,27 @@ export type RequestOrigin = 'upstream' | 'proxy';
 export type ErrorKind =
   /** No key at all was obtained; the request never went out. Client gets 503. */
   | 'noKeys'
-  /** Tried at least once; attempts or time budget ran out. Client gets 502. */
+  /**
+   * Tried more than once and NO attempt ever reached a response head — every
+   * one was a connection failure, or the wall-clock budget ran out. Client
+   * gets 502 and `statusCode: null` is honest.
+   *
+   * Narrower than it sounds (§1): if any attempt DID reach a head, the proxy
+   * relays that real response instead, so the row is `upstreamStatus`. A
+   * single failed attempt is `connectFailed`, not this.
+   */
   | 'retriesExhausted'
-  /** Could not reach upstream (DNS/TLS/timeout). Client gets 502. */
+  /** Could not reach upstream (DNS/TLS/timeout) on a single attempt. */
   | 'connectFailed'
-  /** Upstream returned an error code; passed through untouched. */
+  /**
+   * Upstream returned an error code and it was passed through untouched.
+   *
+   * Also covers retry exhaustion where at least one attempt got a response:
+   * relaying the real 429 beats synthesising a 502, because a client knows
+   * how to back off on a 429 and can only treat a 502 as a broken gateway.
+   * The burn is not lost — it is in `retryCount` / `attemptedKeyIds`, so the
+   * UI can say "tried 3 keys, all rate-limited".
+   */
   | 'upstreamStatus'
   /** The proxy rejected the request itself (oversized body etc). */
   | 'badRequest'
@@ -252,6 +268,14 @@ export type LogsListArgs = {
   before?: string;
   /** Matched against `RequestLog.endpoint`, which is a bare string. */
   endpoint?: string;
+  /**
+   * The correct axis for filtering by failure (§3.2). Do NOT simulate this
+   * with `endpoint`: that is exact-match, so "any path that is NOT one of our
+   * three routes" has no query form — and that is exactly what a user drowning
+   * in 404s needs. Client-side filtering of an already-fetched page is also
+   * wrong: it miscounts `total` and breaks pagination.
+   */
+  errorKind?: ErrorKind;
   onlyErrors?: boolean;
 };
 

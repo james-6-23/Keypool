@@ -22,23 +22,36 @@ import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
 import { isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
-import type { LogsListArgs } from '@/lib/ipc';
+import type { ErrorKind, LogsListArgs } from '@/lib/ipc';
 
 const PAGE_SIZE = 50;
 
-/**
- * `endpoint` filters by exact match, so "any path that is NOT one of ours"
- * cannot be expressed as a query — see the note in the report. The dropdown
- * therefore offers only the three real routes; unrouted paths are made
- * unmistakable in the table instead, and the errors-only toggle surfaces them.
- */
 const ENDPOINT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'all', label: 'All endpoints' },
   ...KNOWN_ENDPOINTS.map((e) => ({ value: e, label: e })),
 ];
 
+/**
+ * Filtering by failure kind (§3.2, v3.5). This is the axis that makes "show me
+ * only the routing misses" expressible at all: `endpoint` is exact-match, so
+ * "any path that is NOT one of our three" has no query form — and isolating
+ * those is precisely what a user drowning in 404s needs.
+ */
+const ERROR_KIND_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'all', label: 'Any outcome' },
+  { value: 'success', label: 'Successes only' },
+  { value: 'notRouted', label: 'Routing misses' },
+  { value: 'upstreamStatus', label: 'Upstream errors' },
+  { value: 'noKeys', label: 'No usable key' },
+  { value: 'connectFailed', label: 'Upstream unreachable' },
+  { value: 'retriesExhausted', label: 'Retries exhausted' },
+  { value: 'streamTruncated', label: 'Streams cut off' },
+  { value: 'badRequest', label: 'Rejected by proxy' },
+];
+
 export function LogsScreen() {
   const [endpoint, setEndpoint] = useState<string>('all');
+  const [errorKind, setErrorKind] = useState<string>('all');
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
@@ -61,9 +74,15 @@ export function LogsScreen() {
     const cursor = cursors[pageIndex];
     if (cursor !== undefined) base.before = cursor;
     if (endpoint !== 'all') base.endpoint = endpoint;
+    if (errorKind === 'success') {
+      // `null` is a real value on this axis, not "unset" — it selects successes.
+      base.errorKind = null;
+    } else if (errorKind !== 'all') {
+      base.errorKind = errorKind as Exclude<ErrorKind, null>;
+    }
     if (onlyErrors) base.onlyErrors = true;
     return base;
-  }, [cursors, pageIndex, endpoint, onlyErrors]);
+  }, [cursors, pageIndex, endpoint, errorKind, onlyErrors]);
 
   const logs = useLogs(args, refreshToken);
 
@@ -107,6 +126,25 @@ export function LogsScreen() {
             {ENDPOINT_OPTIONS.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 <span className="font-mono text-xs">{option.label}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={errorKind}
+          onValueChange={(v) => {
+            resetToFirstPage();
+            setErrorKind(v);
+          }}
+        >
+          <SelectTrigger className="w-48" aria-label="Filter by outcome">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {ERROR_KIND_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
               </SelectItem>
             ))}
           </SelectContent>
