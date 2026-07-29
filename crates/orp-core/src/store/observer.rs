@@ -44,6 +44,7 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             ts: Utc::now(),
             endpoint: "/v1/messages".into(),
+            method: "POST".into(),
             model: None,
             key_id: None,
             key_masked: None,

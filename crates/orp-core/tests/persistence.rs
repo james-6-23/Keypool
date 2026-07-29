@@ -197,40 +197,121 @@ async fn a_parked_key_stays_parked_across_a_restart() {
 }
 
 #[tokio::test]
-async fn router_rejections_are_not_logged() {
-    // Documents a real observability gap rather than asserting it is desirable.
-    //
-    // A 404 (unknown path) or 405 (right path, wrong method) is produced by
-    // axum's router before `forward` runs, so no `RequestLog` exists and
-    // nothing appears in the dashboard. A misconfigured client hammering
-    // `POST /v1/models` would look, from the UI, like no traffic at all.
-    //
-    // Defensible for now — these never touch a key or the upstream, and Phase
-    // 4's job is proxied requests. Flagged because "the log is empty" is a
-    // confusing thing for a user to debug.
+async fn router_rejections_are_logged_as_not_routed() {
+    // CONTRACT.md §3.1 `notRouted`. This inverts the Phase 4 behaviour, and the
+    // reason is the user it affects: base-URL confusion (`/api` vs `/api/v1`,
+    // or a client that appends its own `/v1`) produces a stream of 404s that
+    // the router rejects before any forwarding. Unlogged, the dashboard reads
+    // as "no traffic" when the truth is "traffic is arriving and bouncing" —
+    // and those two send a user in opposite directions.
     let mock = MockUpstream::start(Behavior::Echo).await;
     let store = Store::open(temp_db()).unwrap();
     store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
     let proxy = start_proxy_with_store(&mock.base, store.clone()).await;
 
-    let wrong_method = client()
+    // Wrong path — the classic "forgot /v1" or "doubled /v1" mistake.
+    let unknown = client()
+        .post(format!("{proxy}/v1/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+
+    // Right path, wrong verb. The nastier one: the URL looks correct.
+    let wrong_verb = client()
         .post(format!("{proxy}/v1/models"))
         .body("{}")
         .send()
         .await
         .unwrap();
-    assert_eq!(wrong_method.status(), 405);
+    assert_eq!(wrong_verb.status(), 405);
 
-    let unknown_path = client()
+    let logs = page(&store);
+    assert_eq!(logs.len(), 2, "router rejections must be logged");
+
+    // Newest first.
+    let m405 = &logs[0];
+    let m404 = &logs[1];
+
+    assert_eq!(m404.endpoint, "/v1/completions");
+    assert_eq!(m404.method, "POST");
+    assert_eq!(m404.client_status, 404);
+    assert_eq!(m405.endpoint, "/v1/models");
+    assert_eq!(m405.method, "POST");
+    assert_eq!(m405.client_status, 405);
+
+    for log in [m404, m405] {
+        assert_eq!(log.error_kind, Some(ErrorKind::NotRouted));
+        assert_eq!(log.origin, RequestOrigin::Proxy);
+        assert_eq!(log.status_code, None, "the upstream was never asked");
+        assert!(log.attempted_key_ids.is_empty(), "no key may be consumed");
+    }
+
+    // Nothing went upstream and no key was charged.
+    assert!(mock.requests().is_empty());
+    assert_eq!(store.keys_list().unwrap()[0].total_requests, 0);
+}
+
+#[tokio::test]
+async fn a_not_routed_error_body_matches_the_route_family() {
+    // A 405 on /v1/messages must still be Anthropic-shaped, or Claude Code
+    // renders garbage over the top of an already-confusing misconfiguration.
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+    let proxy = start_proxy_with_store(&mock.base, store).await;
+
+    let anthropic: serde_json::Value = client()
+        .get(format!("{proxy}/v1/messages"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(anthropic["type"], "error");
+    assert_eq!(anthropic["error"]["type"], "invalid_request_error");
+
+    let openai: serde_json::Value = client()
         .post(format!("{proxy}/v1/embeddings"))
         .body("{}")
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(unknown_path.status(), 404);
+    assert_eq!(openai["error"]["type"], "invalid_request_error");
+    assert!(openai.get("type").is_none());
+}
 
-    assert!(page(&store).is_empty(), "router rejections produced a log");
-    assert!(mock.requests().is_empty());
+#[tokio::test]
+async fn a_routed_request_produces_exactly_one_log() {
+    // The fallback must not double-count anything the router did match.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: "{}".into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+    let proxy = start_proxy_with_store(&mock.base, store.clone()).await;
+
+    client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    client()
+        .get(format!("{proxy}/health"))
+        .send()
+        .await
+        .unwrap();
+
+    let logs = page(&store);
+    assert_eq!(logs.len(), 1, "/health must not be logged as a request");
+    assert_eq!(logs[0].error_kind, None);
 }
 
 #[tokio::test]

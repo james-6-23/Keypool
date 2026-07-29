@@ -206,6 +206,57 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     relay_response(upstream, streaming, dialect).await
 }
 
+/// CONTRACT.md §3.1 `notRouted`: record a request the router refused, then
+/// answer in the caller's own error dialect.
+///
+/// Lives here rather than in `server.rs` only because `ErrorDialect` and
+/// `error_response` do. It touches no key and no upstream, and it never calls
+/// into the forwarding path.
+pub(crate) fn log_not_routed(
+    state: &AppState,
+    req: &Request,
+    client_status: StatusCode,
+) -> Response {
+    let endpoint = req.uri().path().to_string();
+    let method = req.method().to_string();
+    let dialect = ErrorDialect::for_path(&endpoint);
+
+    let message = format!(
+        "{method} {endpoint} is not a route this proxy serves. Point your client \
+         at http://127.0.0.1:{}/v1 for OpenAI-format tools, or at \
+         http://127.0.0.1:{} for Claude Code.",
+        state.config.port, state.config.port
+    );
+
+    tracing::warn!(%method, %endpoint, status = client_status.as_u16(), "request not routed");
+
+    state.observer.on_request(RequestLog {
+        id: Uuid::new_v4().to_string(),
+        ts: Utc::now(),
+        endpoint,
+        method,
+        model: None,
+        key_id: None,
+        key_masked: None,
+        attempted_key_ids: Vec::new(),
+        origin: RequestOrigin::Proxy,
+        error_kind: Some(ErrorKind::NotRouted),
+        // Nothing was asked of the upstream, so there is no upstream status.
+        status_code: None,
+        client_status: client_status.as_u16(),
+        // Rejected before any work; a duration here would be noise.
+        latency_ms: 0,
+        total_ms: 0,
+        streamed: false,
+        prompt_tokens: None,
+        completion_tokens: None,
+        retry_count: 0,
+        error: Some(message.clone()),
+    });
+
+    error_response(client_status, dialect, INVALID_REQUEST, message)
+}
+
 /// Builds the CONTRACT.md §3.1 `RequestLog` for one request.
 ///
 /// It exists to keep the `statusCode` / `clientStatus` distinction impossible
@@ -219,6 +270,7 @@ struct Recorder {
     id: String,
     ts: DateTime<Utc>,
     endpoint: String,
+    method: String,
     started: Instant,
     attempted_key_ids: Vec<String>,
     last_key: Option<KeyLease>,
@@ -230,6 +282,7 @@ impl Recorder {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now(),
             endpoint: parts.uri.path().to_string(),
+            method: parts.method.to_string(),
             started,
             attempted_key_ids: Vec::new(),
             last_key: None,
@@ -278,6 +331,7 @@ impl Recorder {
             id: self.id.clone(),
             ts: self.ts,
             endpoint: self.endpoint.clone(),
+            method: self.method.clone(),
             model: None,
             key_id: self.last_key.as_ref().and_then(|k| k.id.clone()),
             key_masked: self.last_key.as_ref().map(|k| k.masked()),
@@ -323,6 +377,7 @@ impl Recorder {
             id: self.id,
             ts: self.ts,
             endpoint: self.endpoint,
+            method: self.method,
             // Phase 10 reads this off the request body; leaving it null is
             // better than half-parsing a body we promise not to touch.
             model: None,

@@ -84,6 +84,12 @@ const MIGRATIONS: &[&str] = &[
     -- Matches the cursor ordering in `logs_list` exactly; see `logs.rs`.
     CREATE INDEX idx_requests_ts ON requests (ts DESC, id DESC);
     "#,
+    // v2 — contract v3.3. `method` is needed to tell a 405 from a 404, and
+    // router rejections now produce rows too. Existing rows predate the column;
+    // the default keeps them readable rather than forcing a backfill guess.
+    r#"
+    ALTER TABLE requests ADD COLUMN method TEXT NOT NULL DEFAULT '';
+    "#,
 ];
 
 #[derive(Clone)]

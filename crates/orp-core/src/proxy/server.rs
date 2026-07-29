@@ -14,6 +14,7 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use http::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -109,7 +110,29 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/chat/completions", post(proxy))
         .route("/v1/messages", post(proxy))
         .route("/v1/models", get(proxy))
+        // CONTRACT.md §3.1 `notRouted`. Anything the routes above did not
+        // match lands here — a wrong path, or a right path with the wrong
+        // method, which axum would otherwise turn into a bare 404/405 that
+        // never reaches `forward` and so never appears in the log.
+        //
+        // Deliberately a fallback rather than a change to the forwarding core:
+        // these requests touch neither a key nor the upstream, and `forward`
+        // should not grow a branch for traffic it does not forward.
+        .fallback(unknown_path)
+        .method_not_allowed_fallback(wrong_method)
         .with_state(state)
+}
+
+/// Both rejections share one `errorKind`, but not one status: they are
+/// different user mistakes — unknown path versus right path with the wrong
+/// verb — and the second is the more confusing, because the URL looks correct.
+/// The distinction survives in `client_status` and `method`.
+async fn unknown_path(State(state): State<AppState>, req: Request) -> Response {
+    forward::log_not_routed(&state, &req, StatusCode::NOT_FOUND)
+}
+
+async fn wrong_method(State(state): State<AppState>, req: Request) -> Response {
+    forward::log_not_routed(&state, &req, StatusCode::METHOD_NOT_ALLOWED)
 }
 
 /// One handler for all three routes. Not a stub to be specialised later — the

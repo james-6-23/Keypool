@@ -6,11 +6,47 @@ use super::{decode_ts, encode_ts, Store};
 use crate::types::{ErrorKind, RequestLog, RequestOrigin};
 use crate::{Error, Result};
 
+/// Opaque page cursor over `(ts, id)`.
+///
+/// Hex rather than the raw `"{ts}|{id}"` so that "opaque" is enforced rather
+/// than requested: anything hand-built fails to decode instead of paging
+/// subtly wrong. The backend is free to change this encoding at any time,
+/// which is exactly what CONTRACT.md §3.2 promises.
+fn encode_cursor(ts: chrono::DateTime<chrono::Utc>, id: &str) -> String {
+    let raw = format!("{}|{}", encode_ts(ts), id);
+    raw.bytes().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
+}
+
+fn decode_cursor(cursor: &str) -> Result<(String, String)> {
+    let bad = || {
+        Error::Config(
+            "invalid page cursor: pass back the `nextBefore` you were given, \
+             unmodified — it is not a timestamp"
+                .to_string(),
+        )
+    };
+    if !cursor.len().is_multiple_of(2) {
+        return Err(bad());
+    }
+    let bytes: std::result::Result<Vec<u8>, _> = (0..cursor.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&cursor[i..i + 2], 16))
+        .collect();
+    let raw = String::from_utf8(bytes.map_err(|_| bad())?).map_err(|_| bad())?;
+    let (ts, id) = raw.split_once('|').ok_or_else(bad)?;
+    Ok((ts.to_string(), id.to_string()))
+}
+
 /// CONTRACT.md §3.2 `logs_list` parameters.
 #[derive(Debug, Clone, Default)]
 pub struct LogQuery {
     pub limit: usize,
-    /// The `ts` of the last row of the previous page; omitted for page one.
+    /// The previous page's `next_before`, passed back verbatim. Omitted for
+    /// page one. Opaque — never construct or parse one.
     pub before: Option<String>,
     pub endpoint: Option<String>,
     pub only_errors: bool,
@@ -47,6 +83,7 @@ fn error_kind_to_str(k: ErrorKind) -> &'static str {
         ErrorKind::UpstreamStatus => "upstreamStatus",
         ErrorKind::BadRequest => "badRequest",
         ErrorKind::StreamTruncated => "streamTruncated",
+        ErrorKind::NotRouted => "notRouted",
     }
 }
 
@@ -58,13 +95,14 @@ fn error_kind_from_str(s: &str) -> Result<ErrorKind> {
         "upstreamStatus" => ErrorKind::UpstreamStatus,
         "badRequest" => ErrorKind::BadRequest,
         "streamTruncated" => ErrorKind::StreamTruncated,
+        "notRouted" => ErrorKind::NotRouted,
         other => return Err(Error::Config(format!("unknown error kind {other:?}"))),
     })
 }
 
 const COLUMNS: &str = "id, ts, endpoint, model, key_id, key_masked, attempted_key_ids, origin, \
                        error_kind, status_code, client_status, latency_ms, total_ms, streamed, \
-                       prompt_tokens, completion_tokens, retry_count, error";
+                       prompt_tokens, completion_tokens, retry_count, error, method";
 
 fn row_to_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
     let conv = |e: Error| {
@@ -101,6 +139,7 @@ fn row_to_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
         completion_tokens: row.get::<_, Option<i64>>(15)?.map(|v| v as u64),
         retry_count: row.get::<_, i64>(16)? as u32,
         error: row.get(17)?,
+        method: row.get(18)?,
     })
 }
 
@@ -113,7 +152,7 @@ impl Store {
             conn.execute(
                 &format!(
                     "INSERT INTO requests ({COLUMNS}) VALUES \
-                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
                 ),
                 rusqlite::params![
                     &log.id,
@@ -135,6 +174,7 @@ impl Store {
                     log.completion_tokens.map(|v| v as i64),
                     log.retry_count as i64,
                     &log.error,
+                    &log.method,
                 ],
             )?;
         }
@@ -146,15 +186,17 @@ impl Store {
         Ok(())
     }
 
-    /// Newest first, paged by cursor rather than offset.
+    /// Newest first, paged by an **opaque** cursor rather than offset.
     ///
-    /// `before` is compared as a **string** against the stored `ts`, which is
-    /// only correct because [`encode_ts`] emits fixed-width RFC3339. The
-    /// comparison is strict (`<`), so two rows sharing a timestamp to the
-    /// nanosecond would straddle a page boundary and the second would be
-    /// skipped. With nanosecond precision on a personal proxy that is not
-    /// reachable in practice — but it is why the timestamp format is not free
-    /// to change, and why a truncated `ts` would silently start losing rows.
+    /// The cursor encodes `(ts, id)`, not `ts` alone. Paging on the timestamp
+    /// by itself is subtly wrong: two rows sharing a timestamp straddle a page
+    /// boundary and the second is silently skipped. Contract v3.3 made `before`
+    /// opaque precisely so this could be fixed without another round trip.
+    ///
+    /// It is hex-encoded to make that opacity real. A caller who ignores the
+    /// contract and passes a raw timestamp gets a loud decode error instead of
+    /// quietly wrong pages — which is the whole point, since the failure it
+    /// replaces was invisible.
     pub fn logs_list(&self, q: &LogQuery) -> Result<LogPage> {
         let mut filters = Vec::new();
         let mut args: Vec<SqlValue> = Vec::new();
@@ -189,8 +231,19 @@ impl Store {
 
         let mut page_filters = filters;
         if let Some(before) = &q.before {
-            page_filters.push(format!("ts < ?{}", args.len() + 1));
-            args.push(SqlValue::Text(before.clone()));
+            let (ts, id) = decode_cursor(before)?;
+            // Row-value comparison written out longhand: strictly older, or the
+            // same instant with a smaller id. This is what closes the
+            // same-timestamp gap that a bare `ts <` leaves open, and it matches
+            // the `(ts DESC, id DESC)` index.
+            page_filters.push(format!(
+                "(ts < ?{} OR (ts = ?{} AND id < ?{}))",
+                args.len() + 1,
+                args.len() + 1,
+                args.len() + 2
+            ));
+            args.push(SqlValue::Text(ts));
+            args.push(SqlValue::Text(id));
         }
         let page_where = if page_filters.is_empty() {
             String::new()
@@ -214,7 +267,7 @@ impl Store {
         // A short page means the end; handing back a cursor would invite one
         // more round trip that returns nothing.
         let next_before = if items.len() == q.limit {
-            items.last().map(|l| encode_ts(l.ts))
+            items.last().map(|l| encode_cursor(l.ts, &l.id))
         } else {
             None
         };
@@ -237,6 +290,7 @@ mod tests {
             id: uuid::Uuid::new_v4().to_string(),
             ts: Utc.timestamp_opt(secs, 0).unwrap(),
             endpoint: endpoint.to_string(),
+            method: "POST".into(),
             model: None,
             key_id: None,
             key_masked: None,
@@ -361,6 +415,68 @@ mod tests {
         assert_eq!(seen.len(), 25, "cursor paging lost or repeated rows");
         let unique: std::collections::HashSet<_> = seen.iter().collect();
         assert_eq!(unique.len(), 25);
+    }
+
+    #[test]
+    fn same_timestamp_rows_do_not_straddle_a_page_boundary() {
+        // The bug the opaque cursor exists to kill. Five rows share one
+        // timestamp to the nanosecond; paging on `ts` alone with a strict `<`
+        // would drop every row after the first page's boundary.
+        let s = store();
+        for _ in 0..5 {
+            s.log_request(&log_at(1_700_000_000, "/v1/models", None))
+                .unwrap();
+        }
+
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let page = s
+                .logs_list(&LogQuery {
+                    limit: 2,
+                    before: before.clone(),
+                    ..Default::default()
+                })
+                .unwrap();
+            seen.extend(page.items.iter().map(|l| l.id.clone()));
+            match page.next_before {
+                Some(c) => before = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 5, "rows sharing a timestamp were skipped");
+        assert_eq!(
+            seen.iter().collect::<std::collections::HashSet<_>>().len(),
+            5,
+            "rows sharing a timestamp were repeated"
+        );
+    }
+
+    #[test]
+    fn a_hand_built_cursor_is_rejected_loudly() {
+        // The frontend used to be told to pass a `ts`. If anyone still does,
+        // they get an error rather than silently wrong pages.
+        let s = store();
+        s.log_request(&log_at(1, "/v1/models", None)).unwrap();
+        let err = s
+            .logs_list(&LogQuery {
+                limit: 10,
+                before: Some("2026-07-29T06:05:45.979609000Z".into()),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a timestamp"), "{err}");
+    }
+
+    #[test]
+    fn cursors_round_trip_and_are_not_readable_as_timestamps() {
+        let ts = Utc.timestamp_opt(1_700_000_000, 123).unwrap();
+        let c = encode_cursor(ts, "abc-123");
+        assert!(!c.contains("2023"), "cursor leaks its structure: {c}");
+        let (got_ts, got_id) = decode_cursor(&c).unwrap();
+        assert_eq!(got_ts, encode_ts(ts));
+        assert_eq!(got_id, "abc-123");
     }
 
     #[test]

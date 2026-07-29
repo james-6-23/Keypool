@@ -65,6 +65,16 @@ pub enum ErrorKind {
     /// body and the like). Distinct from `NoKeys` so that `None` unambiguously
     /// means success.
     BadRequest,
+    /// The path/method is not one we serve at all.
+    ///
+    /// Base-URL confusion is the most likely misconfiguration for this proxy —
+    /// `/api` vs `/api/v1`, with Claude Code appending `/v1/messages` itself
+    /// and OpenAI clients appending `/chat/completions` to a base that already
+    /// ends in `/v1`. Those requests are rejected by the router before any
+    /// forwarding happens, so without a log the dashboard shows *no traffic*
+    /// while traffic is in fact arriving and bouncing. Those two readings send
+    /// a user in opposite directions.
+    NotRouted,
     /// The response head was 200 but the body died partway through.
     ///
     /// §2.1 forbids retrying once the stream has started, so this is recorded
@@ -89,7 +99,12 @@ pub enum ErrorKind {
 pub struct RequestLog {
     pub id: String,
     pub ts: DateTime<Utc>,
+    /// The path the client actually asked for. Normally one of the three
+    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
+    /// exactly when the value is most worth showing.
     pub endpoint: String,
+    /// Needed to tell a 405 from a 404: same path, different mistake.
+    pub method: String,
     pub model: Option<String>,
     /// The key finally used, or the last one attempted.
     pub key_id: Option<String>,
@@ -136,7 +151,12 @@ pub struct RequestStarted {
     /// Matches the `id` of the `RequestLog` that follows.
     pub id: String,
     pub ts: DateTime<Utc>,
+    /// The path the client actually asked for. Normally one of the three
+    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
+    /// exactly when the value is most worth showing.
     pub endpoint: String,
+    /// Needed to tell a 405 from a 404: same path, different mistake.
+    pub method: String,
     pub model: Option<String>,
     pub key_id: Option<String>,
     pub key_masked: Option<String>,
@@ -221,6 +241,7 @@ mod tests {
         assert_eq!(json_of(&ErrorKind::UpstreamStatus), "\"upstreamStatus\"");
         assert_eq!(json_of(&ErrorKind::BadRequest), "\"badRequest\"");
         assert_eq!(json_of(&ErrorKind::StreamTruncated), "\"streamTruncated\"");
+        assert_eq!(json_of(&ErrorKind::NotRouted), "\"notRouted\"");
 
         assert_eq!(json_of(&InvalidKeyReason::BadPrefix), "\"badPrefix\"");
         assert_eq!(json_of(&InvalidKeyReason::TooShort), "\"tooShort\"");
@@ -239,6 +260,7 @@ mod tests {
             id: "1".into(),
             ts: DateTime::from_timestamp(0, 0).unwrap(),
             endpoint: "/v1/messages".into(),
+            method: "POST".into(),
             model: None,
             key_id: None,
             key_masked: None,
@@ -263,6 +285,7 @@ mod tests {
         assert_eq!(v["totalMs"], 7);
         assert!(v["statusCode"].is_null());
         assert_eq!(v["origin"], "proxy");
+        assert_eq!(v["method"], "POST");
         assert_eq!(v["errorKind"], "noKeys");
         // The snake_case originals must not leak through.
         assert!(v.get("client_status").is_none());
@@ -278,6 +301,7 @@ mod tests {
             id: "req-1".into(),
             ts: DateTime::from_timestamp(0, 0).unwrap(),
             endpoint: "/v1/chat/completions".into(),
+            method: "POST".into(),
             model: None,
             key_id: Some("key-0".into()),
             key_masked: Some("sk-or-v1-abc...wxyz".into()),
