@@ -13,7 +13,7 @@
 
 | 词 | 含义 |
 |---|---|
-| **上游 (upstream)** | OpenRouter。OpenAI 格式走 `https://openrouter.ai/api/v1`，Anthropic 格式走 `https://openrouter.ai/api` |
+| **上游 (upstream)** | OpenRouter，**单一 base**：`https://openrouter.ai/api`。OpenAI 格式和 Anthropic 格式都挂在这个 base 的 `/v1/*` 下，见 §1 |
 | **key 池** | 用户导入的一堆 `sk-or-v1-...`，轮询使用 |
 | **冷却 (cooling)** | key 因上游报错被临时停用，到期自动探活回池 |
 | **拉黑 (dead)** | key 被判定永久不可用（余额耗尽/被撤销），不再自动恢复 |
@@ -52,6 +52,26 @@ export ANTHROPIC_API_KEY=""           # 必须显式设空，否则 Claude Code 
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
 export OPENAI_API_KEY="dummy"
 ```
+
+### 代理自身产生的错误（不是上游返回的）
+
+| 情形 | 状态码 |
+|---|---|
+| 上游连不上 / 连接超时 | `502` |
+| 池里没有可用 key（全部冷却/拉黑/未配置） | `503` |
+| 重试次数耗尽 | `502` |
+
+**错误体必须按路由族塑形**，否则客户端解析不了：
+
+```jsonc
+// /v1/chat/completions、/v1/models —— OpenAI 形状
+{ "error": { "message": "...", "type": "upstream_error", "code": null } }
+
+// /v1/messages —— Anthropic 形状（Claude Code 按这个解析）
+{ "type": "error", "error": { "type": "api_error", "message": "..." } }
+```
+
+上游自己返回的错误体**原样透传，不重新塑形**。
 
 ---
 
