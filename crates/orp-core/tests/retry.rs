@@ -299,6 +299,50 @@ async fn an_exhausted_pool_still_relays_the_real_upstream_status() {
 }
 
 #[tokio::test]
+async fn an_earlier_real_response_wins_over_a_later_transport_failure() {
+    // CONTRACT.md §3.4's mixed case, and the one an obvious implementation
+    // gets wrong: key 1 is rate limited, key 2's connection dies. The client
+    // must still be told 429 — which it knows how to act on — rather than a
+    // 502 that reads as "the gateway is broken".
+    //
+    // Getting this wrong is invisible in the happy path and only shows up when
+    // a pool is both rate limited and flaky, which is exactly when a user is
+    // already confused.
+    let mock = MockUpstream::start(Behavior::Sequence(vec![json(429), Behavior::Abort])).await;
+
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap();
+    let config = Config {
+        retry_max: 2,
+        ..Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        429,
+        "an earlier real response must beat a later transport failure"
+    );
+    assert_eq!(resp.text().await.unwrap(), r#"{"code":429}"#);
+
+    let log = &logs(&store)[0];
+    assert_eq!(log.attempted_key_ids.len(), 2, "both keys were burned");
+    assert_eq!(log.status_code, Some(429), "statusCode must not be null");
+    assert_eq!(log.client_status, 429);
+    assert_eq!(log.origin, RequestOrigin::Upstream);
+    assert_eq!(log.error_kind, Some(ErrorKind::UpstreamStatus));
+}
+
+#[tokio::test]
 async fn an_empty_pool_is_503_no_keys_and_never_retried() {
     let mock = MockUpstream::start(Behavior::Echo).await;
     let store = Store::open(temp_db()).unwrap();

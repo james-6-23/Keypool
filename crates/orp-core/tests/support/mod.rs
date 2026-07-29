@@ -63,6 +63,11 @@ pub enum Behavior {
     /// A different answer per request, so a retry loop can be driven through a
     /// scripted sequence. The last entry repeats once the script runs out.
     Sequence(Vec<Behavior>),
+    /// Drop the connection without sending a response head, which is what the
+    /// client sees as a transport failure rather than an HTTP error. Panicking
+    /// inside the handler is the only way to get hyper to abort a connection
+    /// mid-flight; the panic is contained to that connection's task.
+    Abort,
     /// Exact bytes plus exact headers, with nothing computed for us. Needed to
     /// serve a body whose `content-encoding` claims compression.
     Raw {
@@ -230,6 +235,8 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
         }
 
         Behavior::Sequence(_) => unreachable!("a sequence is unwrapped above"),
+
+        Behavior::Abort => panic!("mock upstream aborting the connection on purpose"),
 
         Behavior::Raw {
             status,

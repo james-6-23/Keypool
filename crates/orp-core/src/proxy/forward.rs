@@ -128,6 +128,16 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let mut attempts: u32 = 0;
     let mut issued_a_request = false;
     let mut last_transport_error: Option<String> = None;
+    // The most recent real response, kept across subsequent attempts.
+    //
+    // CONTRACT.md §3.4: if *any* attempt reached a response head, that response
+    // is what the client gets — a 429 tells a client to back off, a synthesised
+    // 502 tells it the gateway is broken. Without this, a 429 followed by a
+    // connection blip on the next key would throw the actionable answer away.
+    //
+    // The cost is one idle upstream connection held for the length of one
+    // retry. Bounded, and only in the branch where we already chose to retry.
+    let mut held: Option<reqwest::Response> = None;
 
     let upstream = loop {
         let Some(lease) = state.keys.next(&tried) else {
@@ -222,8 +232,12 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                     );
                     break resp;
                 }
+                // Retrying, but keep this one: if every remaining attempt dies
+                // at the transport layer, §3.4 says the client gets this real
+                // response rather than a synthesised 502.
+                held = Some(resp);
                 tracing::info!(
-                    key = %lease.masked(), status = resp.status().as_u16(),
+                    key = %lease.masked(),
                     "retryable upstream status; trying another key"
                 );
             }
@@ -234,8 +248,20 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                 last_transport_error = Some(e.to_string());
 
                 if attempts_spent || budget_spent {
-                    // Never reached a response head, so `statusCode` is null and
-                    // this is proxy-origin. One attempt is `connectFailed`;
+                    // §3.4: an earlier attempt may still have reached a head.
+                    // Relay that rather than reporting a transport failure the
+                    // client can do nothing with.
+                    if let Some(previous) = held.take() {
+                        tracing::warn!(
+                            attempts,
+                            status = previous.status().as_u16(),
+                            "last attempt failed to connect; relaying an earlier response"
+                        );
+                        break previous;
+                    }
+
+                    // No attempt ever reached a head, so `statusCode` is null
+                    // and this is proxy-origin. One attempt is `connectFailed`;
                     // more than one means we spent the budget getting nowhere.
                     let kind = if attempts > 1 {
                         ErrorKind::RetriesExhausted
