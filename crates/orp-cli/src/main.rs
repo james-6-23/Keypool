@@ -9,7 +9,11 @@ struct Args {
     #[arg(short, long, env = "ORP_PORT", default_value_t = 3100)]
     port: u16,
 
-    #[arg(long, env = "ORP_UPSTREAM_BASE", default_value = "https://openrouter.ai/api")]
+    #[arg(
+        long,
+        env = "ORP_UPSTREAM_BASE",
+        default_value = "https://openrouter.ai/api"
+    )]
     upstream_base: String,
 }
 

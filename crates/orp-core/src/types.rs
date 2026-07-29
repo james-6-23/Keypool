@@ -77,10 +77,7 @@ mod tests {
 
     #[test]
     fn masks_long_keys() {
-        assert_eq!(
-            mask_key("sk-or-v1-0123456789abcdef"),
-            "sk-or-v1-012...cdef"
-        );
+        assert_eq!(mask_key("sk-or-v1-0123456789abcdef"), "sk-or-v1-012...cdef");
     }
 
     #[test]
