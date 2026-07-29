@@ -402,6 +402,14 @@ async fn relay_response(
         // Buffered path. Reading the body can still fail, and because nothing
         // has been written to the client yet we can turn that into a clean 502
         // rather than a truncated 200.
+        //
+        // PHASE 10, READ THIS BEFORE PARSING THE BODY. Observed against live
+        // OpenRouter: a non-streaming response can begin with several blank or
+        // whitespace-only lines — anti-timeout padding emitted while the
+        // upstream thinks — before the opening `{`. `jq` copes; a parser that
+        // assumes byte 0 is `{` does not. We relay the bytes verbatim, which is
+        // correct and must stay that way, so any usage parser added here has to
+        // skip leading whitespace rather than trust the first byte.
         match upstream.bytes().await {
             Ok(b) => Body::from(b),
             Err(e) => {

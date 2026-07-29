@@ -19,6 +19,7 @@ use axum::Router;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use orp_core::proxy::{router, AppState, KeyLease, KeySource, RecordingObserver};
+use orp_core::store::Store;
 use orp_core::Config;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -255,6 +256,25 @@ pub async fn start_proxy_observed(
     let observer = RecordingObserver::new();
     let state = AppState::build(config, keys, observer.clone()).expect("build AppState");
     (spawn(router(state)).await, observer)
+}
+
+/// The full Phase 4 wiring: key pool and request log both in SQLite.
+pub async fn start_proxy_with_store(upstream_base: &str, store: Store) -> String {
+    let config = Config {
+        port: 0,
+        upstream_base: upstream_base.to_string(),
+        ..Config::default()
+    };
+    let state = AppState::with_store(config, store).expect("build AppState");
+    spawn(router(state)).await
+}
+
+/// A database in a throwaway directory. Returned by path so a test can reopen
+/// it and prove state survived a restart.
+pub fn temp_db() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("orp-it-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("orp.sqlite")
 }
 
 async fn spawn(app: Router) -> String {

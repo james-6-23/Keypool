@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 use crate::proxy::forward;
 use crate::proxy::keysource::{EnvKeySource, KeySource};
 use crate::proxy::observer::{RequestObserver, TracingObserver};
+use crate::store::{DbKeySource, SqliteObserver, Store};
 use crate::{Config, Error, Result};
 
 /// How long to wait for the TCP+TLS handshake before giving up.
@@ -47,9 +48,19 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Phase 1-3 wiring: the key comes from `ORP_KEY`.
+    /// Phase 1-3 wiring: one key from `ORP_KEY`, logs to `tracing` only.
+    /// Kept for the tests and for running without a database.
     pub fn new(config: Config) -> Result<Self> {
         Self::with_key_source(config, Arc::new(EnvKeySource::from_env()))
+    }
+
+    /// Phase 4 wiring: the key pool and the request log both live in SQLite.
+    pub fn with_store(config: Config, store: Store) -> Result<Self> {
+        Self::build(
+            config,
+            Arc::new(DbKeySource::new(store.clone())),
+            Arc::new(SqliteObserver::new(store)),
+        )
     }
 
     pub fn with_key_source(config: Config, keys: Arc<dyn KeySource>) -> Result<Self> {
@@ -121,14 +132,15 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 
 /// Binds to loopback only — CONTRACT.md §1 says no auth, so the address is the
 /// security boundary. Do not change this to 0.0.0.0 without adding a token.
-pub async fn serve(config: Config) -> anyhow::Result<()> {
+pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
-    let state = AppState::new(config)?;
+    let total_keys = store.keys_count()?;
+    let state = AppState::with_store(config, store)?;
 
     if state.keys.next().is_none() {
         tracing::warn!(
-            "{} is not set — every proxied request will return 503 until it is",
-            EnvKeySource::VAR
+            "no usable key ({total_keys} in the pool) — every proxied request \
+             will return 503 until one is imported"
         );
     }
 
