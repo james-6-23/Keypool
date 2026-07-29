@@ -1,0 +1,443 @@
+//! Key CRUD and bulk import. CONTRACT.md §3.2 / §3.2.1.
+
+use std::collections::HashSet;
+
+use chrono::Utc;
+use rusqlite::{params, Row};
+use uuid::Uuid;
+
+use super::{decode_ts, encode_ts, Store};
+use crate::keyparse::parse_bulk;
+use crate::proxy::{KeyLease, KeySource};
+use crate::types::{mask_key, ApiKey, BulkImportResult, KeyStatus};
+use crate::{Error, Result};
+
+const SELECT_COLUMNS: &str = "id, label, secret, status, cooldown_until, consecutive_failures, \
+                              last_error, last_used_at, total_requests, total_tokens, created_at";
+
+fn status_to_str(s: KeyStatus) -> &'static str {
+    match s {
+        KeyStatus::Active => "active",
+        KeyStatus::Cooling => "cooling",
+        KeyStatus::Dead => "dead",
+        KeyStatus::Disabled => "disabled",
+    }
+}
+
+fn status_from_str(s: &str) -> Result<KeyStatus> {
+    Ok(match s {
+        "active" => KeyStatus::Active,
+        "cooling" => KeyStatus::Cooling,
+        "dead" => KeyStatus::Dead,
+        "disabled" => KeyStatus::Disabled,
+        other => return Err(Error::Config(format!("unknown key status {other:?}"))),
+    })
+}
+
+/// Maps a row to the wire type. Note `secret` is read but only ever masked —
+/// plaintext stops here, per CONTRACT.md §3.1.
+fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
+    let secret: String = row.get(2)?;
+    let status: String = row.get(3)?;
+    let cooldown_until: Option<String> = row.get(4)?;
+    let last_used_at: Option<String> = row.get(7)?;
+    let created_at: String = row.get(10)?;
+
+    let conv = |e: Error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    };
+
+    Ok(ApiKey {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        key_masked: mask_key(&secret),
+        status: status_from_str(&status).map_err(conv)?,
+        cooldown_until: cooldown_until
+            .map(|s| decode_ts(&s))
+            .transpose()
+            .map_err(conv)?,
+        consecutive_failures: row.get(5)?,
+        last_error: row.get(6)?,
+        last_used_at: last_used_at
+            .map(|s| decode_ts(&s))
+            .transpose()
+            .map_err(conv)?,
+        total_requests: row.get(8)?,
+        total_tokens: row.get(9)?,
+        created_at: decode_ts(&created_at).map_err(conv)?,
+    })
+}
+
+impl Store {
+    /// Insertion order, which is what the UI shows and what `DbKeySource`
+    /// selects from. `rowid` gives it for free and survives restarts.
+    pub fn keys_list(&self) -> Result<Vec<ApiKey>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys ORDER BY rowid"))?;
+        let rows = stmt.query_map([], row_to_api_key)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn keys_count(&self) -> Result<usize> {
+        let conn = self.lock();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM keys", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
+    /// CONTRACT.md §3.2.1. Parsing is [`parse_bulk`]; this adds only the last
+    /// stage of clause 6, "already in the pool", which needs the database.
+    pub fn keys_add_bulk(&self, raw: &str) -> Result<BulkImportResult> {
+        let parsed = parse_bulk(raw);
+
+        let mut conn = self.lock();
+        // One transaction: a paste of 300 keys is 300 inserts, and committing
+        // each separately is both slow and half-appliable if something fails.
+        let tx = conn.transaction()?;
+
+        let existing: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT secret FROM keys")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<HashSet<_>>>()?
+        };
+
+        let now = encode_ts(Utc::now());
+        let mut added = Vec::new();
+        let mut duplicates_existing = 0usize;
+
+        for candidate in &parsed.candidates {
+            if existing.contains(&candidate.secret) {
+                duplicates_existing += 1;
+                continue;
+            }
+            let id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO keys (id, secret, label, status, consecutive_failures, \
+                 total_requests, total_tokens, created_at) \
+                 VALUES (?1, ?2, '', 'active', 0, 0, 0, ?3)",
+                params![&id, &candidate.secret, &now],
+            )?;
+            added.push(id);
+        }
+
+        tx.commit()?;
+
+        Ok(BulkImportResult {
+            added,
+            duplicates_in_paste: parsed.duplicates_in_paste,
+            duplicates_existing,
+            invalid: parsed.invalid,
+        })
+    }
+
+    pub fn keys_delete(&self, ids: &[String]) -> Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut n = 0;
+        for id in ids {
+            n += tx.execute("DELETE FROM keys WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// `enabled: false` parks a key at `disabled`; `true` returns it to
+    /// `active`. Deliberately does **not** touch `cooling` or `dead` — those
+    /// are Phase 5-7 transitions and a user toggle must not launder a dead key
+    /// back into rotation.
+    pub fn keys_set_enabled(&self, id: &str, enabled: bool) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            let current = self.status_of(&conn, id)?;
+            let next = match (enabled, current) {
+                (false, _) => KeyStatus::Disabled,
+                (true, KeyStatus::Disabled) => KeyStatus::Active,
+                // Leave cooling/dead/active exactly as they are.
+                (true, other) => other,
+            };
+            conn.execute(
+                "UPDATE keys SET status = ?1 WHERE id = ?2",
+                params![status_to_str(next), id],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
+    pub fn keys_set_label(&self, id: &str, label: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            let n = conn.execute(
+                "UPDATE keys SET label = ?1 WHERE id = ?2",
+                params![label, id],
+            )?;
+            if n == 0 {
+                return Err(Error::Config(format!("no key with id {id}")));
+            }
+        }
+        self.key_by_id(id)
+    }
+
+    pub fn key_by_id(&self, id: &str) -> Result<ApiKey> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys WHERE id = ?1"))?;
+        stmt.query_row(params![id], row_to_api_key)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    Error::Config(format!("no key with id {id}"))
+                }
+                other => Error::from(other),
+            })
+    }
+
+    fn status_of(&self, conn: &rusqlite::Connection, id: &str) -> Result<KeyStatus> {
+        let s: String = conn
+            .query_row("SELECT status FROM keys WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    Error::Config(format!("no key with id {id}"))
+                }
+                other => Error::from(other),
+            })?;
+        status_from_str(&s)
+    }
+
+    /// Per-key accounting after a request. Touches counters only — never
+    /// `status`, which is Phase 5-7's business.
+    pub(crate) fn record_key_usage(&self, key_id: &str, tokens: u64) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE keys SET total_requests = total_requests + 1, \
+             total_tokens = total_tokens + ?1, last_used_at = ?2 WHERE id = ?3",
+            params![tokens as i64, encode_ts(Utc::now()), key_id],
+        )?;
+        Ok(())
+    }
+}
+
+/// The Phase 4 [`KeySource`]: reads the pool from the database.
+///
+/// Selection is deliberately trivial — the first `active` key in insertion
+/// order, every time. Round-robin, cooldown awareness and failure reporting are
+/// Phase 5, and putting a half-rotation here would mean reviewing the retry
+/// boundary work against a moving target. The trait shape is unchanged, so
+/// Phase 5 swaps the body of `next` and adds `report`.
+pub struct DbKeySource {
+    store: Store,
+}
+
+impl DbKeySource {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+impl KeySource for DbKeySource {
+    fn next(&self) -> Option<KeyLease> {
+        let conn = self.store.lock();
+        conn.query_row(
+            "SELECT id, secret FROM keys WHERE status = 'active' ORDER BY rowid LIMIT 1",
+            [],
+            |r| {
+                Ok(KeyLease {
+                    id: Some(r.get(0)?),
+                    secret: r.get(1)?,
+                })
+            },
+        )
+        .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::InvalidKeyReason;
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn imports_and_lists_keys() {
+        let s = store();
+        let r = s
+            .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+            .unwrap();
+        assert_eq!(r.added.len(), 2);
+        assert_eq!(r.duplicates_in_paste, 0);
+        assert_eq!(r.duplicates_existing, 0);
+        assert!(r.invalid.is_empty());
+
+        let keys = s.keys_list().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].status, KeyStatus::Active);
+        assert_eq!(keys[0].label, "");
+        assert_eq!(keys[0].total_requests, 0);
+    }
+
+    #[test]
+    fn keys_list_never_exposes_plaintext() {
+        let s = store();
+        s.keys_add_bulk("sk-or-v1-SECRETTAIL9999").unwrap();
+        let rendered = format!("{:?}", s.keys_list().unwrap());
+        assert!(!rendered.contains("SECRETTAIL9999"), "{rendered}");
+        assert!(rendered.contains("sk-or-v1-SEC..."), "{rendered}");
+    }
+
+    #[test]
+    fn separates_in_paste_duplicates_from_existing_ones() {
+        let s = store();
+        s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+
+        // One already in the pool, one repeated within this paste, one new.
+        let r = s
+            .keys_add_bulk(
+                "sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb\nsk-or-v1-bbbbbbbb\nsk-or-v1-cccccccc",
+            )
+            .unwrap();
+
+        assert_eq!(r.duplicates_existing, 1, "the pre-existing key");
+        assert_eq!(r.duplicates_in_paste, 1, "the repeat inside this paste");
+        assert_eq!(r.added.len(), 2);
+        assert_eq!(s.keys_list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn re_importing_the_same_file_adds_nothing() {
+        let s = store();
+        let raw = "sk-or-v1-aaaaaaaa,sk-or-v1-bbbbbbbb\nsk-or-v1-cccccccc";
+        s.keys_add_bulk(raw).unwrap();
+        let again = s.keys_add_bulk(raw).unwrap();
+
+        assert!(again.added.is_empty());
+        assert_eq!(again.duplicates_existing, 3);
+        assert_eq!(s.keys_list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn invalid_entries_carry_a_line_and_no_content() {
+        let s = store();
+        let r = s
+            .keys_add_bulk("sk-or-v1-aaaaaaaa\n\nTRUNCATED-REAL-KEY\nsk-or-v1-x")
+            .unwrap();
+
+        assert_eq!(r.added.len(), 1);
+        assert_eq!(r.invalid.len(), 2);
+        assert_eq!(r.invalid[0].line, 2);
+        assert_eq!(r.invalid[0].reason, InvalidKeyReason::BadPrefix);
+        assert_eq!(r.invalid[1].line, 3);
+        assert_eq!(r.invalid[1].reason, InvalidKeyReason::TooShort);
+
+        let rendered = serde_json::to_string(&r).unwrap();
+        assert!(
+            !rendered.contains("TRUNCATED"),
+            "leaked key material: {rendered}"
+        );
+    }
+
+    #[test]
+    fn delete_removes_only_the_named_keys() {
+        let s = store();
+        let r = s
+            .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+            .unwrap();
+        assert_eq!(s.keys_delete(&[r.added[0].clone()]).unwrap(), 1);
+        let left = s.keys_list().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, r.added[1]);
+    }
+
+    #[test]
+    fn set_enabled_parks_and_restores_but_never_revives_dead_keys() {
+        let s = store();
+        let r = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+        let id = &r.added[0];
+
+        assert_eq!(
+            s.keys_set_enabled(id, false).unwrap().status,
+            KeyStatus::Disabled
+        );
+        assert_eq!(
+            s.keys_set_enabled(id, true).unwrap().status,
+            KeyStatus::Active
+        );
+
+        // A dead key must not be launderable back into rotation by toggling.
+        // Phase 5-7 owns that transition; §2.3 says only an explicit re-probe.
+        s.lock()
+            .execute("UPDATE keys SET status = 'dead'", [])
+            .unwrap();
+        assert_eq!(
+            s.keys_set_enabled(id, true).unwrap().status,
+            KeyStatus::Dead
+        );
+    }
+
+    #[test]
+    fn set_label_round_trips() {
+        let s = store();
+        let r = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+        let k = s.keys_set_label(&r.added[0], "laptop").unwrap();
+        assert_eq!(k.label, "laptop");
+        assert_eq!(s.keys_list().unwrap()[0].label, "laptop");
+    }
+
+    #[test]
+    fn unknown_ids_produce_a_readable_error() {
+        let s = store();
+        let e = s.keys_set_label("nope", "x").unwrap_err().to_string();
+        assert!(e.contains("no key with id nope"), "{e}");
+    }
+
+    #[test]
+    fn db_key_source_yields_only_active_keys() {
+        let s = store();
+        let r = s
+            .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+            .unwrap();
+        let src = DbKeySource::new(s.clone());
+
+        assert_eq!(src.next().unwrap().id.as_deref(), Some(r.added[0].as_str()));
+
+        // Park the first: selection moves on rather than failing.
+        s.keys_set_enabled(&r.added[0], false).unwrap();
+        assert_eq!(src.next().unwrap().id.as_deref(), Some(r.added[1].as_str()));
+
+        // Nothing active at all is `None`, which the proxy turns into a 503.
+        s.keys_set_enabled(&r.added[1], false).unwrap();
+        assert!(src.next().is_none());
+    }
+
+    #[test]
+    fn key_state_survives_a_reopen() {
+        // The point of Phase 4: a restart must not resurrect a parked key.
+        let dir = super::super::tests::tempdir();
+        let path = dir.join("orp.sqlite");
+
+        let id = {
+            let s = Store::open(&path).unwrap();
+            let r = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+            s.keys_set_label(&r.added[0], "kept").unwrap();
+            s.keys_set_enabled(&r.added[0], false).unwrap();
+            s.record_key_usage(&r.added[0], 42).unwrap();
+            r.added[0].clone()
+        };
+
+        let reopened = Store::open(&path).unwrap();
+        let k = reopened.key_by_id(&id).unwrap();
+        assert_eq!(
+            k.status,
+            KeyStatus::Disabled,
+            "a parked key came back active"
+        );
+        assert_eq!(k.label, "kept");
+        assert_eq!(k.total_requests, 1);
+        assert_eq!(k.total_tokens, 42);
+        assert!(k.last_used_at.is_some());
+
+        // And it stays out of selection after the restart.
+        assert!(DbKeySource::new(reopened).next().is_none());
+    }
+}
