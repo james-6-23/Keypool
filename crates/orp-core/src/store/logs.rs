@@ -3,7 +3,7 @@
 use rusqlite::{params_from_iter, types::Value as SqlValue, Row};
 
 use super::{decode_ts, encode_ts, Store};
-use crate::types::{ErrorKind, RequestLog, RequestOrigin};
+use crate::types::{ErrorKind, ErrorKindFilter, RequestLog, RequestOrigin};
 use crate::{Error, Result};
 
 /// Opaque page cursor over `(ts, id)`.
@@ -57,7 +57,7 @@ pub struct LogQuery {
     /// Applied to the whole table rather than to a fetched page: filtering
     /// client-side would leave `total` and the cursor describing the unfiltered
     /// set, which is worse than offering no filter at all.
-    pub error_kind: Option<ErrorKind>,
+    pub error_kind: Option<ErrorKindFilter>,
     pub only_errors: bool,
 }
 
@@ -214,9 +214,15 @@ impl Store {
             filters.push(format!("endpoint = ?{}", args.len() + 1));
             args.push(SqlValue::Text(endpoint.clone()));
         }
-        if let Some(kind) = q.error_kind {
-            filters.push(format!("error_kind = ?{}", args.len() + 1));
-            args.push(SqlValue::Text(error_kind_to_str(kind).to_string()));
+        match q.error_kind {
+            None => {}
+            // The variant that did not exist before v3.6, and the one most
+            // easily implemented as "no filter" by accident.
+            Some(ErrorKindFilter::Success) => filters.push("error_kind IS NULL".to_string()),
+            Some(ErrorKindFilter::Kind(kind)) => {
+                filters.push(format!("error_kind = ?{}", args.len() + 1));
+                args.push(SqlValue::Text(error_kind_to_str(kind).to_string()));
+            }
         }
         if q.only_errors {
             // "Not a success" is `errorKind IS NOT NULL` — that is precisely
@@ -555,7 +561,7 @@ mod tests {
         let page = s
             .logs_list(&LogQuery {
                 limit: 50,
-                error_kind: Some(ErrorKind::NotRouted),
+                error_kind: Some(ErrorKindFilter::Kind(ErrorKind::NotRouted)),
                 ..Default::default()
             })
             .unwrap();
@@ -593,7 +599,7 @@ mod tests {
                 .logs_list(&LogQuery {
                     limit: 3,
                     before: before.clone(),
-                    error_kind: Some(ErrorKind::NotRouted),
+                    error_kind: Some(ErrorKindFilter::Kind(ErrorKind::NotRouted)),
                     ..Default::default()
                 })
                 .unwrap();
@@ -620,6 +626,82 @@ mod tests {
     }
 
     #[test]
+    fn the_success_filter_returns_only_successes() {
+        // New in v3.6, and the variant most likely to be implemented as "no
+        // filter" by accident — in which case it silently returns everything
+        // and the user concludes every request succeeded.
+        let s = store();
+        for i in 0..4 {
+            s.log_request(&log_at(100 + i, "/v1/models", None)).unwrap();
+        }
+        for (i, kind) in [
+            ErrorKind::NoKeys,
+            ErrorKind::NotRouted,
+            ErrorKind::ConnectFailed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.log_request(&log_at(200 + i as i64, "/v1/models", Some(kind)))
+                .unwrap();
+        }
+
+        let page = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                error_kind: Some(ErrorKindFilter::Success),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(page.items.len(), 4, "success filter returned failures too");
+        assert_eq!(page.total, 4, "total must describe the filtered set");
+        assert!(page.items.iter().all(|l| l.error_kind.is_none()));
+
+        // And it is genuinely a filter: without it, all seven come back.
+        let unfiltered = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unfiltered.total, 7, "no filter must mean no filter");
+    }
+
+    #[test]
+    fn the_success_filter_is_the_exact_complement_of_only_errors() {
+        // `onlyErrors` and `success` must partition the table with nothing
+        // double-counted and nothing missing.
+        let s = store();
+        for i in 0..5 {
+            s.log_request(&log_at(100 + i, "/v1/models", None)).unwrap();
+        }
+        for i in 0..6 {
+            s.log_request(&log_at(200 + i, "/v1/models", Some(ErrorKind::NotRouted)))
+                .unwrap();
+        }
+
+        let ok = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                error_kind: Some(ErrorKindFilter::Success),
+                ..Default::default()
+            })
+            .unwrap();
+        let bad = s
+            .logs_list(&LogQuery {
+                limit: 50,
+                only_errors: true,
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(ok.total, 5);
+        assert_eq!(bad.total, 6);
+        assert_eq!(ok.total + bad.total, 11, "the two must partition the table");
+    }
+
+    #[test]
     fn error_kind_and_endpoint_filters_combine() {
         let s = store();
         s.log_request(&log_at(1, "/v1/messages", Some(ErrorKind::NotRouted)))
@@ -633,7 +715,7 @@ mod tests {
             .logs_list(&LogQuery {
                 limit: 50,
                 endpoint: Some("/v1/messages".into()),
-                error_kind: Some(ErrorKind::NotRouted),
+                error_kind: Some(ErrorKindFilter::Kind(ErrorKind::NotRouted)),
                 ..Default::default()
             })
             .unwrap();
@@ -664,7 +746,7 @@ mod tests {
             let page = s
                 .logs_list(&LogQuery {
                     limit: 50,
-                    error_kind: Some(kind),
+                    error_kind: Some(ErrorKindFilter::Kind(kind)),
                     ..Default::default()
                 })
                 .unwrap();

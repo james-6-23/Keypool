@@ -85,6 +85,44 @@ pub enum ErrorKind {
     StreamTruncated,
 }
 
+/// The filter type for `logs_list` — deliberately **not** [`ErrorKind`].
+///
+/// CONTRACT.md §3.2: `errorKind?: ErrorKind` is a trap, because `ErrorKind`
+/// itself includes `null`. "No filter" (absent) and "only successes" (`null`)
+/// then both serialise to JSON `null` and become indistinguishable once they
+/// cross an IPC boundary. Replacing that `null` with an explicit `'success'`
+/// removes the ambiguity rather than documenting around it.
+///
+/// Wire form is a flat string union, so `Option<ErrorKindFilter>` maps cleanly:
+/// `None` is "no filter", and every other value says exactly what it means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKindFilter {
+    /// Rows where `error_kind` is null — requests that actually worked.
+    Success,
+    Kind(ErrorKind),
+}
+
+impl Serialize for ErrorKindFilter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            // Must not collide with any `ErrorKind` value; none is `success`.
+            Self::Success => s.serialize_str("success"),
+            Self::Kind(k) => k.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ErrorKindFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        let raw = String::deserialize(d)?;
+        if raw == "success" {
+            return Ok(Self::Success);
+        }
+        ErrorKind::deserialize(raw.as_str().into_deserializer()).map(Self::Kind)
+    }
+}
+
 /// CONTRACT.md §3.1.
 ///
 /// The `statusCode` / `clientStatus` split is the point of v2 and is easy to
@@ -223,6 +261,36 @@ mod tests {
     #[test]
     fn fully_masks_short_input() {
         assert_eq!(mask_key("short"), "*****");
+    }
+
+    #[test]
+    fn error_kind_filter_is_a_flat_string_union() {
+        // The whole point of the type: every value is a distinct string, so
+        // nothing collapses to `null` on the wire.
+        assert_eq!(json_of(&ErrorKindFilter::Success), "\"success\"");
+        assert_eq!(
+            json_of(&ErrorKindFilter::Kind(ErrorKind::NotRouted)),
+            "\"notRouted\""
+        );
+        // Absent stays absent; only that means "no filter".
+        assert_eq!(json_of(&Option::<ErrorKindFilter>::None), "null");
+
+        for (raw, want) in [
+            ("success", ErrorKindFilter::Success),
+            ("noKeys", ErrorKindFilter::Kind(ErrorKind::NoKeys)),
+            ("notRouted", ErrorKindFilter::Kind(ErrorKind::NotRouted)),
+            (
+                "streamTruncated",
+                ErrorKindFilter::Kind(ErrorKind::StreamTruncated),
+            ),
+        ] {
+            let got: ErrorKindFilter = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+            assert_eq!(got, want, "{raw}");
+        }
+
+        // A bad value is rejected rather than silently treated as no filter,
+        // which would quietly show the user everything.
+        assert!(serde_json::from_str::<ErrorKindFilter>("\"nonsense\"").is_err());
     }
 
     /// `src/lib/ipc/types.ts` is a hand-written mirror, so these strings are the
