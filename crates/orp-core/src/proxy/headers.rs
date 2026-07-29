@@ -223,4 +223,27 @@ mod tests {
         assert_eq!(out.get_all("set-cookie").iter().count(), 2);
         assert!(out.get("content-length").is_none());
     }
+
+    #[test]
+    fn response_drops_framing_headers_but_keeps_content_encoding() {
+        // The integration test can only cover `content-length` here: hyper owns
+        // framing and will not let a mock forge a `transfer-encoding` onto a
+        // response, so response-side stripping of it is pinned at this level.
+        //
+        // `content-encoding` must survive. The body is relayed byte-verbatim,
+        // so dropping the header would hand the client compressed bytes it has
+        // been told are plaintext.
+        let out = client_response_headers(&hm(&[
+            ("transfer-encoding", "chunked"),
+            ("content-length", "10"),
+            ("connection", "keep-alive"),
+            ("content-encoding", "gzip"),
+            ("content-type", "text/event-stream"),
+        ]));
+        assert!(out.get("transfer-encoding").is_none());
+        assert!(out.get("content-length").is_none());
+        assert!(out.get("connection").is_none());
+        assert_eq!(out.get("content-encoding").unwrap(), "gzip");
+        assert_eq!(out.get("content-type").unwrap(), "text/event-stream");
+    }
 }

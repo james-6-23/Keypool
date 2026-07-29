@@ -7,6 +7,24 @@
 //! The other thing this file owes the project is the retry boundary of
 //! CONTRACT.md §2.1. It is marked in the source below and everything is
 //! arranged around it.
+//!
+//! # Bodies are relayed byte-verbatim — do not enable reqwest decompression
+//!
+//! This proxy never re-encodes a response body: whatever bytes the upstream
+//! sent are the bytes the client gets, and the upstream's `content-encoding`
+//! is relayed alongside them. That is only true because the workspace builds
+//! `reqwest` with `default-features = false` and no `gzip`/`brotli`/`deflate`/
+//! `zstd` feature. With any of those on, reqwest transparently decompresses
+//! and the relayed `content-encoding: gzip` becomes a lie the client cannot
+//! detect — it will try to gunzip plaintext and fail with something
+//! unrecognisable.
+//!
+//! A `#[cfg(feature = ...)]` guard here cannot catch that: those are
+//! *reqwest's* features, not `orp-core`'s, and cargo feature unification means
+//! any crate in the graph can turn them on without this crate's own feature
+//! set changing. So the guard is a behavioural test instead —
+//! `compressed_bodies_are_relayed_without_re_encoding` in
+//! `tests/forwarding.rs` fails loudly the moment decompression is enabled.
 
 use std::time::Instant;
 
@@ -38,6 +56,10 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let started = Instant::now();
     let (parts, body) = req.into_parts();
 
+    // Decided from the path before anything can fail, so that every early
+    // return below is already shaped for the caller (CONTRACT.md §1).
+    let dialect = ErrorDialect::for_path(parts.uri.path());
+
     // CONTRACT.md §2.1, first line of the pseudocode: buffer the body up front.
     // There is no retry yet, but doing it now is the whole point — an axum
     // `Body` is a one-shot stream and cannot be re-sent, whereas `Bytes` clones
@@ -48,7 +70,8 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         Err(e) => {
             return error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "invalid_request_error",
+                dialect,
+                INVALID_REQUEST,
                 format!("could not read the request body (limit {MAX_BODY_BYTES} bytes): {e}"),
             );
         }
@@ -61,9 +84,13 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     );
 
     let Some(lease) = state.keys.next() else {
+        // CONTRACT.md §1 groups "no usable key" with the upstream failures and
+        // gives them one pair of `type` strings, so the distinguishing detail
+        // lives in the message and the 503 rather than in a bespoke type name.
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            "no_api_key",
+            dialect,
+            UPSTREAM_ERROR,
             format!(
                 "no usable API key: set {} to an OpenRouter key",
                 crate::proxy::keysource::EnvKeySource::VAR
@@ -102,7 +129,8 @@ pub async fn forward(state: AppState, req: Request) -> Response {
             tracing::warn!(%url, key = %lease.masked(), error = %e, "upstream request failed");
             return error_response(
                 StatusCode::BAD_GATEWAY,
-                "upstream_error",
+                dialect,
+                UPSTREAM_ERROR,
                 format!("could not reach the upstream: {e}"),
             );
         }
@@ -121,7 +149,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         "upstream responded"
     );
 
-    relay_response(upstream, streaming).await
+    relay_response(upstream, streaming, dialect).await
 }
 
 /// One upstream round trip with one key, stopping the instant the response
@@ -152,7 +180,11 @@ async fn attempt_upstream(
 /// `streaming` is computed by the caller from the response head, so that the
 /// decision is visibly *after* the retry boundary and cannot accidentally be
 /// pulled back inside a retry loop.
-async fn relay_response(upstream: reqwest::Response, streaming: bool) -> Response {
+async fn relay_response(
+    upstream: reqwest::Response,
+    streaming: bool,
+    dialect: ErrorDialect,
+) -> Response {
     let status = upstream.status();
     let out_headers = headers::client_response_headers(upstream.headers());
 
@@ -179,7 +211,8 @@ async fn relay_response(upstream: reqwest::Response, streaming: bool) -> Respons
             Err(e) => {
                 return error_response(
                     StatusCode::BAD_GATEWAY,
-                    "upstream_error",
+                    dialect,
+                    UPSTREAM_ERROR,
                     format!("upstream response body failed: {e}"),
                 );
             }
@@ -210,12 +243,75 @@ fn upstream_url(base: &str, path: &str, query: Option<&str>) -> String {
     }
 }
 
-/// Errors are shaped like OpenAI's so that clients which parse error bodies
-/// (Claude Code among them) show something useful instead of choking.
-fn error_response(status: StatusCode, kind: &str, message: impl Into<String>) -> Response {
+/// Which error dialect the caller speaks.
+///
+/// CONTRACT.md §1: an error the *proxy* originates has to be shaped for the
+/// route family, because the two client families parse different envelopes.
+/// Claude Code reads the Anthropic shape and renders garbage on an OpenAI one.
+/// Errors the *upstream* returns are relayed verbatim and never come here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorDialect {
+    OpenAi,
+    Anthropic,
+}
+
+impl ErrorDialect {
+    fn for_path(path: &str) -> Self {
+        match path {
+            "/v1/messages" => Self::Anthropic,
+            // `/v1/chat/completions`, `/v1/models`, and anything added later
+            // that is not the Anthropic skin.
+            _ => Self::OpenAi,
+        }
+    }
+}
+
+/// The two `type` strings for one failure, one per dialect. They differ because
+/// each family has its own vocabulary — `api_error` is Anthropic's generic
+/// server-side failure, and there is no Anthropic equivalent of the name
+/// CONTRACT.md gives the OpenAI side.
+#[derive(Debug, Clone, Copy)]
+struct ErrorKind {
+    openai: &'static str,
+    anthropic: &'static str,
+}
+
+/// Upstream unreachable, or (Phase 5) retries exhausted. CONTRACT.md §1 spells
+/// both of these strings out.
+const UPSTREAM_ERROR: ErrorKind = ErrorKind {
+    openai: "upstream_error",
+    anthropic: "api_error",
+};
+
+/// The client's own request was unusable — we never got as far as the upstream.
+/// Not in CONTRACT.md's table, which only covers upstream-reachability
+/// failures; `invalid_request_error` is the name both families already use.
+const INVALID_REQUEST: ErrorKind = ErrorKind {
+    openai: "invalid_request_error",
+    anthropic: "invalid_request_error",
+};
+
+fn error_response(
+    status: StatusCode,
+    dialect: ErrorDialect,
+    kind: ErrorKind,
+    message: impl Into<String>,
+) -> Response {
     let message = message.into();
-    let body = json!({ "error": { "message": message, "type": kind } }).to_string();
-    let mut resp = Response::new(Body::from(body));
+    // Shapes are quoted verbatim from CONTRACT.md §1. `code` is explicitly
+    // present-and-null on the OpenAI side; some SDKs distinguish absent
+    // from null.
+    let body = match dialect {
+        ErrorDialect::OpenAi => json!({
+            "error": { "message": message, "type": kind.openai, "code": null }
+        }),
+        ErrorDialect::Anthropic => json!({
+            "type": "error",
+            "error": { "type": kind.anthropic, "message": message }
+        }),
+    };
+
+    let mut resp = Response::new(Body::from(body.to_string()));
     *resp.status_mut() = status;
     resp.headers_mut().insert(
         CONTENT_TYPE,
@@ -246,6 +342,19 @@ mod tests {
             upstream_url("http://127.0.0.1:1", "/v1/models", Some("")),
             "http://127.0.0.1:1/v1/models"
         );
+    }
+
+    #[test]
+    fn picks_the_error_dialect_from_the_route() {
+        assert_eq!(
+            ErrorDialect::for_path("/v1/messages"),
+            ErrorDialect::Anthropic
+        );
+        assert_eq!(
+            ErrorDialect::for_path("/v1/chat/completions"),
+            ErrorDialect::OpenAi
+        );
+        assert_eq!(ErrorDialect::for_path("/v1/models"), ErrorDialect::OpenAi);
     }
 
     #[test]

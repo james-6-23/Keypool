@@ -253,6 +253,145 @@ async fn sse_frames_arrive_incrementally_and_done_terminates() {
     );
 }
 
+#[tokio::test]
+async fn streaming_responses_carry_no_framing_headers() {
+    // A relayed `content-length` makes the client stop reading at that many
+    // bytes and truncate the answer, so it must not survive onto the streaming
+    // path even when the upstream sends one.
+    //
+    // The mock declares a *correct* length rather than a forged one: hyper
+    // debug-asserts that a custom content-length matches the real body and
+    // panics otherwise, so an impossible response cannot even be served. That
+    // is fine — the assertion below is that the header does not reach the
+    // client, and its value is irrelevant to that.
+    let body = bytes::Bytes::from_static(b"data: {\"a\":1}\n\ndata: [DONE]\n\n");
+    let mock = MockUpstream::start(Behavior::Raw {
+        status: 200,
+        headers: vec![
+            ("content-type".into(), "text/event-stream".into()),
+            ("content-length".into(), body.len().to_string()),
+            ("x-request-id".into(), "keep-me".into()),
+        ],
+        body,
+    })
+    .await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(r#"{"stream":true}"#)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 200);
+    assert!(
+        resp.headers().get("content-length").is_none(),
+        "content-length survived onto a stream and will truncate it"
+    );
+    // `transfer-encoding: chunked` *should* be here — hyper sets it for the
+    // proxy's own hop, which is how a body of unknown length is framed. The
+    // invariant is that we do not relay the upstream's copy, not that the
+    // client never sees one; that stripping is pinned in the `headers` unit
+    // tests, where a value can be injected without hyper overruling it.
+    assert_eq!(resp.headers()["transfer-encoding"], "chunked");
+    // Filtering must be surgical, not a blanket drop of unknown headers.
+    assert_eq!(resp.headers()["x-request-id"], "keep-me");
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+}
+
+/// gzip of `{"ok":true,"note":"this body is gzip-compressed upstream"}`.
+const GZIP_BODY: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xab, 0x56, 0xca, 0xcf, 0x56, 0xb2,
+    0x2a, 0x29, 0x2a, 0x4d, 0xd5, 0x51, 0xca, 0xcb, 0x2f, 0x49, 0x55, 0xb2, 0x52, 0x2a, 0xc9, 0xc8,
+    0x2c, 0x56, 0x48, 0xca, 0x4f, 0xa9, 0x54, 0x00, 0xd2, 0xe9, 0x55, 0x99, 0x05, 0xba, 0xc9, 0xf9,
+    0xb9, 0x05, 0x45, 0xa9, 0xc5, 0xc5, 0xa9, 0x29, 0x0a, 0xa5, 0x05, 0xc5, 0x25, 0x45, 0xa9, 0x89,
+    0xb9, 0x4a, 0xb5, 0x00, 0xa8, 0xcc, 0xfc, 0x1f, 0x3a, 0x00, 0x00, 0x00,
+];
+
+#[tokio::test]
+async fn compressed_bodies_are_relayed_without_re_encoding() {
+    // This is the guard for the invariant documented at the top of forward.rs:
+    // the proxy relays bodies byte-verbatim, which is only true while reqwest
+    // is built without its decompression features. If anyone enables
+    // `reqwest/gzip` anywhere in the workspace, feature unification turns it on
+    // here too, reqwest silently gunzips and strips `content-encoding`, and
+    // this test fails on both assertions at once.
+    //
+    // A `#[cfg(feature = ...)]` compile guard cannot cover this: those are
+    // reqwest's features, not orp-core's, so orp-core's own cfg never changes.
+    let mock = MockUpstream::start(Behavior::Raw {
+        status: 200,
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("content-encoding".into(), "gzip".into()),
+        ],
+        body: bytes::Bytes::from_static(GZIP_BODY),
+    })
+    .await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.headers().get("content-encoding").map(|v| v.as_bytes()),
+        Some(&b"gzip"[..]),
+        "content-encoding was dropped — reqwest decompressed the body"
+    );
+    assert_eq!(
+        resp.bytes().await.unwrap().as_ref(),
+        GZIP_BODY,
+        "body was re-encoded in transit"
+    );
+}
+
+#[tokio::test]
+async fn client_disconnect_tears_down_the_upstream_request() {
+    // Otherwise every abandoned Claude Code request leaves a live connection to
+    // OpenRouter generating (and billing for) tokens nobody will read.
+    const GAP: Duration = Duration::from_millis(50);
+    let mock = MockUpstream::start(Behavior::Sse {
+        // Long enough that the stream is unambiguously still running when we
+        // walk away: 60 * 50ms = 3s.
+        frames: (0..60).map(|i| format!(r#"{{"delta":{i}}}"#)).collect(),
+        gap: GAP,
+    })
+    .await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(r#"{"stream":true}"#)
+        .send()
+        .await
+        .unwrap();
+
+    let mut stream = resp.bytes_stream();
+    stream.next().await.expect("a first frame").unwrap();
+    assert!(
+        !mock.stream_dropped(),
+        "upstream stream ended before we disconnected; the test proves nothing"
+    );
+
+    // Dropping a partially-read response closes the connection to the proxy
+    // rather than returning it to the pool.
+    drop(stream);
+
+    let took = mock
+        .await_stream_dropped(Duration::from_secs(5))
+        .await
+        .expect("upstream stream was still alive 5s after the client left");
+    assert!(
+        took < Duration::from_secs(3),
+        "teardown took {took:?}, which is suspiciously close to the stream just finishing"
+    );
+}
+
 // ── Phase 3: routing ─────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -327,7 +466,7 @@ async fn unknown_paths_are_not_proxied() {
     );
 }
 
-// ── Failure paths the contract does not spell out ────────────────────────────
+// ── CONTRACT §1: proxy-origin errors, shaped per route family ────────────────
 
 #[tokio::test]
 async fn missing_key_is_a_503_and_never_reaches_the_upstream() {
@@ -343,7 +482,7 @@ async fn missing_key_is_a_503_and_never_reaches_the_upstream() {
 
     assert_eq!(resp.status(), 503);
     let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["error"]["type"], "no_api_key");
+    assert_eq!(body["error"]["type"], "upstream_error");
     assert!(
         mock.requests().is_empty(),
         "sent an unauthenticated request upstream"
@@ -365,6 +504,78 @@ async fn unreachable_upstream_is_a_502() {
     assert_eq!(resp.status(), 502);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"]["type"], "upstream_error");
+}
+
+#[tokio::test]
+async fn proxy_errors_use_the_dialect_of_the_route() {
+    // Both shapes are quoted from CONTRACT.md §1. Claude Code parses the
+    // Anthropic envelope and renders garbage on the OpenAI one, so the
+    // difference is load-bearing, not cosmetic.
+    let proxy = start_proxy("http://127.0.0.1:1", keys()).await;
+
+    // OpenAI family: { "error": { message, type, code } }
+    for path in ["/v1/chat/completions", "/v1/models"] {
+        let url = format!("{proxy}{path}");
+        let req = if path.ends_with("models") {
+            client().get(&url)
+        } else {
+            client().post(&url).body("{}")
+        };
+        let body: Value = req.send().await.unwrap().json().await.unwrap();
+
+        assert_eq!(body["error"]["type"], "upstream_error", "{path}");
+        assert!(body["error"]["message"].is_string(), "{path}");
+        // Present-and-null, not absent — some SDKs distinguish the two.
+        assert!(body["error"].get("code").is_some(), "{path} lost `code`");
+        assert!(body["error"]["code"].is_null(), "{path}");
+        assert!(
+            body.get("type").is_none(),
+            "{path} must not carry the Anthropic top-level `type`"
+        );
+    }
+
+    // Anthropic family: { "type": "error", "error": { type, message } }
+    let body: Value = client()
+        .post(format!("{proxy}/v1/messages"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "api_error");
+    assert!(body["error"]["message"].is_string());
+    assert!(
+        body["error"].get("code").is_none(),
+        "the Anthropic shape has no `code` field"
+    );
+}
+
+#[tokio::test]
+async fn upstream_error_bodies_are_never_reshaped() {
+    // CONTRACT.md §1: only errors the *proxy* originates get shaped. An error
+    // body from the upstream is relayed exactly as it arrived, even on
+    // /v1/messages where our own errors would look completely different.
+    let upstream_body = r#"{"error":{"message":"upstream said so","type":"whatever_openrouter_says","extra":[1,2]}}"#;
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 429,
+        body: upstream_body.to_string(),
+    })
+    .await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/messages"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 429);
+    assert_eq!(resp.text().await.unwrap(), upstream_body);
 }
 
 #[tokio::test]

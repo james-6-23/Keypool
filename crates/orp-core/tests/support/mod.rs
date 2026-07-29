@@ -8,8 +8,9 @@
 #![allow(dead_code)] // each test file uses a different subset of these helpers
 
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -58,12 +59,31 @@ pub enum Behavior {
     /// the total response takes `frames.len() * gap`. That difference is what
     /// the streaming test measures.
     Sse { frames: Vec<String>, gap: Duration },
+    /// Exact bytes plus exact headers, with nothing computed for us. Needed to
+    /// serve a body whose `content-encoding` claims compression.
+    Raw {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Bytes,
+    },
 }
 
 #[derive(Clone)]
 struct MockState {
     behavior: Arc<Mutex<Behavior>>,
     requests: Arc<Mutex<Vec<Recorded>>>,
+    stream_dropped: Arc<AtomicBool>,
+}
+
+/// Flips a flag when it is dropped. Parked inside the SSE generator so that
+/// dropping the response body — which is what should happen when the client
+/// on the far side of the proxy disconnects — is observable from the test.
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 pub struct MockUpstream {
@@ -77,6 +97,7 @@ impl MockUpstream {
         let state = MockState {
             behavior: Arc::new(Mutex::new(behavior)),
             requests: Arc::new(Mutex::new(Vec::new())),
+            stream_dropped: Arc::new(AtomicBool::new(false)),
         };
         // `fallback` catches every method and path, so the mock records
         // whatever the proxy sends rather than 404ing on a wrong path — that
@@ -92,6 +113,25 @@ impl MockUpstream {
 
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.requests.lock().unwrap().clone()
+    }
+
+    /// True once the mock's SSE generator has been dropped — i.e. the upstream
+    /// connection was torn down rather than left running.
+    pub fn stream_dropped(&self) -> bool {
+        self.state.stream_dropped.load(Ordering::SeqCst)
+    }
+
+    /// Poll `stream_dropped` until it flips or `within` elapses. Returns how
+    /// long it took, or `None` on timeout.
+    pub async fn await_stream_dropped(&self, within: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if self.stream_dropped() {
+                return Some(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        None
     }
 
     /// The single request this mock received. Panics otherwise, which is the
@@ -147,11 +187,16 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
         ),
 
         Behavior::Sse { frames, gap } => {
+            // Owned by the generator below, so it is dropped exactly when the
+            // stream is.
+            let flag = DropFlag(state.stream_dropped.clone());
+
             // `async_stream::stream!` writes a generator as straight-line code:
             // each `yield` becomes one item of the stream, and the `.await`s in
             // between suspend it. Without it this would be a hand-written
             // `Stream` impl with a state machine.
             let s = async_stream::stream! {
+                let _flag = flag;
                 for f in frames {
                     yield Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {f}\n\n")));
                     tokio::time::sleep(gap).await;
@@ -164,6 +209,18 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
                 .header("cache-control", "no-cache")
                 .body(Body::from_stream(s))
                 .unwrap()
+        }
+
+        Behavior::Raw {
+            status,
+            headers,
+            body,
+        } => {
+            let mut b = Response::builder().status(StatusCode::from_u16(status).unwrap());
+            for (k, v) in headers {
+                b = b.header(k, v);
+            }
+            b.body(Body::from(body)).unwrap()
         }
     }
 }
