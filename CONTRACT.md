@@ -62,8 +62,20 @@ export OPENAI_API_KEY="dummy"
 | 情形 | 返回客户端 | `errorKind` |
 |---|---|---|
 | 上游连不上 / 连接超时 | `502` | `connectFailed` |
-| 池里没有可用 key（全部冷却/拉黑/未配置） | `503` | `noKeys` |
-| 重试次数耗尽 | `502` | `retriesExhausted` |
+| **一个 key 都没拿到**（池空/全部冷却/未配置） | `503` | `noKeys` |
+| **至少试过一次**但重试预算耗尽 | `502` | `retriesExhausted` |
+| 请求本身被代理拒绝（体积超限等） | `413` 等 | `badRequest` |
+
+> **`502` 和 `503` 的分界线是「有没有真的发出过一次请求」**，不是「重试了几次」。
+> 池子比 `retryMax` 小的时候两条规则都能套上，所以按事实判定：
+> 一个 key 都没拿到 → `503`；拿到过 key 并且请求过上游 → `502`。
+
+**`retryMax` 是总尝试次数，不是"重试次数"。** `retryMax = 3` 表示最多向上游发 **3 次**
+请求（1 次首发 + 2 次重试），不是 4 次。这一条含糊会直接变成真金白银的偏差。
+
+**重试还受墙上时钟约束**：`retryBudgetSecs`（默认 20s）一到就停止重试并返回
+`retriesExhausted`，不管还剩几次配额。否则 3 次 × 10s 连接超时 = 30s 以上客户端
+什么都听不到，而 Claude Code 自己的超时早就先触发了。
 
 反之，上游明确返回了 `502`/`503` 时：`origin === 'upstream'`、
 `errorKind === 'upstreamStatus'`、`statusCode === clientStatus === 502`，错误体原样透传。
@@ -103,13 +115,31 @@ export OPENAI_API_KEY="dummy"
 
 | 上游状态码 | 动作 | 冷却时长 | 可重试 |
 |---|---|---|---|
-| `401` `403` | key 无效/被撤销 → **dead** | 永久 | ✅ 换下一个 |
+| `401` | key 无效/被撤销 → **dead** | 永久 | ✅ 换下一个 |
 | `402` | 余额耗尽 → **dead** | 永久 | ✅ 换下一个 |
 | `429` | 限流 → **cooling** | 60s（可配） | ✅ 换下一个 |
 | `408` `500` `502` `503` `504` | 上游抖动 → **cooling** | 15s（可配） | ✅ 换下一个 |
-| `400` `404` `413` `422` | 请求本身有问题 | 不影响 key | ❌ 原样返回客户端 |
+| `400` `403` `404` `413` `422` | 请求本身有问题 | **不影响 key** | ❌ 原样返回客户端 |
 | `2xx` | 成功 → 清空该 key 连续失败计数 | — | — |
 | 网络层超时/连接失败 | **cooling** | 15s | ✅ 换下一个 |
+| **其余一切未列出的状态码（3xx、501、505、507…）** | **不影响 key** | — | ❌ 原样返回客户端 |
+
+> **`403` 曾经被归在 `401` 那一行，那是个会烧掉整个 key 池的 bug。**
+> OpenRouter 的 `403` 是**内容审核/策略拒绝**，属于**请求**的性质，不是 key 的性质。
+> 按旧规则走一遍：某个 prompt 触发审核 → `403` → 标记 key 为 dead → 换下一个 →
+> 同样的 prompt 同样的 `403` → dead → …… 一次请求打死 `retryMax` 个 key，
+> 而 §2.3 规定 dead 的 key **永不自动恢复**。一个 prompt，永久的手工恢复工作。
+> 真正被吊销的 key 走的是 `401`，那一行仍然判 dead。
+
+**不跟随重定向。** reqwest 必须关闭 redirect following：跟随会把我们注入的
+`Authorization` 头发到一个我们没有选择的主机上。`3xx` 按上表原样透传给客户端。
+
+**重试期间禁止 `tokio::spawn`。** 客户端断开能自动拆掉上游连接，靠的是一条
+「客户端 TCP → hyper response body → `Body::from_stream` → reqwest 流」的
+所有权链（实测约 22ms）。任何把 `reqwest::Response` 或其 stream 移进游离任务的写法
+都会切断这条链，结果是客户端早就走了、OpenRouter 那边还在生成并且**还在计费**。
+**Phase 10 的用量统计是最可能踩这个坑的地方**：用 stream 适配器（`.inspect()` / `.map()`）
+链不会断，用「spawn 一个任务去消费 channel」链就断了，而且不会有任何报错。
 
 ### 2.3 探活
 
@@ -159,7 +189,8 @@ export interface Settings {
   port: number;                  // 默认 3100
   upstreamBase: string;          // 默认 "https://openrouter.ai/api"
   rotation: RotationStrategy;
-  retryMax: number;              // 默认 3
+  retryMax: number;              // 默认 3 —— 总尝试次数，不是额外重试次数
+  retryBudgetSecs: number;       // 默认 20 —— 重试的墙上时钟上限
   cooldownRateLimitSecs: number; // 默认 60
   cooldownServerErrorSecs: number; // 默认 15
   probeIntervalSecs: number;     // 默认 60
@@ -171,11 +202,20 @@ export interface Settings {
 export type RequestOrigin = 'upstream' | 'proxy';
 
 export type ErrorKind =
-  | 'noKeys'           // 池里无可用 key，请求从未发出 → 客户端收 503
-  | 'retriesExhausted' // 连换 retryMax 个 key 仍失败   → 客户端收 502
-  | 'connectFailed'    // 连不上上游（DNS/TLS/超时）    → 客户端收 502
+  | 'noKeys'           // 一个 key 都没拿到，请求从未发出 → 客户端收 503
+  | 'retriesExhausted' // 试过至少一次，次数或时间预算耗尽 → 客户端收 502
+  | 'connectFailed'    // 连不上上游（DNS/TLS/超时）      → 客户端收 502
   | 'upstreamStatus'   // 上游明确返回错误码，已原样透传
+  | 'badRequest'       // 请求本身被代理拒绝（体积超限等），未到上游
+  | 'streamTruncated'  // 响应头是 200，但流中途断了 —— 见下
   | null;              // 成功
+
+/**
+ * `streamTruncated` 存在的理由：§2.1 规定流一旦开始就永不重试，中途失败只记录。
+ * 但这种请求的 statusCode 和 clientStatus 都是 200、origin 是 upstream，
+ * 如果没有这个标记，它和一次完全成功的请求在日志里长得一模一样。
+ * v2 修好了「响应头到达之前」的歧义，这一条修的是「响应体中途」的歧义。
+ */
 
 export interface RequestLog {
   id: string;
@@ -235,7 +275,7 @@ export interface BulkImportResult {
   duplicatesInPaste: number;    // 粘贴内容里自身重复（多半是手滑）
   duplicatesExisting: number;   // 池里已经有了（重复导入 key 文件，很正常）
   invalid: Array<{
-    index: number;              // 第几行（0-based），供 UI 在原文本框里标红
+    line: number;               // 见下方定义，供 UI 在原文本框里标红那一行
     reason: 'badPrefix' | 'tooShort';
   }>;
 }
@@ -252,12 +292,19 @@ export interface BulkImportResult {
 `keys_add_bulk` 的 `raw` 与前端预览用的 `src/lib/keyParser.ts` **必须实现同一套规则**，
 否则「提交前预览」和「提交后结果」会互相打脸：
 
-1. 按 `\n` 和 `,` 切分
-2. 每段 `trim()`
-3. 丢弃空串（不计入任何计数）
-4. 有效 ⟺ 以 `sk-or-v1-` 开头，且其后剩余长度 ≥ 8 → 否则 `badPrefix` / `tooShort`
+1. 先按 `\n` 切成**物理行**，行号 0-based。**空行也占行号**，不跳过
+2. 每行再按 `,` 切成若干段；一行可以有多个 key
+3. 每段 `trim()`；丢弃空串（不计入任何计数，也不影响行号）
+4. 有效 ⟺ 以 `sk-or-v1-` 开头，且其后剩余 **≥ 8 字节**（按 UTF-8 字节数，非字符数）
+   → 否则 `badPrefix` / `tooShort`
 5. 去重**区分大小写**，逐字节比较
 6. 顺序：先判有效性，再判粘贴内重复，最后判池内已存在
+
+> **`line` 是物理行号，不是段序号。** 这两个数在「一行里逗号分隔了多个 key」时就会分岔，
+> 而 `line` 的唯一用途是让 UI 在用户正看着的文本框里标红对应的行，所以必须是行号。
+> 空行照常占行号——否则丢弃空行后编号会整体前移，标红标到别的行上去，
+> 恰好把这个字段存在的意义抵消掉。
+> 同一行里有多个无效段时，`invalid` 里允许出现重复的 `line`，UI 把整行标红即可。
 
 前端拿不到明文，**无法在提交前判断「池内已存在」**，只能判 1–4 和粘贴内重复。
 这是设计使然，不是缺陷；导入对话框必须如实说明，不得假装能查重。
