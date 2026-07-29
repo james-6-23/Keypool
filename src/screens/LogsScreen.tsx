@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
-import { StatusCode } from '@/components/StatusCode';
+import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
@@ -33,35 +33,38 @@ const ENDPOINT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 ];
 
 export function LogsScreen() {
-  const [page, setPage] = useState(0);
   const [endpoint, setEndpoint] = useState<string>('all');
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   /**
-   * `logs_list` paginates by offset and new rows arrive at the head, so a live
-   * list would shift every page under the user. Instead the query is pinned to
-   * a token that only changes on an explicit refresh, and incoming
-   * `request:done` events are surfaced as a "N new" bar.
+   * Cursor pagination (§3.2). `cursors` is a stack: index 0 is the first page
+   * (no cursor) and each Next pushes the `nextBefore` the server handed back;
+   * Prev pops. No random page access, by design — offsets drifted under the
+   * user as `request:done` inserted rows at the head.
    */
+  const [cursors, setCursors] = useState<Array<string | undefined>>([
+    undefined,
+  ]);
+  const pageIndex = cursors.length - 1;
+
   const [refreshToken, setRefreshToken] = useState(0);
   const newSinceRefresh = useNewRequestCount(refreshToken);
 
   const args = useMemo<LogsListArgs>(() => {
-    const base: LogsListArgs = {
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
-    };
+    const base: LogsListArgs = { limit: PAGE_SIZE };
+    const cursor = cursors[pageIndex];
+    if (cursor !== undefined) base.before = cursor;
     if (endpoint !== 'all') base.endpoint = endpoint as Endpoint;
     if (onlyErrors) base.onlyErrors = true;
     return base;
-  }, [page, endpoint, onlyErrors]);
+  }, [cursors, pageIndex, endpoint, onlyErrors]);
 
   const logs = useLogs(args, refreshToken);
 
   const items = logs.data?.items ?? [];
   const total = logs.data?.total ?? 0;
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const nextBefore = logs.data?.nextBefore ?? null;
 
   const toggleExpanded = (id: string) => {
     setExpanded((prev) => {
@@ -72,22 +75,26 @@ export function LogsScreen() {
     });
   };
 
+  const resetToFirstPage = () => setCursors([undefined]);
+
   const refresh = () => {
-    setPage(0);
+    resetToFirstPage();
     setRefreshToken((t) => t + 1);
   };
 
-  const resetPage =
-    <T,>(setter: (v: T) => void) =>
-    (value: T) => {
-      setPage(0);
-      setter(value);
-    };
+  const rangeStart = pageIndex * PAGE_SIZE + 1;
+  const rangeEnd = pageIndex * PAGE_SIZE + items.length;
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2">
-        <Select value={endpoint} onValueChange={resetPage(setEndpoint)}>
+        <Select
+          value={endpoint}
+          onValueChange={(v) => {
+            resetToFirstPage();
+            setEndpoint(v);
+          }}
+        >
           <SelectTrigger className="w-52" aria-label="Filter by endpoint">
             <SelectValue />
           </SelectTrigger>
@@ -104,7 +111,10 @@ export function LogsScreen() {
           <Switch
             id="only-errors"
             checked={onlyErrors}
-            onCheckedChange={resetPage(setOnlyErrors)}
+            onCheckedChange={(v) => {
+              resetToFirstPage();
+              setOnlyErrors(v);
+            }}
           />
           <Label htmlFor="only-errors" className="cursor-pointer text-xs">
             Errors only
@@ -154,20 +164,26 @@ export function LogsScreen() {
               <tr className="border-b">
                 <th className="w-8" />
                 <th className="px-2 py-1.5 text-left font-medium">Time</th>
-                <th className="w-14 px-2 py-1.5 text-left font-medium">Code</th>
+                <th className="w-16 px-2 py-1.5 text-left font-medium">
+                  Status
+                </th>
+                <th className="w-20 px-2 py-1.5 text-left font-medium">
+                  Failure
+                </th>
                 <th className="px-2 py-1.5 text-left font-medium">Endpoint</th>
                 <th className="px-2 py-1.5 text-left font-medium">Model</th>
                 <th className="px-2 py-1.5 text-left font-medium">Key</th>
                 <th className="px-2 py-1.5 text-right font-medium">Latency</th>
                 <th className="px-2 py-1.5 text-right font-medium">Tokens</th>
                 <th className="px-2 py-1.5 text-center font-medium">Stream</th>
-                <th className="px-2 py-1.5 text-right font-medium">Retries</th>
+                <th className="px-2 py-1.5 text-right font-medium">Tried</th>
               </tr>
             </thead>
             <tbody>
               {items.map((log) => {
                 const isOpen = expanded.has(log.id);
-                const hasDetail = log.error !== null;
+                const hasDetail =
+                  log.error !== null || log.attemptedKeyIds.length > 1;
                 return (
                   <Fragment key={log.id}>
                     <tr
@@ -177,12 +193,15 @@ export function LogsScreen() {
                         isOpen && 'bg-accent/40',
                       )}
                       onClick={() => hasDetail && toggleExpanded(log.id)}
+                      data-testid="log-row"
                     >
                       <td className="pl-2">
                         {hasDetail && (
                           <button
                             type="button"
-                            aria-label={isOpen ? 'Hide error' : 'Show error'}
+                            aria-label={
+                              isOpen ? 'Hide details' : 'Show details'
+                            }
                             aria-expanded={isOpen}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -202,12 +221,15 @@ export function LogsScreen() {
                         {formatDateTime(log.ts)}
                       </td>
                       <td className="px-2 py-1.5">
-                        <StatusCode code={log.statusCode} />
+                        <OutcomeCell log={log} />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <OriginTag log={log} />
                       </td>
                       <td className="px-2 py-1.5 font-mono text-2xs text-muted-foreground">
                         {log.endpoint}
                       </td>
-                      <td className="max-w-[16rem] truncate px-2 py-1.5">
+                      <td className="max-w-[14rem] truncate px-2 py-1.5">
                         {log.model ?? (
                           <span className="text-muted-foreground">—</span>
                         )}
@@ -240,24 +262,49 @@ export function LogsScreen() {
                       <td
                         className={cn(
                           'tabular px-2 py-1.5 text-right',
-                          log.retryCount > 0
+                          log.attemptedKeyIds.length > 1
                             ? 'text-status-cooling'
                             : 'text-muted-foreground',
                         )}
                       >
-                        {log.retryCount}
+                        {log.attemptedKeyIds.length}
                       </td>
                     </tr>
-                    {isOpen && log.error !== null && (
+                    {isOpen && (
                       <tr className="border-b bg-destructive/5">
                         <td />
-                        <td colSpan={9} className="px-2 py-2">
-                          <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                            Error
-                          </div>
-                          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive">
-                            {log.error}
-                          </pre>
+                        <td colSpan={10} className="px-2 py-2">
+                          {log.error !== null && (
+                            <>
+                              <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                                Error · {log.origin}
+                                {log.errorKind === null
+                                  ? ''
+                                  : ` · ${log.errorKind}`}
+                              </div>
+                              <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive">
+                                {log.error}
+                              </pre>
+                            </>
+                          )}
+                          {log.attemptedKeyIds.length > 1 && (
+                            <div className="mt-2">
+                              <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                                Keys tried ({log.attemptedKeyIds.length}, in
+                                order)
+                              </div>
+                              <ol className="space-y-0.5 font-mono text-2xs text-muted-foreground">
+                                {log.attemptedKeyIds.map((id, i) => (
+                                  <li key={`${id}-${i}`}>
+                                    {i + 1}. {id}
+                                    {i === log.attemptedKeyIds.length - 1
+                                      ? ' (final)'
+                                      : ''}
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     )}
@@ -269,32 +316,32 @@ export function LogsScreen() {
         )}
       </div>
 
-      {/* Pagination */}
+      {/* Cursor pagination */}
       <div className="flex shrink-0 items-center gap-3 border-t px-3 py-1.5">
         <span className="tabular text-xs text-muted-foreground">
-          {total === 0
-            ? '0'
-            : `${page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, total)}`}{' '}
-          of {total.toLocaleString('en-US')}
+          {items.length === 0 ? '0' : `${rangeStart}–${rangeEnd}`} of{' '}
+          {total.toLocaleString('en-US')}
         </span>
         <div className="ml-auto flex items-center gap-1">
           <Button
             variant="outline"
             size="xs"
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-            disabled={page === 0 || logs.isFetching}
+            onClick={() => setCursors((c) => c.slice(0, -1))}
+            disabled={pageIndex === 0 || logs.isFetching}
           >
             <ChevronLeft className="h-3 w-3" />
             Prev
           </Button>
           <span className="tabular px-2 text-xs text-muted-foreground">
-            {page + 1} / {pageCount}
+            page {pageIndex + 1}
           </span>
           <Button
             variant="outline"
             size="xs"
-            onClick={() => setPage((p) => p + 1)}
-            disabled={page + 1 >= pageCount || logs.isFetching}
+            onClick={() =>
+              nextBefore !== null && setCursors((c) => [...c, nextBefore])
+            }
+            disabled={nextBefore === null || logs.isFetching}
           >
             Next
             <ChevronRight className="h-3 w-3" />

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockIpc } from './mock';
-import type { ApiKey, IpcApi, KeyStatus } from './types';
+import type { ApiKey, IpcApi, KeyStatus, LogsListResult } from './types';
 
 function freshIpc(): IpcApi {
   return createMockIpc({ liveEvents: false, latency: 0 });
@@ -37,60 +37,172 @@ describe('mock ipc', () => {
   });
 
   it('seeds request logs newest-first', async () => {
-    const { items, total } = await ipc.logsList({ limit: 500, offset: 0 });
+    const { items, total } = await ipc.logsList({ limit: 500 });
     expect(total).toBe(200);
     const timestamps = items.map((l) => l.ts);
     const sorted = [...timestamps].sort((a, b) => b.localeCompare(a));
     expect(timestamps).toEqual(sorted);
   });
 
-  it('paginates logs by limit and offset', async () => {
-    const first = await ipc.logsList({ limit: 10, offset: 0 });
-    const second = await ipc.logsList({ limit: 10, offset: 10 });
+  it('paginates logs by cursor without repeating the boundary row', async () => {
+    const first = await ipc.logsList({ limit: 10 });
     expect(first.items).toHaveLength(10);
+    expect(first.nextBefore).not.toBeNull();
+
+    const second = await ipc.logsList({
+      limit: 10,
+      before: first.nextBefore ?? undefined,
+    });
     expect(second.items).toHaveLength(10);
-    expect(first.items[0]?.id).not.toBe(second.items[0]?.id);
+
+    const firstIds = new Set(first.items.map((l) => l.id));
+    // No overlap: the cursor is strictly-less-than.
+    expect(second.items.some((l) => firstIds.has(l.id))).toBe(false);
+    // And the second page is strictly older.
+    expect(second.items[0]!.ts <= first.items.at(-1)!.ts).toBe(true);
+  });
+
+  it('reports nextBefore === null on the last page', async () => {
+    const all = await ipc.logsList({ limit: 500 });
+    expect(all.items).toHaveLength(200);
+    expect(all.nextBefore).toBeNull();
+  });
+
+  it('walks every log exactly once by following the cursor', async () => {
+    const seen: string[] = [];
+    let before: string | undefined;
+    for (let guard = 0; guard < 50; guard += 1) {
+      const page: LogsListResult = await ipc.logsList({ limit: 40, before });
+      seen.push(...page.items.map((l) => l.id));
+      if (page.nextBefore === null) break;
+      before = page.nextBefore;
+    }
+    expect(seen).toHaveLength(200);
+    expect(new Set(seen).size).toBe(200);
   });
 
   it('filters logs by endpoint', async () => {
     const { items } = await ipc.logsList({
       limit: 500,
-      offset: 0,
       endpoint: '/v1/messages',
     });
     expect(items.length).toBeGreaterThan(0);
     expect(items.every((l) => l.endpoint === '/v1/messages')).toBe(true);
   });
 
-  it('filters logs to errors only', async () => {
-    const { items } = await ipc.logsList({
-      limit: 500,
-      offset: 0,
-      onlyErrors: true,
-    });
+  it('filters logs to errors only, using errorKind not the status code', async () => {
+    const { items } = await ipc.logsList({ limit: 500, onlyErrors: true });
     expect(items.length).toBeGreaterThan(0);
-    expect(
-      items.every(
-        (l) => l.error !== null || l.statusCode === null || l.statusCode >= 400,
-      ),
-    ).toBe(true);
+    expect(items.every((l) => l.errorKind !== null)).toBe(true);
   });
 
-  it('adds keys and reports added / duplicates / invalid', async () => {
+  it('keeps statusCode null and origin proxy for proxy-side failures', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    const proxyFailures = items.filter((l) => l.origin === 'proxy');
+    expect(proxyFailures.length).toBeGreaterThan(0);
+    for (const log of proxyFailures) {
+      // §1: upstream never responded, so its status must be null...
+      expect(log.statusCode).toBeNull();
+      // ...but the client still got a concrete code.
+      expect(typeof log.clientStatus).toBe('number');
+      expect(log.errorKind).not.toBe('upstreamStatus');
+    }
+  });
+
+  it('passes upstream errors through with statusCode === clientStatus', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    const upstreamErrors = items.filter(
+      (l) => l.errorKind === 'upstreamStatus',
+    );
+    expect(upstreamErrors.length).toBeGreaterThan(0);
+    for (const log of upstreamErrors) {
+      expect(log.origin).toBe('upstream');
+      expect(log.statusCode).toBe(log.clientStatus);
+    }
+  });
+
+  it('records no attempted keys when the pool was empty', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    for (const log of items.filter((l) => l.errorKind === 'noKeys')) {
+      expect(log.attemptedKeyIds).toEqual([]);
+      expect(log.keyId).toBeNull();
+      expect(log.clientStatus).toBe(503);
+    }
+  });
+
+  it('always records the final key last in attemptedKeyIds', async () => {
+    const { items } = await ipc.logsList({ limit: 500 });
+    for (const log of items.filter((l) => l.keyId !== null)) {
+      expect(log.attemptedKeyIds.at(-1)).toBe(log.keyId);
+    }
+  });
+
+  it('never marks a key dead for a 403 (§2.2 pool-burn guard)', async () => {
+    // 403 is content moderation — a property of the request, not the key.
+    // Treating it as revocation lets one bad prompt kill retryMax keys, and
+    // dead keys never auto-recover. Seeded logs must reflect that.
+    const { items } = await ipc.logsList({ limit: 500 });
+    const moderated = items.filter((l) => l.statusCode === 403);
+    expect(moderated.length).toBeGreaterThan(0);
+    for (const log of moderated) {
+      expect(log.origin).toBe('upstream');
+      expect(log.errorKind).toBe('upstreamStatus');
+    }
+    // Genuine revocation is 401, and that one does kill the key.
+    expect(items.some((l) => l.statusCode === 401)).toBe(true);
+  });
+
+  it('adds keys and reports the v2 result shape', async () => {
     const a = `sk-or-v1-${'1'.repeat(64)}`;
     const b = `sk-or-v1-${'2'.repeat(64)}`;
     const result = await ipc.keysAddBulk({
       raw: [a, b, a, 'garbage'].join('\n'),
     });
-    expect(result).toEqual({ added: 2, duplicates: 1, invalid: 1 });
+    expect(result.added).toHaveLength(2);
+    expect(result.duplicatesInPaste).toBe(1);
+    expect(result.duplicatesExisting).toBe(0);
+    expect(result.invalid).toEqual([{ index: 3, reason: 'badPrefix' }]);
     expect(await ipc.keysList()).toHaveLength(14);
   });
 
-  it('counts a re-import of the same key as a duplicate', async () => {
+  it('separates pool duplicates from paste duplicates', async () => {
     const a = `sk-or-v1-${'3'.repeat(64)}`;
-    await ipc.keysAddBulk({ raw: a });
-    const second = await ipc.keysAddBulk({ raw: a });
-    expect(second).toEqual({ added: 0, duplicates: 1, invalid: 0 });
+    const first = await ipc.keysAddBulk({ raw: a });
+    expect(first.added).toHaveLength(1);
+
+    // Re-importing the same key twice: one already in the pool, one repeated
+    // in the paste. The two counts must not be conflated.
+    const second = await ipc.keysAddBulk({ raw: `${a}\n${a}` });
+    expect(second.added).toEqual([]);
+    expect(second.duplicatesExisting).toBe(1);
+    expect(second.duplicatesInPaste).toBe(1);
+    expect(second.invalid).toEqual([]);
+  });
+
+  it('returns ids for added keys that resolve against the pool', async () => {
+    const a = `sk-or-v1-${'7'.repeat(64)}`;
+    const { added } = await ipc.keysAddBulk({ raw: a });
+    const pool = await ipc.keysList();
+    expect(added).toHaveLength(1);
+    expect(pool.some((k) => k.id === added[0])).toBe(true);
+  });
+
+  it('sets a key label', async () => {
+    const before = await ipc.keysList();
+    const target = before[0] as ApiKey;
+    const updated = await ipc.keysSetLabel({
+      id: target.id,
+      label: 'production',
+    });
+    expect(updated.label).toBe('production');
+    const after = await ipc.keysList();
+    expect(after.find((k) => k.id === target.id)?.label).toBe('production');
+  });
+
+  it('rejects labelling a key that no longer exists', async () => {
+    await expect(ipc.keysSetLabel({ id: 'nope', label: 'x' })).rejects.toThrow(
+      /no longer exists/i,
+    );
   });
 
   it('deletes keys by id', async () => {

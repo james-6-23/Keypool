@@ -4,6 +4,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import {
   Activity,
+  BarChart3,
   KeyRound,
   Moon,
   ScrollText,
@@ -18,8 +19,9 @@ import { DashboardScreen } from '@/screens/DashboardScreen';
 import { KeysScreen } from '@/screens/KeysScreen';
 import { LogsScreen } from '@/screens/LogsScreen';
 import { SettingsScreen } from '@/screens/SettingsScreen';
+import { UsageScreen } from '@/screens/UsageScreen';
 
-type ScreenId = 'dashboard' | 'keys' | 'logs' | 'settings';
+type ScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
 
 const NAV: ReadonlyArray<{
   id: ScreenId;
@@ -29,6 +31,7 @@ const NAV: ReadonlyArray<{
   { id: 'dashboard', label: 'Dashboard', icon: Activity },
   { id: 'keys', label: 'Keys', icon: KeyRound },
   { id: 'logs', label: 'Logs', icon: ScrollText },
+  { id: 'usage', label: 'Usage', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ];
 
@@ -97,6 +100,7 @@ export function App() {
           {screen === 'dashboard' && <DashboardScreen />}
           {screen === 'keys' && <KeysScreen />}
           {screen === 'logs' && <LogsScreen />}
+          {screen === 'usage' && <UsageScreen />}
           {screen === 'settings' && <SettingsScreen />}
         </main>
       </div>

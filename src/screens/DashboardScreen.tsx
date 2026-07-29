@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { toast } from 'sonner';
-import { Play, Square, Copy, Loader2 } from 'lucide-react';
+import { AlertTriangle, Play, Square, Copy, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { StatusCode } from '@/components/StatusCode';
+import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useKeys, useServerStatus, useServerToggle } from '@/hooks/useIpc';
 import { useRecentRequests } from '@/hooks/useIpcEvents';
 import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
@@ -61,6 +61,45 @@ export function DashboardScreen() {
     for (const key of keys.data ?? []) base[key.status] += 1;
     return base;
   }, [keys.data]);
+
+  /**
+   * The point of `origin`/`errorKind` (CONTRACT.md v2): tell the user whether
+   * the problem is their key pool or OpenRouter, because the two need opposite
+   * responses. Looks only at the live buffer, so it reflects right now.
+   */
+  const proxyTrouble = useMemo((): {
+    title: string;
+    detail: string;
+  } | null => {
+    const window = recent.slice(0, 12);
+    if (window.length < 3) return null;
+
+    const count = (kind: string) =>
+      window.filter((l) => l.errorKind === kind).length;
+
+    if (count('noKeys') > 0) {
+      return {
+        title: 'Requests are being rejected — no usable keys',
+        detail:
+          'The pool has nothing active, so requests fail before reaching OpenRouter. Import more keys, re-enable disabled ones, or wait for cooling keys to recover.',
+      };
+    }
+    if (count('connectFailed') >= 2) {
+      return {
+        title: 'Cannot reach OpenRouter',
+        detail:
+          'Several requests failed before getting a response. Your keys are fine — this is the network or the upstream.',
+      };
+    }
+    if (count('retriesExhausted') >= 2) {
+      return {
+        title: 'Requests are burning through keys',
+        detail:
+          'Multiple requests tried every retry and still failed. Check the Keys screen for a wave of cooling or dead keys.',
+      };
+    }
+    return null;
+  }, [recent]);
 
   const running = status.data?.running ?? false;
   const port = status.data?.port ?? 3100;
@@ -158,6 +197,20 @@ export function DashboardScreen() {
           </div>
         )}
 
+        {proxyTrouble !== null && (
+          <div className="flex items-start gap-2 rounded-md border border-status-cooling/40 bg-status-cooling/10 px-3 py-2 text-xs">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-cooling" />
+            <div>
+              <div className="font-medium text-status-cooling">
+                {proxyTrouble.title}
+              </div>
+              <div className="mt-0.5 text-muted-foreground">
+                {proxyTrouble.detail}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Key counts */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <Stat
@@ -218,8 +271,11 @@ export function DashboardScreen() {
                         <td className="tabular w-16 py-1.5 pl-4 text-muted-foreground">
                           {formatClock(log.ts)}
                         </td>
-                        <td className="w-12 py-1.5">
-                          <StatusCode code={log.statusCode} />
+                        <td className="w-14 py-1.5">
+                          <OutcomeCell log={log} />
+                        </td>
+                        <td className="w-20 py-1.5">
+                          <OriginTag log={log} />
                         </td>
                         <td className="w-40 truncate py-1.5 font-mono text-2xs text-muted-foreground">
                           {log.endpoint}

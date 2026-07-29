@@ -24,6 +24,7 @@ import {
   useKeys,
   useProbeKeys,
   useSetKeyEnabled,
+  useSetKeyLabel,
 } from '@/hooks/useIpc';
 import { cn, formatCompact, formatNumber, formatRelative } from '@/lib/utils';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
@@ -45,6 +46,7 @@ const COLS =
 export function KeysScreen() {
   const keys = useKeys();
   const setEnabled = useSetKeyEnabled();
+  const setLabel = useSetKeyLabel();
   const probe = useProbeKeys();
   const remove = useDeleteKeys();
 
@@ -52,6 +54,9 @@ export function KeysScreen() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [probing, setProbing] = useState<Set<string>>(new Set());
+  /** Ids from the last import, highlighted briefly so they are findable. */
+  const [justImported, setJustImported] = useState<Set<string>>(new Set());
+  const [editingLabel, setEditingLabel] = useState<string | null>(null);
 
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -66,6 +71,13 @@ export function KeysScreen() {
       );
     });
   }, [keys.data, statusFilter, search]);
+
+  // `added` ids from BulkImportResult let us point at exactly what landed.
+  useEffect(() => {
+    if (justImported.size === 0) return;
+    const timer = window.setTimeout(() => setJustImported(new Set()), 6000);
+    return () => window.clearTimeout(timer);
+  }, [justImported]);
 
   // Drop selections for rows that no longer exist (deleted, or filtered away).
   useEffect(() => {
@@ -211,7 +223,9 @@ export function KeysScreen() {
             )}
             Probe all
           </Button>
-          <BulkImportDialog />
+          <BulkImportDialog
+            onImported={(ids) => setJustImported(new Set(ids))}
+          />
         </div>
       </div>
 
@@ -303,6 +317,7 @@ export function KeysScreen() {
               if (!key) return null;
               const isSelected = selected.has(key.id);
               const isProbing = probing.has(key.id);
+              const isNew = justImported.has(key.id);
               return (
                 <div
                   key={key.id}
@@ -310,6 +325,7 @@ export function KeysScreen() {
                     COLS,
                     'absolute left-0 top-0 w-full border-b text-xs transition-colors hover:bg-accent/40',
                     isSelected && 'bg-accent/60',
+                    isNew && 'bg-status-active/10',
                   )}
                   style={{
                     height: ROW_HEIGHT,
@@ -330,14 +346,48 @@ export function KeysScreen() {
                     {key.keyMasked}
                   </span>
 
-                  <span
-                    className={cn(
-                      'truncate',
-                      key.label === '' && 'text-muted-foreground',
-                    )}
-                  >
-                    {key.label === '' ? '—' : key.label}
-                  </span>
+                  {editingLabel === key.id ? (
+                    <Input
+                      autoFocus
+                      defaultValue={key.label}
+                      aria-label={`Label for ${key.keyMasked}`}
+                      className="h-6 px-1 text-xs"
+                      onBlur={(e) => {
+                        const next = e.target.value.trim();
+                        setEditingLabel(null);
+                        if (next !== key.label) {
+                          setLabel.mutate(
+                            { id: key.id, label: next },
+                            {
+                              onError: (error: Error) =>
+                                toast.error('Could not save label', {
+                                  description: error.message,
+                                }),
+                            },
+                          );
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                        if (e.key === 'Escape') {
+                          e.currentTarget.value = key.label;
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setEditingLabel(key.id)}
+                      aria-label={`Edit label for ${key.keyMasked}`}
+                      className={cn(
+                        'truncate rounded px-1 py-0.5 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        key.label === '' && 'text-muted-foreground',
+                      )}
+                    >
+                      {key.label === '' ? 'add label…' : key.label}
+                    </button>
+                  )}
 
                   <span>
                     <StatusBadge

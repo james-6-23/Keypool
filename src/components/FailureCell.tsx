@@ -1,0 +1,147 @@
+/**
+ * Renders the outcome of a request, branching on `origin` / `errorKind` —
+ * never on the `error` free text, which CONTRACT.md §3.1 marks as display-only
+ * and subject to rewording.
+ *
+ * The distinction this exists to draw: "your key pool is exhausted" and
+ * "OpenRouter is down" both surface a 503 to the client, and they need
+ * opposite responses from the user. Before v2 of the contract they were
+ * indistinguishable.
+ */
+
+import {
+  CloudOff,
+  KeyRound,
+  RefreshCcwDot,
+  ServerCrash,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import type { ErrorKind, RequestLog } from '@/lib/ipc';
+
+interface KindPresentation {
+  icon: LucideIcon;
+  /** Short enough for a dense table cell. */
+  label: string;
+  /** What the user should actually do about it. */
+  explanation: string;
+  tone: 'proxy' | 'upstream';
+}
+
+const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
+  noKeys: {
+    icon: KeyRound,
+    label: 'No keys',
+    explanation:
+      'The pool had nothing usable, so this request never left the proxy. Import more keys, or wait for cooling ones to recover.',
+    tone: 'proxy',
+  },
+  retriesExhausted: {
+    icon: RefreshCcwDot,
+    label: 'Retries out',
+    explanation:
+      'Every key the proxy tried failed. Check the attempted keys below — if they all went dead at once, something is wrong with the account, not the request.',
+    tone: 'proxy',
+  },
+  connectFailed: {
+    icon: CloudOff,
+    label: 'Unreachable',
+    explanation:
+      'The proxy could not reach OpenRouter at all (DNS, TLS, or timeout). Your keys are fine; the network or the upstream is not.',
+    tone: 'proxy',
+  },
+  upstreamStatus: {
+    icon: ServerCrash,
+    label: 'Upstream',
+    explanation:
+      'OpenRouter returned this error itself and the proxy passed it through untouched.',
+    tone: 'upstream',
+  },
+};
+
+export function failureLabel(kind: ErrorKind): string | null {
+  return kind === null ? null : PRESENTATION[kind].label;
+}
+
+/**
+ * The status column. Shows what the client received, and — when the proxy
+ * synthesised that status rather than relaying it — why.
+ */
+export function OutcomeCell({ log }: { log: RequestLog }) {
+  const { clientStatus, statusCode, origin, errorKind } = log;
+
+  if (errorKind === null) {
+    return (
+      <span className="tabular font-medium text-status-active">
+        {clientStatus}
+      </span>
+    );
+  }
+
+  const presentation = PRESENTATION[errorKind];
+  const Icon = presentation.icon;
+  const proxyOrigin = origin === 'proxy';
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="flex cursor-help items-center gap-1">
+          <span
+            className={cn(
+              'tabular font-medium',
+              clientStatus >= 500 ? 'text-status-dead' : 'text-status-cooling',
+            )}
+          >
+            {clientStatus}
+          </span>
+          <Icon
+            className={cn(
+              'h-3 w-3 shrink-0',
+              proxyOrigin ? 'text-status-cooling' : 'text-muted-foreground',
+            )}
+          />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm">
+        <div className="mb-1 font-medium">
+          {proxyOrigin ? 'Proxy-side failure' : 'Upstream error'} ·{' '}
+          {presentation.label}
+        </div>
+        <p className="leading-relaxed text-muted-foreground">
+          {presentation.explanation}
+        </p>
+        <p className="mt-1 leading-relaxed text-muted-foreground">
+          Client received {clientStatus}.{' '}
+          {statusCode === null
+            ? 'Upstream never responded.'
+            : `Upstream returned ${statusCode}.`}
+        </p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Compact origin tag for the Logs table. */
+export function OriginTag({ log }: { log: RequestLog }) {
+  if (log.errorKind === null) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  const presentation = PRESENTATION[log.errorKind];
+  return (
+    <span
+      className={cn(
+        'rounded px-1.5 py-0.5 text-2xs font-medium',
+        presentation.tone === 'proxy'
+          ? 'bg-status-cooling/15 text-status-cooling'
+          : 'bg-status-dead/15 text-status-dead',
+      )}
+    >
+      {presentation.label}
+    </span>
+  );
+}

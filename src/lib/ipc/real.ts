@@ -13,11 +13,12 @@ import type {
   IpcApi,
   IpcEventMap,
   IpcEventName,
+  BulkImportResult,
   KeysAddBulkArgs,
-  KeysAddBulkResult,
   KeysDeleteArgs,
   KeysProbeArgs,
   KeysSetEnabledArgs,
+  KeysSetLabelArgs,
   LogsListArgs,
   LogsListResult,
   ServerStatus,
@@ -35,10 +36,12 @@ export function createRealIpc(): IpcApi {
 
     keysList: () => invoke<ApiKey[]>('keys_list'),
     keysAddBulk: (args: KeysAddBulkArgs) =>
-      invoke<KeysAddBulkResult>('keys_add_bulk', args),
+      invoke<BulkImportResult>('keys_add_bulk', args),
     keysDelete: (args: KeysDeleteArgs) => invoke<void>('keys_delete', args),
     keysSetEnabled: (args: KeysSetEnabledArgs) =>
       invoke<ApiKey>('keys_set_enabled', args),
+    keysSetLabel: (args: KeysSetLabelArgs) =>
+      invoke<ApiKey>('keys_set_label', args),
     keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),
 
     settingsGet: () => invoke<Settings>('settings_get'),

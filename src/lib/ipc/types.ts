@@ -49,20 +49,35 @@ export interface Settings {
 /** The three routes the proxy exposes. CONTRACT.md §1. */
 export type Endpoint = '/v1/chat/completions' | '/v1/messages' | '/v1/models';
 
+/** Who to blame for a failure. UI must branch on this, never on `error`. */
+export type RequestOrigin = 'upstream' | 'proxy';
+
+export type ErrorKind =
+  'noKeys' | 'retriesExhausted' | 'connectFailed' | 'upstreamStatus' | null;
+
 export interface RequestLog {
   id: string;
   ts: string;
   endpoint: Endpoint;
   model: string | null;
+  /** The key finally used, or the last one attempted. */
   keyId: string | null;
   keyMasked: string | null;
-  /** null = no upstream response was ever received (network-layer failure). */
+  /** Every key tried for this request, in order, including the final one. */
+  attemptedKeyIds: string[];
+  origin: RequestOrigin;
+  errorKind: ErrorKind;
+  /** The **upstream's** status. null when upstream never responded, which is
+   *  always the case when `origin === 'proxy'`. */
   statusCode: number | null;
+  /** What the proxy actually returned to the **client**. Never null. */
+  clientStatus: number;
   latencyMs: number;
   streamed: boolean;
   promptTokens: number | null;
   completionTokens: number | null;
   retryCount: number;
+  /** Free text, display only. Wording may change at any time — do not branch. */
   error: string | null;
 }
 
@@ -104,10 +119,22 @@ export type KeysAddBulkArgs = {
   raw: string;
 };
 
-export interface KeysAddBulkResult {
-  added: number;
-  duplicates: number;
-  invalid: number;
+/** Why a pasted fragment was rejected. See CONTRACT.md §3.2.1 rule 4. */
+export type InvalidKeyReason = 'badPrefix' | 'tooShort';
+
+export interface InvalidKeyEntry {
+  /** Index among non-empty fragments, 0-based. Never the raw line content —
+   *  a near-miss line is often a truncated real key (§3.2 security note). */
+  index: number;
+  reason: InvalidKeyReason;
+}
+
+export interface BulkImportResult {
+  /** Ids of newly added keys, so the UI can highlight and scroll to them. */
+  added: string[];
+  duplicatesInPaste: number;
+  duplicatesExisting: number;
+  invalid: InvalidKeyEntry[];
 }
 
 export type KeysDeleteArgs = {
@@ -119,18 +146,24 @@ export type KeysSetEnabledArgs = {
   enabled: boolean;
 };
 
+export type KeysSetLabelArgs = {
+  id: string;
+  label: string;
+};
+
 /** `ids` omitted means "probe every key in the pool". */
 export type KeysProbeArgs = {
   ids?: string[];
 };
 
+/**
+ * Cursor-based, not offset-based (§3.2). `before` carries the `ts` of the last
+ * row on the previous page; omit it for the first page. Offset pagination
+ * drifted under the user as `request:done` inserted new rows at the head.
+ */
 export type LogsListArgs = {
   limit: number;
-  offset: number;
-  /**
-   * Contract types this as a bare `string`. Narrowed to the route union here:
-   * strictly narrower, wire-compatible, no contract change needed.
-   */
+  before?: string;
   endpoint?: Endpoint;
   onlyErrors?: boolean;
 };
@@ -138,6 +171,8 @@ export type LogsListArgs = {
 export interface LogsListResult {
   items: RequestLog[];
   total: number;
+  /** Cursor for the next page, or null when this is the last page. */
+  nextBefore: string | null;
 }
 
 export type UsageSummaryArgs = {
@@ -153,6 +188,8 @@ export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
   'request:done': RequestLog;
+  /** Settings changed backend-side, i.e. not by our own settings_update. */
+  'settings:updated': Settings;
 }
 
 export type IpcEventName = keyof IpcEventMap;
@@ -171,9 +208,10 @@ export interface IpcApi {
   serverStop(): Promise<ServerStatus>;
 
   keysList(): Promise<ApiKey[]>;
-  keysAddBulk(args: KeysAddBulkArgs): Promise<KeysAddBulkResult>;
+  keysAddBulk(args: KeysAddBulkArgs): Promise<BulkImportResult>;
   keysDelete(args: KeysDeleteArgs): Promise<void>;
   keysSetEnabled(args: KeysSetEnabledArgs): Promise<ApiKey>;
+  keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
 
   settingsGet(): Promise<Settings>;

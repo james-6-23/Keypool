@@ -14,11 +14,13 @@ import {
 import { getIpc } from '@/lib/ipc';
 import type {
   ApiKey,
-  KeysAddBulkResult,
+  BulkImportResult,
   LogsListArgs,
   LogsListResult,
   ServerStatus,
   Settings,
+  UsageSummary,
+  UsageSummaryArgs,
 } from '@/lib/ipc';
 
 export const queryKeys = {
@@ -26,6 +28,8 @@ export const queryKeys = {
   keys: ['keys'] as const,
   settings: ['settings'] as const,
   logs: (args: LogsListArgs, token: number) => ['logs', args, token] as const,
+  usage: (args: UsageSummaryArgs, token: number) =>
+    ['usage', args, token] as const,
 };
 
 // --- server ----------------------------------------------------------------
@@ -65,7 +69,7 @@ export function useKeys(): UseQueryResult<ApiKey[]> {
 }
 
 export function useAddKeys(): UseMutationResult<
-  KeysAddBulkResult,
+  BulkImportResult,
   Error,
   string
 > {
@@ -104,6 +108,23 @@ export function useSetKeyEnabled(): UseMutationResult<
         prev?.map((k) => (k.id === updated.id ? updated : k)),
       );
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function useSetKeyLabel(): UseMutationResult<
+  ApiKey,
+  Error,
+  { id: string; label: string }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { id: string; label: string }) =>
+      getIpc().keysSetLabel(args),
+    onSuccess: (updated) => {
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+        prev?.map((k) => (k.id === updated.id ? updated : k)),
+      );
     },
   });
 }
@@ -163,6 +184,19 @@ export function useLogs(
   return useQuery({
     queryKey: queryKeys.logs(args, refreshToken),
     queryFn: () => getIpc().logsList(args),
+    placeholderData: (prev) => prev,
+  });
+}
+
+// --- usage -----------------------------------------------------------------
+
+export function useUsageSummary(
+  args: UsageSummaryArgs,
+  refreshToken = 0,
+): UseQueryResult<UsageSummary> {
+  return useQuery({
+    queryKey: queryKeys.usage(args, refreshToken),
+    queryFn: () => getIpc().usageSummary(args),
     placeholderData: (prev) => prev,
   });
 }

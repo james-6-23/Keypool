@@ -12,9 +12,14 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { useAddKeys } from '@/hooks/useIpc';
-import { parseKeys } from '@/lib/keyParser';
+import { INVALID_REASON_LABEL, parseKeys } from '@/lib/keyParser';
 
-export function BulkImportDialog() {
+export function BulkImportDialog({
+  onImported,
+}: {
+  /** Receives the ids of newly added keys so the table can highlight them. */
+  onImported?: (addedIds: string[]) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [raw, setRaw] = useState('');
   const addKeys = useAddKeys();
@@ -30,11 +35,21 @@ export function BulkImportDialog() {
   const submit = () => {
     addKeys.mutate(raw, {
       onSuccess: (result) => {
-        const bits = [`${result.added} added`];
-        if (result.duplicates > 0) bits.push(`${result.duplicates} duplicate`);
-        if (result.invalid > 0) bits.push(`${result.invalid} invalid`);
-        if (result.added > 0) {
+        const bits = [`${result.added.length} added`];
+        // The two duplicate kinds mean different things: one is a slip, the
+        // other is the normal cost of re-importing your key file.
+        if (result.duplicatesExisting > 0) {
+          bits.push(`${result.duplicatesExisting} already in pool`);
+        }
+        if (result.duplicatesInPaste > 0) {
+          bits.push(`${result.duplicatesInPaste} repeated in paste`);
+        }
+        if (result.invalid.length > 0) {
+          bits.push(`${result.invalid.length} invalid`);
+        }
+        if (result.added.length > 0) {
           toast.success('Keys imported', { description: bits.join(' · ') });
+          onImported?.(result.added);
         } else {
           toast.warning('Nothing imported', { description: bits.join(' · ') });
         }
@@ -90,10 +105,10 @@ export function BulkImportDialog() {
             </strong>{' '}
             <span className="text-muted-foreground">ready to import</span>
           </span>
-          {parsed.duplicates > 0 && (
+          {parsed.duplicatesInPaste > 0 && (
             <span>
               <strong className="tabular text-status-cooling">
-                {parsed.duplicates}
+                {parsed.duplicatesInPaste}
               </strong>{' '}
               <span className="text-muted-foreground">repeated in paste</span>
             </span>
@@ -103,9 +118,7 @@ export function BulkImportDialog() {
               <strong className="tabular text-status-dead">
                 {parsed.invalid.length}
               </strong>{' '}
-              <span className="text-muted-foreground">
-                not a key (no sk-or-v1- prefix)
-              </span>
+              <span className="text-muted-foreground">will be skipped</span>
             </span>
           )}
         </div>
@@ -114,12 +127,18 @@ export function BulkImportDialog() {
           <div className="max-h-24 overflow-y-auto rounded-md border border-status-dead/30 bg-status-dead/5 p-2">
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-status-dead">
               <AlertTriangle className="h-3 w-3" />
-              These lines will be skipped
+              Skipped entries
             </div>
-            <ul className="space-y-0.5 font-mono text-2xs text-muted-foreground">
-              {parsed.invalid.slice(0, 12).map((line) => (
-                <li key={line} className="truncate">
-                  {line}
+            {/*
+              Position and reason only — never the line content. A near-miss
+              line is often a truncated real key, and echoing it into the UI
+              (and from there into screenshots and logs) leaks key material.
+              CONTRACT.md §3.2 makes this a hard constraint.
+            */}
+            <ul className="space-y-0.5 text-2xs text-muted-foreground">
+              {parsed.invalid.slice(0, 12).map((entry) => (
+                <li key={entry.index}>
+                  Entry {entry.index + 1} — {INVALID_REASON_LABEL[entry.reason]}
                 </li>
               ))}
               {parsed.invalid.length > 12 && (

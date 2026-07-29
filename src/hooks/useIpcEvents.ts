@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getIpc } from '@/lib/ipc';
-import type { ApiKey, RequestLog, ServerStatus } from '@/lib/ipc';
+import type { ApiKey, RequestLog, ServerStatus, Settings } from '@/lib/ipc';
 import { queryKeys } from './useIpc';
 
 /**
- * Subscribes to the three backend events (CONTRACT.md §3.3) and folds them
- * into the query cache. Mounted once, at the app root.
+ * Subscribes to the backend events (CONTRACT.md §3.3) and folds them into the
+ * query cache. Mounted once, at the app root.
  *
- * `key:updated` and `server:status` patch the cache directly — they carry the
- * full new object, so there is no reason to refetch. `request:done` is
- * deliberately NOT folded into the logs cache; see `useRecentRequests` and the
- * note in `LogsScreen` for why.
+ * `server:status`, `key:updated` and `settings:updated` patch the cache
+ * directly — each carries the full new object, so there is no reason to
+ * refetch. `request:done` is deliberately NOT folded into the logs cache; see
+ * `useRecentRequests` and the note in `LogsScreen` for why.
  */
 export function useIpcEventBridge(): void {
   const qc = useQueryClient();
@@ -46,6 +46,12 @@ export function useIpcEventBridge(): void {
       }),
     );
 
+    register(
+      ipc.listen('settings:updated', (settings: Settings) => {
+        qc.setQueryData(queryKeys.settings, settings);
+      }),
+    );
+
     return () => {
       cancelled = true;
       for (const un of unlisteners) un();
@@ -57,7 +63,7 @@ export function useIpcEventBridge(): void {
  * Rolling in-memory buffer of the most recent `request:done` payloads.
  *
  * Kept out of the query cache on purpose: the Logs screen paginates by
- * offset, and prepending live rows would shift every subsequent page under
+ * cursor, and prepending live rows would shift every subsequent page under
  * the user. This buffer feeds the Dashboard strip, where live updates are
  * what you actually want.
  */

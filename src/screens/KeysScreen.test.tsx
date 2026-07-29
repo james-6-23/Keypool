@@ -208,4 +208,60 @@ describe('KeysScreen', () => {
     );
     await waitFor(() => expect(rows().length).toBe(1));
   });
+
+  it('edits a label inline and persists it', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    // The empty-label row shows a prompt rather than a blank cell.
+    const prompts = screen.getAllByText('add label…');
+    expect(prompts.length).toBeGreaterThan(0);
+
+    await user.click(prompts[0] as HTMLElement);
+    const input = await screen.findByRole('textbox', { name: /^Label for/ });
+    await user.type(input, 'my-new-label');
+    await user.tab();
+
+    expect(await screen.findByText('my-new-label')).toBeInTheDocument();
+  });
+
+  describe('at a realistic pool size', () => {
+    beforeEach(() => {
+      __setIpcForTests(
+        createMockIpc({ liveEvents: false, latency: 0, keyCount: 500 }),
+      );
+    });
+
+    it('windows the DOM instead of rendering all 500 rows', async () => {
+      // The whole point of @tanstack/react-virtual. With only 12 seeded keys
+      // and overscan 12 the virtualizer renders everything, so windowing is
+      // not actually exercised until the pool is realistically large.
+      renderScreen();
+
+      await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+      expect(await screen.findByText('500 of 500')).toBeInTheDocument();
+
+      // 800px viewport / 40px rows = 20 visible, plus overscan either side.
+      const rendered = rows().length;
+      expect(rendered).toBeGreaterThan(10);
+      expect(rendered).toBeLessThan(60);
+    });
+
+    it('filters across the whole pool, not just the rendered window', async () => {
+      const user = userEvent.setup();
+      renderScreen();
+      await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+
+      await user.click(screen.getByLabelText('Filter by status'));
+      await user.click(await screen.findByRole('option', { name: 'Dead' }));
+
+      const label = await screen.findByText(/^\d+ of 500$/);
+      const matched = Number((label.textContent ?? '').split(' ')[0]);
+      // Far more dead keys than could fit in one window, proving the filter
+      // ran over all 500 rather than over what happened to be mounted.
+      expect(matched).toBeGreaterThan(50);
+      expect(rows().length).toBeLessThan(60);
+    });
+  });
 });
