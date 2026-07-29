@@ -315,7 +315,7 @@ export interface UsageSummary {
 | `keys_delete` | `{ ids: string[] }` | `void` |
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
-| `keys_probe` | `{ ids?: string[] }` 省略=全部 | `ApiKey[]` |
+| `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作） | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `settings_update` | `Partial<Settings>` | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
@@ -369,6 +369,31 @@ export interface BulkImportResult {
 
 **错误约定**：所有 command 失败时 `Err(String)`，前端 `invoke` 会 reject，
 错误文案是可直接展示给用户的中文/英文句子，不是 Rust 的 Debug 输出。
+
+> **`keys_probe` 的 `[]` 绝不能被当成「全部」。**
+> 用户勾选了零行、点了「探活选中项」，结果探活了全部 500 个 key——这是个
+> 真实且难堪的故障。`None` 和 `Some(vec![])` 在 serde 里本来就可区分，
+> 所以这不是序列化问题，是**语义**问题：后端不得把空数组「宽容地」理解成全部。
+> 需要一个断言「空数组 = 零次探活」的测试。
+
+### 3.2.2 跨序列化边界的表达力陷阱
+
+前端 worktree 在 v3.6 之后主动提出的一类风险，记录在此以免重演：
+
+**TypeScript 类型可能比它序列化后的形式更有表达力。** 一个只存在于进程内的区分，
+跨过 IPC 就消失了，而且**不会有任何测试变红**——因为前端能跑的一切都跑在 mock 里，
+mock 是 JS，区分在那里是真实存在的。
+
+已知会塌陷的形式：
+
+| 写法 | 塌陷成什么 |
+|---|---|
+| `undefined` vs `null`（`Option<T>`） | serde 两者都反序列化为 `None` |
+| 「字段缺失」vs「字段为 null」 | 同上；`'k' in args` 在 JS 里能区分，过了 JSON 就不能 |
+
+**规则：任何需要「缺失」和「空值」表达不同含义的地方，都必须用一个显式的字面量
+取代空值**（如 `ErrorKindFilter` 用 `'success'` 取代 `null`），
+让坏状态在类型层面**无法表达**，而不是靠两边约定回避。
 
 ### 3.2.1 key 解析规则（前后端必须逐条一致）
 
