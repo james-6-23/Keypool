@@ -26,6 +26,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { allowedMethodFor } from '@/lib/ipc';
 import type { ErrorKind, RequestLog } from '@/lib/ipc';
 
 interface KindPresentation {
@@ -107,7 +108,7 @@ const METHOD_NOT_ALLOWED: KindPresentation = {
   icon: Ban,
   label: 'Bad method',
   explanation:
-    'The path is correct — only the HTTP method is wrong, so nothing here is a key or upstream problem. /v1/models is a GET; /v1/chat/completions and /v1/messages are POST. The URL looking right is exactly why this one is confusing.',
+    'The path is correct — only the HTTP method is wrong, so this is neither a key nor an upstream problem. The URL reading as correct is exactly what makes this one confusing.',
   tone: 'client',
 };
 
@@ -141,6 +142,8 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
   const presentation = presentationFor(log) as KindPresentation;
   const Icon = presentation.icon;
   const clientFault = presentation.tone === 'client';
+  /** The verb this path does accept, when we serve the path at all. */
+  const allowed = allowedMethodFor(log.endpoint);
   // §1: a relayed upstream error can carry a whole burned retry chain. "Tried
   // 3 keys, all rate-limited" is strictly more useful than the 502 this used
   // to be synthesised into.
@@ -190,6 +193,11 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
         {clientFault && (
           <p className="mb-1 font-mono text-2xs">
             {log.method} {log.endpoint}
+            {allowed !== null && allowed !== log.method && (
+              <span className="ml-1 font-sans font-medium">
+                — this path only accepts {allowed}
+              </span>
+            )}
           </p>
         )}
         <p className="leading-relaxed text-muted-foreground">

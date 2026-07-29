@@ -21,7 +21,7 @@ import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { cn, formatCompact, formatDateTime } from '@/lib/utils';
-import { isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
+import { allowedMethodFor, isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
 import type { ErrorKind, LogsListArgs } from '@/lib/ipc';
 
 const PAGE_SIZE = 50;
@@ -285,7 +285,7 @@ export function LogsScreen() {
                             title={
                               routingMiss
                                 ? blameMethod
-                                  ? `This proxy does not accept ${log.method} on ${log.endpoint}`
+                                  ? `${log.endpoint} only accepts ${allowedMethodFor(log.endpoint) ?? 'another method'} — you sent ${log.method}`
                                   : "Not a route this proxy serves — check your client's base URL"
                                 : undefined
                             }

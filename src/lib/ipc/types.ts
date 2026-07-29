@@ -69,6 +69,22 @@ export function isKnownEndpoint(value: string): value is KnownEndpoint {
   return (KNOWN_ENDPOINTS as readonly string[]).includes(value);
 }
 
+/**
+ * The single method each route accepts (§1). Used to tell a user which verb
+ * they should have sent — naming the accepted method is far more actionable
+ * than only saying the one they used is wrong.
+ */
+export const ALLOWED_METHOD: Record<KnownEndpoint, string> = {
+  '/v1/chat/completions': 'POST',
+  '/v1/messages': 'POST',
+  '/v1/models': 'GET',
+};
+
+/** The accepted verb for a path, or null if we do not serve that path. */
+export function allowedMethodFor(endpoint: string): string | null {
+  return isKnownEndpoint(endpoint) ? ALLOWED_METHOD[endpoint] : null;
+}
+
 /** Who to blame for a failure. UI must branch on this, never on `error`. */
 export type RequestOrigin = 'upstream' | 'proxy';
 
@@ -249,9 +265,9 @@ export type KeysProbeArgs = {
 };
 
 /**
- * Cursor-based, not offset-based (§3.2). `before` carries the `ts` of the last
- * row on the previous page; omit it for the first page. Offset pagination
- * drifted under the user as `request:done` inserted new rows at the head.
+ * Cursor-based, not offset-based (§3.2): offset pagination drifted under the
+ * user as `request:done` inserted new rows at the head. See `before` below for
+ * how the cursor must be handled — it is opaque.
  */
 export type LogsListArgs = {
   limit: number;

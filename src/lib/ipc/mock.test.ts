@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockIpc, keyVerdict } from './mock';
-import { isKnownEndpoint } from './types';
+import { allowedMethodFor, isKnownEndpoint } from './types';
 import type { ApiKey, IpcApi, KeyStatus, LogsListResult } from './types';
 
 function freshIpc(): IpcApi {
@@ -363,6 +363,23 @@ describe('mock ipc', () => {
     // 405 is the case where the path is right and only the verb is wrong.
     for (const log of items.filter((l) => l.clientStatus === 405)) {
       expect(isKnownEndpoint(log.endpoint)).toBe(true);
+      // ...so the UI can always name the verb they should have sent, which is
+      // exactly what §1's worked example asks it to be able to say.
+      const allowed = allowedMethodFor(log.endpoint);
+      expect(allowed).not.toBeNull();
+      expect(allowed).not.toBe(log.method);
+    }
+  });
+
+  it('has a method to suggest for a 405 but not for a 404', async () => {
+    const { items } = await bigSample().logsList({
+      limit: 5000,
+      errorKind: 'notRouted',
+    });
+    const notFound = items.filter((l) => l.clientStatus === 404);
+    expect(notFound.length).toBeGreaterThan(0);
+    for (const log of notFound) {
+      expect(allowedMethodFor(log.endpoint)).toBeNull();
     }
   });
 

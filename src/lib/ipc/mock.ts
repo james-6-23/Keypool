@@ -9,6 +9,7 @@
  */
 
 import { maskKey, parseKeys } from '@/lib/keyParser';
+import { ALLOWED_METHOD } from './types';
 import type {
   ApiKey,
   BulkImportResult,
@@ -92,12 +93,12 @@ const ENDPOINTS: readonly KnownEndpoint[] = [
   '/v1/models',
 ];
 
-/** The method each canonical route accepts (§1). */
-const METHOD_FOR: Record<KnownEndpoint, string> = {
-  '/v1/chat/completions': 'POST',
-  '/v1/messages': 'POST',
-  '/v1/models': 'GET',
-};
+/**
+ * The method each canonical route accepts (§1). Aliased to the shared table
+ * rather than redeclared: the UI reads the same one to tell a user which verb
+ * they should have sent, and two copies would eventually disagree.
+ */
+const METHOD_FOR = ALLOWED_METHOD;
 
 /**
  * Paths a misconfigured client genuinely produces — the base-URL confusions
