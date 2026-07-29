@@ -318,11 +318,26 @@ export interface UsageSummary {
 | `keys_probe` | `{ ids?: string[] }` 省略=全部 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `settings_update` | `Partial<Settings>` | `Settings` |
-| `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKind; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
+| `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。
+
+```ts
+/**
+ * 筛选用的类型，**不是** `ErrorKind` 本身。
+ *
+ * 直接用 `errorKind?: ErrorKind` 是个陷阱：`ErrorKind` 自己包含 `null`，
+ * 于是「不筛选」（`undefined`）和「只看成功的」（`null`）在 JSON 里
+ * **都序列化成 `null`**，跨 IPC 边界后无法区分。
+ * 用一个显式的 `'success'` 取代 `null`，这个歧义就不存在了。
+ */
+export type ErrorKindFilter = Exclude<ErrorKind, null> | 'success';
+// 省略      → 不筛选
+// 'success' → 只看 errorKind === null 的（成功的请求）
+// 其余取值  → 只看该种失败
+```
 
 > **`errorKind` 是筛选的正确维度，不要用 `endpoint` 去模拟。**
 > `endpoint` 是精确匹配，所以「路径**不属于**这三条路由」根本无法表达——
