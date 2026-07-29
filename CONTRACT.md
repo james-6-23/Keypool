@@ -55,11 +55,19 @@ export OPENAI_API_KEY="dummy"
 
 ### 代理自身产生的错误（不是上游返回的）
 
-| 情形 | 状态码 |
-|---|---|
-| 上游连不上 / 连接超时 | `502` |
-| 池里没有可用 key（全部冷却/拉黑/未配置） | `503` |
-| 重试次数耗尽 | `502` |
+下表是**返回给客户端**的状态码，记在 `RequestLog.clientStatus`。
+这几种情况下上游要么没响应、要么根本没被请求，所以 `RequestLog.statusCode`
+（上游的状态码）**必为 `null`**，且 `origin === 'proxy'`。两者不要混为一谈。
+
+| 情形 | 返回客户端 | `errorKind` |
+|---|---|---|
+| 上游连不上 / 连接超时 | `502` | `connectFailed` |
+| 池里没有可用 key（全部冷却/拉黑/未配置） | `503` | `noKeys` |
+| 重试次数耗尽 | `502` | `retriesExhausted` |
+
+反之，上游明确返回了 `502`/`503` 时：`origin === 'upstream'`、
+`errorKind === 'upstreamStatus'`、`statusCode === clientStatus === 502`，错误体原样透传。
+**UI 区分「你的 key 用光了」和「OpenRouter 挂了」靠 `origin`/`errorKind`，不靠状态码。**
 
 **错误体必须按路由族塑形**，否则客户端解析不了：
 
@@ -159,20 +167,36 @@ export interface Settings {
   launchAtLogin: boolean;        // 开机自启，默认 false
 }
 
+/** 这笔失败该怪谁。UI 必须基于这个字段分支，不得基于 `error` 自由文本。 */
+export type RequestOrigin = 'upstream' | 'proxy';
+
+export type ErrorKind =
+  | 'noKeys'           // 池里无可用 key，请求从未发出 → 客户端收 503
+  | 'retriesExhausted' // 连换 retryMax 个 key 仍失败   → 客户端收 502
+  | 'connectFailed'    // 连不上上游（DNS/TLS/超时）    → 客户端收 502
+  | 'upstreamStatus'   // 上游明确返回错误码，已原样透传
+  | null;              // 成功
+
 export interface RequestLog {
   id: string;
   ts: string;                    // ISO8601
   endpoint: '/v1/chat/completions' | '/v1/messages' | '/v1/models';
   model: string | null;
-  keyId: string | null;
+  keyId: string | null;          // 最终（或最后一次尝试）使用的 key
   keyMasked: string | null;
-  statusCode: number | null;     // null = 未拿到上游响应（网络失败）
+  attemptedKeyIds: string[];     // 本次依次尝试过的全部 key，含最终那个
+  origin: RequestOrigin;
+  errorKind: ErrorKind;
+  /** **上游**返回的状态码。null 表示上游从未响应（origin==='proxy' 时必为 null）。 */
+  statusCode: number | null;
+  /** 代理实际返回给**客户端**的状态码。永不为 null。 */
+  clientStatus: number;
   latencyMs: number;
   streamed: boolean;
   promptTokens: number | null;
   completionTokens: number | null;
   retryCount: number;
-  error: string | null;
+  error: string | null;          // 自由文本，仅供展示，措辞随时可能变
 }
 
 export interface UsageByKey  { keyId: string; keyMasked: string; requests: number; tokens: number }
@@ -192,17 +216,51 @@ export interface UsageSummary {
 | `server_start` | — | `ServerStatus` |
 | `server_stop` | — | `ServerStatus` |
 | `keys_list` | — | `ApiKey[]` |
-| `keys_add_bulk` | `{ raw: string }` 换行/逗号分隔，自动去重去空白 | `{ added: number; duplicates: number; invalid: number }` |
+| `keys_add_bulk` | `{ raw: string }` | `BulkImportResult`（见下） |
 | `keys_delete` | `{ ids: string[] }` | `void` |
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
+| `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
 | `keys_probe` | `{ ids?: string[] }` 省略=全部 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `settings_update` | `Partial<Settings>` | `Settings` |
-| `logs_list` | `{ limit: number; offset: number; endpoint?: string; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number }` |
+| `logs_list` | `{ limit: number; before?: string; endpoint?: RequestLog['endpoint']; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
+
+**`logs_list` 用游标不用 offset。** `before` 传上一页最后一行的 `ts`（首页省略）。
+offset 分页在 `request:done` 持续插入新行时会让页码在用户脚下漂移。
+
+```ts
+export interface BulkImportResult {
+  added: string[];              // 新增 key 的 id，供 UI 高亮/滚动定位
+  duplicatesInPaste: number;    // 粘贴内容里自身重复（多半是手滑）
+  duplicatesExisting: number;   // 池里已经有了（重复导入 key 文件，很正常）
+  invalid: Array<{
+    index: number;              // 第几行（0-based），供 UI 在原文本框里标红
+    reason: 'badPrefix' | 'tooShort';
+  }>;
+}
+```
+
+> **安全约束：`invalid` 里绝不回传原始行内容。** 一个「差一点就对」的行往往是被截断或
+> 打错的真 key，把它回显进 UI 和日志等于泄漏 key 形态的材料。只回 index 和原因。
 
 **错误约定**：所有 command 失败时 `Err(String)`，前端 `invoke` 会 reject，
 错误文案是可直接展示给用户的中文/英文句子，不是 Rust 的 Debug 输出。
+
+### 3.2.1 key 解析规则（前后端必须逐条一致）
+
+`keys_add_bulk` 的 `raw` 与前端预览用的 `src/lib/keyParser.ts` **必须实现同一套规则**，
+否则「提交前预览」和「提交后结果」会互相打脸：
+
+1. 按 `\n` 和 `,` 切分
+2. 每段 `trim()`
+3. 丢弃空串（不计入任何计数）
+4. 有效 ⟺ 以 `sk-or-v1-` 开头，且其后剩余长度 ≥ 8 → 否则 `badPrefix` / `tooShort`
+5. 去重**区分大小写**，逐字节比较
+6. 顺序：先判有效性，再判粘贴内重复，最后判池内已存在
+
+前端拿不到明文，**无法在提交前判断「池内已存在」**，只能判 1–4 和粘贴内重复。
+这是设计使然，不是缺陷；导入对话框必须如实说明，不得假装能查重。
 
 ### 3.3 Events（后端 → 前端，`emit`）
 
@@ -211,6 +269,11 @@ export interface UsageSummary {
 | `server:status` | `ServerStatus` | 启停、端口变更、key 数量变化 |
 | `key:updated` | `ApiKey` | 单个 key 状态变化（冷却/恢复/拉黑） |
 | `request:done` | `RequestLog` | 每笔请求结束（含失败） |
+| `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
+
+> **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**
+> 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。
+> 没有逐个 emit，前端就只能挂一个几分钟的不透明转圈，这是不可接受的体验。
 
 ---
 
