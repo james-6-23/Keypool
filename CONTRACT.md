@@ -208,7 +208,17 @@ export type ErrorKind =
   | 'upstreamStatus'   // 上游明确返回错误码，已原样透传
   | 'badRequest'       // 请求本身被代理拒绝（体积超限等），未到上游
   | 'streamTruncated'  // 响应头是 200，但流中途断了 —— 见下
+  | 'notRouted'        // 路径/方法压根不是我们服务的路由 —— 见下
   | null;              // 成功
+
+/**
+ * `notRouted` 存在的理由：客户端 base URL 配错是**最常见的用户错误**，
+ * OpenRouter 官方文档自己都专门警告过 `/api` 和 `/api/v1` 容易搞混。
+ * 配错的结果是一路 404/405，而这些请求由 router 直接拒绝、根本走不到转发逻辑。
+ * 如果不记录，用户在界面上看到的是「**完全没有流量**」——
+ * 而真相是「流量一直在来，只是全被打回去了」。这两者需要完全相反的排查方向。
+ * **router 层的拒绝必须落日志**，用一个兜底 layer，不要改转发核心。
+ */
 
 /**
  * `streamTruncated` 存在的理由：§2.1 规定流一旦开始就永不重试，中途失败只记录。
@@ -220,7 +230,13 @@ export type ErrorKind =
 export interface RequestLog {
   id: string;
   ts: string;                    // ISO8601
-  endpoint: '/v1/chat/completions' | '/v1/messages' | '/v1/models';
+  /**
+   * 客户端**实际请求的路径**。正常情况下是三个规范路由之一，
+   * 但 `errorKind === 'notRouted'` 时会是任意路径（比如 `/v1/completions`）。
+   * 所以这里是 string 而不是三元联合——UI 按已知值做筛选，其余归入「其他」。
+   */
+  endpoint: string;
+  method: string;                // GET / POST 等，405 的排查需要它
   model: string | null;
   keyId: string | null;          // 最终（或最后一次尝试）使用的 key
   keyMasked: string | null;
@@ -273,11 +289,17 @@ export interface UsageSummary {
 | `keys_probe` | `{ ids?: string[] }` 省略=全部 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `settings_update` | `Partial<Settings>` | `Settings` |
-| `logs_list` | `{ limit: number; before?: string; endpoint?: RequestLog['endpoint']; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
+| `logs_list` | `{ limit: number; before?: string; endpoint?: string; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
 
-**`logs_list` 用游标不用 offset。** `before` 传上一页最后一行的 `ts`（首页省略）。
-offset 分页在 `request:done` 持续插入新行时会让页码在用户脚下漂移。
+**`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
+会让页码在用户脚下漂移。
+
+> **`before` 是不透明游标。** 前端**原样回传**上一页返回的 `nextBefore`，
+> 首页省略。**不要自己用 `ts` 拼一个出来**，也不要解析它的内容。
+> 后端可以随时改变它的内部结构（目前它需要同时编码 `ts` 和 `id`：
+> 只按 `ts` 严格小于来翻页，两条纳秒级同时间戳的记录会跨页，第二条会被静默跳过）。
+> 把它当成一个不透明字符串，这类边界 bug 就永远不会成为前端的问题。
 
 ```ts
 export interface BulkImportResult {
@@ -333,7 +355,7 @@ export interface BulkImportResult {
 export interface RequestStarted {
   id: string;        // 与后续 request:done 的 RequestLog.id 相同
   ts: string;
-  endpoint: RequestLog['endpoint'];
+  endpoint: string;
   model: string | null;
   keyId: string | null;
   keyMasked: string | null;
