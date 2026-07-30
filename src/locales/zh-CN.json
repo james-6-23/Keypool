@@ -20,6 +20,19 @@
     "loadingScreen": "正在加载页面…",
     "keysProbeProgress": "密钥检测中 {{completed}}/{{total}}"
   },
+  "tasks": {
+    "title": "后台任务",
+    "active": "进行中 {{count}}",
+    "aria": "后台任务，共 {{count}} 个",
+    "probe": {
+      "title": "检测 Claude 可用性",
+      "progress": "已完成 {{completed}}/{{total}}"
+    },
+    "credits": {
+      "title": "刷新额度",
+      "progress": "已完成 {{completed}}/{{total}}"
+    }
+  },
   "keyStatus": {
     "active": {
       "label": "可用",
@@ -168,6 +181,24 @@
     "seconds": "秒",
     "dirty": "有未保存的修改",
     "clean": "所有修改已保存",
+    "section": {
+      "connection": {
+        "title": "连接与鉴权",
+        "description": "本地监听地址、客户端访问密钥与上游服务。"
+      },
+      "routing": {
+        "title": "路由与重试",
+        "description": "控制请求如何选择 Key，以及失败后的处理边界。"
+      },
+      "health": {
+        "title": "探活与额度",
+        "description": "Claude 可用性检查、冷却恢复和额度刷新策略。"
+      },
+      "desktop": {
+        "title": "桌面体验",
+        "description": "界面语言、启动方式和菜单栏行为。"
+      }
+    },
     "toast": {
       "saved": "设置已保存",
       "savedHint": "代理端口或访问密钥变更时，运行中的服务会自动重启并立即生效。",

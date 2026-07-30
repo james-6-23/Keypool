@@ -11,12 +11,13 @@ mod i18n;
 mod settings;
 mod state;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use orp_core::store::Store;
 use orp_core::Language;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
 use i18n::{t, M};
@@ -52,7 +53,7 @@ pub fn run() {
             build_tray(app.handle(), shared.settings().language)?;
             // The main window starts visible, so Keypool should be present in
             // the Dock. The menu-bar-only preference takes effect on close.
-            apply_dock_visibility(app.handle(), false);
+            set_dock_visible(app.handle(), true);
 
             if autostart {
                 let handle = app.handle().clone();
@@ -141,20 +142,26 @@ pub fn relabel_tray(app: &tauri::AppHandle, lang: Language) {
     }
 }
 
-/// Applies the macOS-only Dock preference without touching the tray icon.
+/// Sets the macOS Dock visibility without touching the tray icon.
 ///
 /// The tray is deliberately built independently above: hiding the Dock must
 /// never strand the user without a way to re-open the hidden window or quit
 /// the proxy. On platforms without a Dock this remains a harmless persisted
 /// preference, so the cross-platform settings contract stays one shape.
-pub fn apply_dock_visibility(app: &tauri::AppHandle, hide_dock_icon: bool) {
+pub fn set_dock_visible(app: &tauri::AppHandle, visible: bool) {
     #[cfg(target_os = "macos")]
-    if let Err(error) = app.set_dock_visibility(!hide_dock_icon) {
-        tracing::warn!(error = %error, hide_dock_icon, "could not update Dock visibility");
+    if let Err(error) = app.set_dock_visibility(visible) {
+        tracing::warn!(error = %error, visible, "could not update Dock visibility");
     }
 
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, hide_dock_icon);
+    let _ = (app, visible);
+}
+
+/// The Dock is hidden only for an actually hidden window when the operator
+/// explicitly enabled menu-bar-only mode.
+fn dock_should_be_visible(window_is_visible: bool, hide_dock_icon: bool) -> bool {
+    window_is_visible || !hide_dock_icon
 }
 
 /// Makes the Dock reflect the current window state and persisted preference.
@@ -166,19 +173,52 @@ pub fn sync_dock_visibility(app: &tauri::AppHandle) {
         .and_then(|window| window.is_visible().ok())
         .is_some_and(|visible| !visible);
     let hide_dock_icon = app.state::<Arc<Shared>>().inner().settings().hide_dock_icon;
-    apply_dock_visibility(app, hide_dock_icon && window_is_hidden);
+    set_dock_visible(
+        app,
+        dock_should_be_visible(!window_is_hidden, hide_dock_icon),
+    );
+}
+
+/// A complete primary click is the direct "bring Keypool back" action.
+/// Using the release avoids triggering on a press the user drags away from.
+fn is_primary_tray_click(button: MouseButton, button_state: MouseButtonState) -> bool {
+    button == MouseButton::Left && button_state == MouseButtonState::Up
+}
+
+/// Loads the transparent, single-colour menu-bar mark rather than reusing the
+/// full App icon. A macOS template icon uses alpha as its drawing mask, so the
+/// rounded App-icon background would otherwise become a white square.
+fn menu_bar_icon() -> tauri::Result<Image<'static>> {
+    Image::from_bytes(include_bytes!("../icons/tray-keypool@2x.png"))
 }
 
 fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
+    // Keep `app.trayIcon` absent from tauri.conf.json. Tauri instantiates a
+    // configured tray before setup, while this builder owns the interaction
+    // callbacks; declaring both would leave an inert duplicate in the menu bar.
     let menu = tray_menu(app, lang)?;
+    let icon = menu_bar_icon()?;
 
     TrayIconBuilder::with_id("main")
-        .icon(app.default_window_icon().unwrap().clone())
+        .icon(icon)
         .icon_as_template(true)
+        .tooltip("Keypool")
         .menu(&menu)
-        // Match native menu-bar apps: either click opens the action menu, whose
-        // first item brings Keypool back after its window was closed.
-        .show_menu_on_left_click(true)
+        // Left click restores the control window immediately. The same native
+        // management menu remains available on right click.
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button,
+                button_state,
+                ..
+            } = event
+            {
+                if is_primary_tray_click(button, button_state) {
+                    show_main_window(tray.app_handle());
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             let app = app.clone();
             match event.id.as_ref() {
@@ -217,34 +257,83 @@ fn show_main_window(app: &tauri::AppHandle) {
     // A visible, interactive window should behave like a normal macOS app and
     // have a Dock icon. The menu-bar-only preference takes effect again once
     // the user closes this window.
-    apply_dock_visibility(app, false);
-
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        if let Err(error) = w.show() {
+            tracing::warn!(error = %error, "could not show main window");
+        }
+        if let Err(error) = w.unminimize() {
+            tracing::warn!(error = %error, "could not unminimize main window");
+        }
+        if let Err(error) = w.set_focus() {
+            tracing::warn!(error = %error, "could not focus main window");
+        }
     }
+    set_dock_visible(app, true);
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
+    let hide_dock_icon = app.state::<Arc<Shared>>().inner().settings().hide_dock_icon;
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        if let Err(error) = window.hide() {
+            tracing::warn!(error = %error, "could not hide main window");
+        }
     }
 
-    // The application may have started while its Dock item was still visible.
-    // Apply the persisted preference again after hiding the last window: this
-    // is the point where macOS can transition cleanly to a menu-bar-only app.
-    if app.state::<Arc<Shared>>().inner().settings().hide_dock_icon {
-        sync_dock_visibility(app);
+    // Do not query `window.is_visible()` after `hide()`: macOS can still
+    // report the previous state while processing the close event. The event is
+    // already authoritative, so compute the desired Dock state directly.
+    set_dock_visible(app, dock_should_be_visible(false, hide_dock_icon));
+}
 
-        // macOS intentionally ignores an immediate hide after the Dock was
-        // just restored, otherwise it can leave duplicate Dock items behind.
-        // Retry after that platform cooldown, but only if the window remained
-        // hidden and the user still wants menu-bar-only background mode.
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1_100)).await;
-            sync_dock_visibility(&app);
-        });
+#[cfg(test)]
+mod tests {
+    use super::{dock_should_be_visible, is_primary_tray_click, menu_bar_icon};
+    use tauri::tray::{MouseButton, MouseButtonState};
+
+    #[test]
+    fn tauri_config_does_not_auto_create_a_second_tray_icon() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json must remain valid JSON");
+
+        assert!(config["app"].get("trayIcon").is_none());
+    }
+
+    #[test]
+    fn menu_bar_icon_is_a_transparent_logo_mask() {
+        let icon = menu_bar_icon().expect("the bundled menu-bar icon must decode");
+
+        assert_eq!((icon.width(), icon.height()), (64, 64));
+        assert_eq!(icon.rgba()[3], 0, "the icon corner must stay transparent");
+        assert!(
+            icon.rgba()
+                .chunks_exact(4)
+                .filter(|pixel| pixel[3] > 0)
+                .count()
+                > 300,
+            "the menu-bar logo should have a substantial visible mark"
+        );
+    }
+
+    #[test]
+    fn menu_bar_only_hides_the_dock_only_after_the_window_is_closed() {
+        assert!(dock_should_be_visible(true, true));
+        assert!(!dock_should_be_visible(false, true));
+        assert!(dock_should_be_visible(false, false));
+    }
+
+    #[test]
+    fn only_a_released_primary_tray_click_restores_the_window() {
+        assert!(is_primary_tray_click(
+            MouseButton::Left,
+            MouseButtonState::Up,
+        ));
+        assert!(!is_primary_tray_click(
+            MouseButton::Left,
+            MouseButtonState::Down,
+        ));
+        assert!(!is_primary_tray_click(
+            MouseButton::Right,
+            MouseButtonState::Up,
+        ));
     }
 }

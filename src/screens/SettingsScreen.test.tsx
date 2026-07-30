@@ -69,6 +69,23 @@ describe('SettingsScreen', () => {
     });
   });
 
+  it('groups controls by the decision the operator is making', async () => {
+    renderScreen();
+
+    expect(
+      await screen.findByRole('heading', { name: 'Connection & access' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Routing & retries' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Health & credits' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Desktop experience' }),
+    ).toBeInTheDocument();
+  });
+
   it('configures, hides, and reveals the local proxy access key', async () => {
     const user = userEvent.setup();
     renderScreen();

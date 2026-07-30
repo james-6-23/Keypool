@@ -10,6 +10,7 @@ import {
   type BulkImportResult,
 } from '@/lib/ipc';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
+import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { KeysScreen } from './KeysScreen';
 
@@ -27,7 +28,9 @@ function renderScreen(props: ComponentProps<typeof KeysScreen> = {}) {
       <TooltipProvider>
         <IpcEventBridge />
         <KeyProbeTaskProvider>
-          <KeysScreen {...props} />
+          <KeyCreditRefreshTaskProvider>
+            <KeysScreen {...props} />
+          </KeyCreditRefreshTaskProvider>
         </KeyProbeTaskProvider>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -61,7 +64,9 @@ function renderNavigationHarness() {
       <TooltipProvider>
         <IpcEventBridge />
         <KeyProbeTaskProvider>
-          <NavigationHarness />
+          <KeyCreditRefreshTaskProvider>
+            <NavigationHarness />
+          </KeyCreditRefreshTaskProvider>
         </KeyProbeTaskProvider>
       </TooltipProvider>
     </QueryClientProvider>,

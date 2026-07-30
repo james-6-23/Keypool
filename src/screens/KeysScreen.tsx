@@ -31,12 +31,15 @@ import {
   useCopyKey,
   useDeleteKeys,
   useKeys,
-  useRefreshKeyCredits,
   useServerStatus,
   useSettings,
   useSetKeyEnabled,
   useSetKeyLabel,
 } from '@/hooks/useIpc';
+import {
+  useKeyCreditRefreshTask,
+  type CreditRefreshSource,
+} from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyProbeTask, type ProbeSource } from '@/hooks/useKeyProbeTask';
 import {
   cn,
@@ -93,11 +96,6 @@ const SORT_OPTIONS = [
 type SortOption = (typeof SORT_OPTIONS)[number];
 type ClaudeProbeState =
   'checking' | 'available' | 'unavailable' | 'stale' | 'unchecked';
-type CreditsRefreshSource = 'all' | 'selection' | 'row';
-type CreditsRefreshBatch = {
-  source: Exclude<CreditsRefreshSource, 'row'>;
-  total: number;
-};
 type KeyQuickView =
   'all' | 'claudeRoutable' | 'claudeNeedsCheck' | 'creditsRefreshFailed';
 
@@ -305,16 +303,14 @@ export function KeysScreen({
     isBusy: isProbeBusy,
     runProbe,
   } = useKeyProbeTask();
+  const {
+    run: creditRefreshRun,
+    pendingIds: refreshingCreditIds,
+    isBusy: isCreditsRefreshBusy,
+    refreshCredits,
+  } = useKeyCreditRefreshTask();
   const remove = useDeleteKeys();
   const copyKey = useCopyKey();
-  const refreshCredits = useRefreshKeyCredits();
-  const [refreshingCreditIds, setRefreshingCreditIds] = useState<Set<string>>(
-    new Set(),
-  );
-  const refreshingCreditIdsRef = useRef<Set<string>>(new Set());
-  const [creditsRefreshBatch, setCreditsRefreshBatch] =
-    useState<CreditsRefreshBatch | null>(null);
-  const isCreditsRefreshBusy = refreshingCreditIds.size > 0;
   const isDisplayOrderFrozen = isProbeBusy || isCreditsRefreshBusy;
   const claudeProbeModel =
     settings.data?.claudeProbeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
@@ -550,65 +546,9 @@ export function KeysScreen({
     runProbe(ids, source);
   };
 
-  const refreshKeyCredits = async (
-    ids: string[],
-    source: CreditsRefreshSource,
-  ) => {
-    const targetIds = [...new Set(ids)].filter(
-      (id) => !refreshingCreditIdsRef.current.has(id),
-    );
-    if (targetIds.length === 0) return;
-    // Batch actions are serialized. Row actions can still refresh unrelated
-    // keys independently without changing the state of other rows.
-    if (source !== 'row' && refreshingCreditIdsRef.current.size > 0) return;
-
-    const pending = new Set(refreshingCreditIdsRef.current);
-    for (const id of targetIds) pending.add(id);
-    refreshingCreditIdsRef.current = pending;
-    setRefreshingCreditIds(pending);
-    if (source !== 'row') {
-      setCreditsRefreshBatch({ source, total: targetIds.length });
-    }
+  const startCreditRefresh = (ids: string[], source: CreditRefreshSource) => {
     setStableDisplayOrder(liveFiltered.map((key) => key.id));
-
-    try {
-      const updated = await refreshCredits.mutateAsync(targetIds);
-      const failed =
-        updated.filter((key) => key.creditsError !== null).length +
-        Math.max(0, targetIds.length - updated.length);
-
-      if (source === 'row') {
-        const result = updated[0];
-        if (result === undefined || result.creditsError !== null) {
-          toast.error(t('keys.toast.creditsRefreshFailed'), {
-            description: result?.creditsError ?? undefined,
-          });
-          return;
-        }
-        toast.success(t('keys.toast.creditsRefreshed'));
-      } else if (failed === 0) {
-        toast.success(
-          t('keys.toast.creditsBatchRefreshed', { count: updated.length }),
-        );
-      } else {
-        toast.warning(t('keys.toast.creditsBatchPartial'), {
-          description: t('keys.toast.creditsBatchPartialHint', {
-            success: targetIds.length - failed,
-            failed,
-          }),
-        });
-      }
-    } catch (error) {
-      toast.error(t('keys.toast.creditsRefreshFailed'), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      const remaining = new Set(refreshingCreditIdsRef.current);
-      for (const id of targetIds) remaining.delete(id);
-      refreshingCreditIdsRef.current = remaining;
-      setRefreshingCreditIds(remaining);
-      if (source !== 'row') setCreditsRefreshBatch(null);
-    }
+    refreshCredits(ids, source);
   };
 
   const rangeStart = filtered.length === 0 ? 0 : safePage * PAGE_SIZE + 1;
@@ -787,19 +727,19 @@ export function KeysScreen({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void refreshKeyCredits(filteredIds, 'all')}
+            onClick={() => void startCreditRefresh(filteredIds, 'all')}
             disabled={
               isProbeBusy || isCreditsRefreshBusy || filteredIds.length === 0
             }
           >
-            {creditsRefreshBatch?.source === 'all' ? (
+            {creditRefreshRun?.source === 'all' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            {creditsRefreshBatch?.source === 'all'
+            {creditRefreshRun?.source === 'all'
               ? t('keys.refreshingCredits', {
-                  count: creditsRefreshBatch.total,
+                  count: creditRefreshRun.targetIds.length,
                 })
               : hasActiveFilter
                 ? t('keys.refreshFilteredCredits', {
@@ -864,21 +804,21 @@ export function KeysScreen({
             variant="outline"
             size="xs"
             onClick={() =>
-              void refreshKeyCredits(
+              void startCreditRefresh(
                 [...selected].filter((id) => filteredIds.includes(id)),
                 'selection',
               )
             }
             disabled={isProbeBusy || isCreditsRefreshBusy}
           >
-            {creditsRefreshBatch?.source === 'selection' ? (
+            {creditRefreshRun?.source === 'selection' ? (
               <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
             ) : (
               <RefreshCw className="h-3 w-3" />
             )}
-            {creditsRefreshBatch?.source === 'selection'
+            {creditRefreshRun?.source === 'selection'
               ? t('keys.refreshingCredits', {
-                  count: creditsRefreshBatch.total,
+                  count: creditRefreshRun.targetIds.length,
                 })
               : t('keys.refreshSelectedCredits')}
           </Button>
@@ -1128,7 +1068,7 @@ export function KeysScreen({
 
                     <RowAction
                       label={t('keys.refreshCredits')}
-                      onClick={() => void refreshKeyCredits([key.id], 'row')}
+                      onClick={() => void startCreditRefresh([key.id], 'row')}
                       disabled={isProbeBusy || isRefreshingCredits}
                     >
                       {isRefreshingCredits ? (

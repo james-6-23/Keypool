@@ -7,7 +7,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
-import { ImportProgressIndicator } from '@/components/ImportProgressIndicator';
+import { BackgroundTaskCenter } from '@/components/BackgroundTaskCenter';
 import {
   Activity,
   BarChart3,
@@ -27,6 +27,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
+import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
 import type { KeyListView, KeyListViewIntent } from '@/lib/keyListView';
@@ -410,7 +411,7 @@ function AppShell() {
         </main>
       </div>
 
-      <ImportProgressIndicator />
+      <BackgroundTaskCenter />
       <Toaster
         theme={theme}
         position="top-right"
@@ -433,7 +434,9 @@ export function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <KeyProbeTaskProvider>
-        <AppShell />
+        <KeyCreditRefreshTaskProvider>
+          <AppShell />
+        </KeyCreditRefreshTaskProvider>
       </KeyProbeTaskProvider>
     </TooltipProvider>
   );

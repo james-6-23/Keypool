@@ -1,0 +1,16 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!--
+    Menu-bar template mark: an intentionally simplified, single-colour version
+    of the Keypool app mark. macOS recolours the opaque strokes automatically.
+  -->
+  <g
+    stroke="#000000"
+    stroke-width="7"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <path d="M15 9V31L30 43L15 57" />
+    <path d="M32 9V31L42 41L56 28" />
+    <path d="M42 46V51L31 60" />
+  </g>
+</svg>

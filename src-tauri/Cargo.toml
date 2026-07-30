@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 orp-core = { workspace = true }
 
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-opener = "2"

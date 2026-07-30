@@ -20,6 +20,19 @@
     "loadingScreen": "Loading view…",
     "keysProbeProgress": "Keys — checking {{completed}}/{{total}}"
   },
+  "tasks": {
+    "title": "Background tasks",
+    "active": "{{count}} active",
+    "aria": "{{count}} background tasks active",
+    "probe": {
+      "title": "Checking Claude availability",
+      "progress": "{{completed}}/{{total}} complete"
+    },
+    "credits": {
+      "title": "Refreshing credits",
+      "progress": "{{completed}}/{{total}} complete"
+    }
+  },
   "keyStatus": {
     "active": {
       "label": "Active",
@@ -169,6 +182,24 @@
     "seconds": "seconds",
     "dirty": "Unsaved changes",
     "clean": "All changes saved",
+    "section": {
+      "connection": {
+        "title": "Connection & access",
+        "description": "Local listener, client access key, and upstream service."
+      },
+      "routing": {
+        "title": "Routing & retries",
+        "description": "How requests select keys and where failed attempts stop."
+      },
+      "health": {
+        "title": "Health & credits",
+        "description": "Claude availability, cooldown recovery, and credit refresh."
+      },
+      "desktop": {
+        "title": "Desktop experience",
+        "description": "Language, launch behavior, and menu-bar controls."
+      }
+    },
     "toast": {
       "saved": "Settings saved",
       "savedHint": "A running proxy restarts automatically when its port or access key changes.",
