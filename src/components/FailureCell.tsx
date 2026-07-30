@@ -211,12 +211,12 @@ export function OriginTag({ log }: { log: RequestLog }) {
   return (
     <span
       className={cn(
-        'rounded px-1.5 py-0.5 text-2xs font-medium',
+        'inline-flex rounded-md px-1.5 py-0.5 text-2xs font-medium',
         presentation.tone === 'client'
-          ? 'bg-primary/15 text-primary'
+          ? 'bg-primary/12 text-primary'
           : presentation.tone === 'proxy'
-            ? 'bg-status-cooling/15 text-status-cooling'
-            : 'bg-status-dead/15 text-status-dead',
+            ? 'bg-status-cooling/12 text-status-cooling'
+            : 'bg-status-dead/12 text-status-dead',
       )}
     >
       {t(`${presentation.key}.label`)}

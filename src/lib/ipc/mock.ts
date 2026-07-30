@@ -9,6 +9,10 @@
  */
 
 import { maskKey, parseKeys } from '@/lib/keyParser';
+import {
+  CLAUDE_MODEL_ID_RE,
+  DEFAULT_CLAUDE_PROBE_MODEL,
+} from '@/lib/openRouterModels';
 import { ALLOWED_METHOD } from './types';
 import type {
   ApiKey,
@@ -26,6 +30,7 @@ import type {
   KnownEndpoint,
   LogsListArgs,
   LogsListResult,
+  OpenRouterModel,
   RequestLog,
   RequestOrigin,
   ServerStatus,
@@ -86,6 +91,26 @@ const MODELS = [
   'meta-llama/llama-3.3-70b-instruct',
   'deepseek/deepseek-chat',
 ] as const;
+
+const OPENROUTER_MODELS: readonly OpenRouterModel[] = [
+  {
+    id: 'anthropic/claude-haiku-4.5',
+    name: 'Anthropic: Claude Haiku 4.5',
+  },
+  {
+    id: 'anthropic/claude-sonnet-4',
+    name: 'Anthropic: Claude Sonnet 4',
+  },
+  {
+    id: 'anthropic/claude-opus-4',
+    name: 'Anthropic: Claude Opus 4',
+  },
+  {
+    id: 'anthropic/claude-sonnet-4:batch',
+    name: 'Anthropic: Claude Sonnet 4 (Batch)',
+  },
+  { id: 'openai/gpt-4o', name: 'OpenAI: GPT-4o' },
+];
 
 const ENDPOINTS: readonly KnownEndpoint[] = [
   '/v1/chat/completions',
@@ -152,6 +177,9 @@ const MODERATION_ERROR =
   'Request blocked by content policy. This is about the prompt, not the key.';
 const UPSTREAM_ERROR = 'Upstream returned 502 Bad Gateway.';
 const CONNECT_ERROR = 'Could not reach openrouter.ai: connection timed out.';
+function claudeError(model: string): string {
+  return `HTTP 403: ${model} is not available for this key.`;
+}
 const RETRIES_ERROR = 'Tried 3 keys, all failed. Giving up on this request.';
 const NO_KEYS_ERROR =
   'No usable key in the pool (all cooling, dead, or none configured).';
@@ -303,14 +331,17 @@ function buildSeedKeys(
   rng: () => number,
   now: number,
   count: number,
-): ApiKey[] {
+): { keys: ApiKey[]; secrets: Map<string, string> } {
   const keys: ApiKey[] = [];
+  const secrets = new Map<string, string>();
   for (let index = 0; index < count; index += 1) {
     const spec = SEED_SPECS[index];
     const plaintext = `sk-or-v1-${randomHex(rng, 64)}`;
+    const id = uuid(rng);
+    secrets.set(id, plaintext);
     if (spec !== undefined) {
       keys.push({
-        id: uuid(rng),
+        id,
         label: spec.label,
         keyMasked: maskKey(plaintext),
         status: spec.status,
@@ -323,13 +354,15 @@ function buildSeedKeys(
         lastUsedAt: new Date(now - spec.lastUsedMinsAgo * 60_000).toISOString(),
         totalRequests: spec.requests,
         totalTokens: spec.tokens,
+        ...seedCredits(rng, now, spec.status),
+        ...seedClaudeStatus(index, now, spec.status),
         createdAt: new Date(now - (30 - index) * 86_400_000).toISOString(),
       });
       continue;
     }
     const status = pick(rng, STATUS_CYCLE);
     keys.push({
-      id: uuid(rng),
+      id,
       label: rng() > 0.6 ? `pool-${String(index).padStart(3, '0')}` : '',
       keyMasked: maskKey(plaintext),
       status,
@@ -352,12 +385,80 @@ function buildSeedKeys(
       ).toISOString(),
       totalRequests: randomInt(rng, 0, 9000),
       totalTokens: randomInt(rng, 0, 3_000_000),
+      ...seedCredits(rng, now, status),
+      ...seedClaudeStatus(index, now, status),
       createdAt: new Date(
         now - randomInt(rng, 1, 60) * 86_400_000,
       ).toISOString(),
     });
   }
-  return keys;
+  return { keys, secrets };
+}
+
+/** USD snapshot matching GET /v1/credits math: remaining = total - used. */
+function seedCredits(
+  rng: () => number,
+  now: number,
+  status: KeyStatus,
+): Pick<
+  ApiKey,
+  'creditsTotal' | 'creditsUsed' | 'creditsRemaining' | 'creditsCheckedAt'
+> {
+  // A few rows stay null so the UI's "not yet probed" state is visible.
+  if (rng() < 0.12) {
+    return {
+      creditsTotal: null,
+      creditsUsed: null,
+      creditsRemaining: null,
+      creditsCheckedAt: null,
+    };
+  }
+  const total = randomInt(rng, 10, 200);
+  let used: number;
+  if (status === 'dead') {
+    used = total;
+  } else if (status === 'cooling') {
+    used = randomInt(rng, Math.floor(total * 0.6), total);
+  } else {
+    used = randomInt(rng, 0, Math.floor(total * 0.85));
+  }
+  const remaining = Math.round((total - used) * 100) / 100;
+  return {
+    creditsTotal: total,
+    creditsUsed: used,
+    creditsRemaining: remaining,
+    creditsCheckedAt: new Date(
+      now - randomInt(rng, 1, 48) * 3_600_000,
+    ).toISOString(),
+  };
+}
+
+/** Tri-state Claude probe result; includes all states in the first 12 rows. */
+function seedClaudeStatus(
+  index: number,
+  now: number,
+  status: KeyStatus,
+): Pick<
+  ApiKey,
+  'claudeUsable' | 'claudeError' | 'claudeCheckedAt' | 'claudeModel'
+> {
+  if (index % 7 === 0) {
+    return {
+      claudeUsable: null,
+      claudeError: null,
+      claudeCheckedAt: null,
+      claudeModel: null,
+    };
+  }
+  const usable = status !== 'dead' && index % 5 !== 0;
+  return {
+    claudeUsable: usable,
+    claudeError: usable ? null : claudeError(DEFAULT_CLAUDE_PROBE_MODEL),
+    claudeCheckedAt: new Date(
+      now - ((index % 36) + 1) * 3_600_000,
+    ).toISOString(),
+    claudeModel: DEFAULT_CLAUDE_PROBE_MODEL,
+  };
 }
 
 /**
@@ -625,6 +726,8 @@ const DEFAULT_SETTINGS: Settings = {
   cooldownRateLimitSecs: 60,
   cooldownServerErrorSecs: 15,
   probeIntervalSecs: 60,
+  creditsConcurrency: 10,
+  claudeProbeModel: DEFAULT_CLAUDE_PROBE_MODEL,
   autostartServer: true,
   launchAtLogin: false,
   language: 'zh-CN',
@@ -688,7 +791,10 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   const rng = makeRng(seed);
   const now = Date.now();
 
-  let keys = buildSeedKeys(rng, now, keyCount);
+  const seeded = buildSeedKeys(rng, now, keyCount);
+  let keys = seeded.keys;
+  /** Plaintext kept only for mock `keysCopy` — never exposed on ApiKey. */
+  const secrets = seeded.secrets;
   let logs = buildSeedLogs(rng, keys, now, logCount, misrouted);
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let running = true;
@@ -1091,8 +1197,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           continue;
         }
         existingMasks.add(masked);
+        // Import path mirrors the real backend: new keys get a credits
+        // snapshot immediately (no separate "probe all" step required).
+        const total = randomInt(rng, 10, 150);
+        const used = randomInt(rng, 0, Math.floor(total * 0.7));
+        const remaining = Math.round((total - used) * 100) / 100;
+        const claudeUsable = rng() > 0.15;
+        const id = uuid(rng);
+        secrets.set(id, plaintext);
         const key: ApiKey = {
-          id: uuid(rng),
+          id,
           label: '',
           keyMasked: masked,
           status: 'active',
@@ -1102,6 +1216,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           lastUsedAt: null,
           totalRequests: 0,
           totalTokens: 0,
+          creditsTotal: total,
+          creditsUsed: used,
+          creditsRemaining: remaining,
+          creditsCheckedAt: new Date().toISOString(),
+          claudeUsable,
+          claudeError: claudeUsable
+            ? null
+            : claudeError(settings.claudeProbeModel),
+          claudeCheckedAt: new Date().toISOString(),
+          claudeModel: settings.claudeProbeModel,
           createdAt: new Date().toISOString(),
         };
         keys = [...keys, key];
@@ -1118,9 +1242,19 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       };
     },
 
+    async keysCopy(args: { id: string }) {
+      await lag();
+      const secret = secrets.get(args.id);
+      if (secret === undefined) throw new Error('That key no longer exists.');
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(secret);
+      }
+    },
+
     async keysDelete(args: KeysDeleteArgs) {
       await lag();
       const doomed = new Set(args.ids);
+      for (const id of doomed) secrets.delete(id);
       keys = keys.filter((k) => !doomed.has(k.id));
       logs = logs.map((log) =>
         log.keyId !== null && doomed.has(log.keyId)
@@ -1168,33 +1302,53 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         if (!target) continue;
         const roll = rng();
         let next: ApiKey;
+        // Probe refreshes credits the same way the real prober hits /v1/credits.
+        const total = target.creditsTotal ?? randomInt(rng, 10, 150);
+        let used: number;
+        let status: KeyStatus;
+        let lastError: string | null;
+        let cooldownUntil: string | null;
+        let consecutiveFailures: number;
         if (roll > 0.22) {
-          next = {
-            ...target,
-            status: 'active',
-            cooldownUntil: null,
-            consecutiveFailures: 0,
-            lastError: null,
-          };
+          status = 'active';
+          lastError = null;
+          cooldownUntil = null;
+          consecutiveFailures = 0;
+          used = randomInt(rng, 0, Math.floor(total * 0.8));
         } else if (roll > 0.08) {
-          next = {
-            ...target,
-            status: 'cooling',
-            cooldownUntil: new Date(
-              Date.now() + settings.cooldownRateLimitSecs * 1000,
-            ).toISOString(),
-            consecutiveFailures: target.consecutiveFailures + 1,
-            lastError: RATE_LIMIT_ERROR,
-          };
+          status = 'cooling';
+          lastError = RATE_LIMIT_ERROR;
+          cooldownUntil = new Date(
+            Date.now() + settings.cooldownRateLimitSecs * 1000,
+          ).toISOString();
+          consecutiveFailures = target.consecutiveFailures + 1;
+          used = randomInt(rng, Math.floor(total * 0.5), total);
         } else {
-          next = {
-            ...target,
-            status: 'dead',
-            cooldownUntil: null,
-            consecutiveFailures: target.consecutiveFailures + 1,
-            lastError: CREDIT_ERROR,
-          };
+          status = 'dead';
+          lastError = CREDIT_ERROR;
+          cooldownUntil = null;
+          consecutiveFailures = target.consecutiveFailures + 1;
+          used = total;
         }
+        const remaining = Math.round((total - used) * 100) / 100;
+        const claudeUsable = rng() > 0.18;
+        next = {
+          ...target,
+          status,
+          cooldownUntil,
+          consecutiveFailures,
+          lastError,
+          creditsTotal: total,
+          creditsUsed: used,
+          creditsRemaining: remaining,
+          creditsCheckedAt: new Date().toISOString(),
+          claudeUsable,
+          claudeError: claudeUsable
+            ? null
+            : claudeError(settings.claudeProbeModel),
+          claudeCheckedAt: new Date().toISOString(),
+          claudeModel: settings.claudeProbeModel,
+        };
         replaceKey(next);
         results.push(next);
       }
@@ -1208,6 +1362,11 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       return { ...settings };
     },
 
+    async modelsList() {
+      await lag();
+      return OPENROUTER_MODELS.map((model) => ({ ...model }));
+    },
+
     async settingsUpdate(patch: Partial<Settings>) {
       await lag();
       if (
@@ -1215,6 +1374,14 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         (patch.port < 1024 || patch.port > 65535)
       ) {
         throw new Error('Port must be between 1024 and 65535.');
+      }
+      if (
+        patch.claudeProbeModel !== undefined &&
+        !CLAUDE_MODEL_ID_RE.test(patch.claudeProbeModel)
+      ) {
+        throw new Error(
+          'Claude probe model must start with anthropic/claude-.',
+        );
       }
       settings = { ...settings, ...patch };
       emit('server:status', status());

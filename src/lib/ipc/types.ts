@@ -20,6 +20,17 @@ export interface ApiKey {
   lastUsedAt: string | null;
   totalRequests: number;
   totalTokens: number;
+  /** OpenRouter USD balance from GET /v1/credits. Null until probed. */
+  creditsTotal: number | null;
+  creditsUsed: number | null;
+  creditsRemaining: number | null;
+  creditsCheckedAt: string | null;
+  /** Result of the configured minimal Claude request. */
+  claudeUsable: boolean | null;
+  claudeError: string | null;
+  claudeCheckedAt: string | null;
+  /** Exact model used to produce the persisted Claude verdict. */
+  claudeModel: string | null;
   createdAt: string;
 }
 
@@ -55,9 +66,18 @@ export interface Settings {
   cooldownRateLimitSecs: number;
   cooldownServerErrorSecs: number;
   probeIntervalSecs: number;
+  /** Parallel credits and Claude availability checks. Default 10. */
+  creditsConcurrency: number;
+  /** Model used for the paid, one-token Claude availability check. */
+  claudeProbeModel: string;
   autostartServer: boolean;
   launchAtLogin: boolean;
   language: Language;
+}
+
+export interface OpenRouterModel {
+  id: string;
+  name: string;
 }
 
 /**
@@ -408,9 +428,12 @@ export interface IpcApi {
   keysDelete(args: KeysDeleteArgs): Promise<void>;
   keysSetEnabled(args: KeysSetEnabledArgs): Promise<ApiKey>;
   keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
+  /** Puts the plaintext secret on the system clipboard; never returns it. */
+  keysCopy(args: { id: string }): Promise<void>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
 
   settingsGet(): Promise<Settings>;
+  modelsList(): Promise<OpenRouterModel[]>;
   settingsUpdate(patch: Partial<Settings>): Promise<Settings>;
 
   logsList(args: LogsListArgs): Promise<LogsListResult>;

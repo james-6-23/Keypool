@@ -17,6 +17,7 @@ import type {
   BulkImportResult,
   LogsListArgs,
   LogsListResult,
+  OpenRouterModel,
   ServerStatus,
   Settings,
   UsageSummary,
@@ -27,6 +28,7 @@ export const queryKeys = {
   serverStatus: ['server', 'status'] as const,
   keys: ['keys'] as const,
   settings: ['settings'] as const,
+  models: ['models'] as const,
   logs: (args: LogsListArgs, token: number) => ['logs', args, token] as const,
   usage: (args: UsageSummaryArgs, token: number) =>
     ['usage', args, token] as const,
@@ -145,12 +147,26 @@ export function useProbeKeys(): UseMutationResult<
   });
 }
 
+export function useCopyKey(): UseMutationResult<void, Error, string> {
+  return useMutation({
+    mutationFn: (id: string) => getIpc().keysCopy({ id }),
+  });
+}
+
 // --- settings --------------------------------------------------------------
 
 export function useSettings(): UseQueryResult<Settings> {
   return useQuery({
     queryKey: queryKeys.settings,
     queryFn: () => getIpc().settingsGet(),
+  });
+}
+
+export function useOpenRouterModels(): UseQueryResult<OpenRouterModel[]> {
+  return useQuery({
+    queryKey: queryKeys.models,
+    queryFn: () => getIpc().modelsList(),
+    staleTime: 5 * 60 * 1000,
   });
 }
 
@@ -162,9 +178,12 @@ export function useUpdateSettings(): UseMutationResult<
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: Partial<Settings>) => getIpc().settingsUpdate(patch),
-    onSuccess: (settings) => {
+    onSuccess: (settings, patch) => {
       qc.setQueryData(queryKeys.settings, settings);
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+      if (patch.upstreamBase !== undefined) {
+        void qc.invalidateQueries({ queryKey: queryKeys.models });
+      }
     },
   });
 }

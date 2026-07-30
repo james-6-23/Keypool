@@ -11,7 +11,10 @@
     "mockBadge": "MOCK DATA",
     "mockTitle": "No Tauri backend detected — all data is from src/lib/ipc/mock.ts",
     "toLight": "Switch to light mode",
-    "toDark": "Switch to dark mode"
+    "toDark": "Switch to dark mode",
+    "langAria": "Interface language",
+    "langZh": "Chinese",
+    "langEn": "English"
   },
   "keyStatus": {
     "active": {
@@ -87,7 +90,7 @@
   "import": {
     "trigger": "Bulk import",
     "title": "Import keys",
-    "description": "Paste OpenRouter keys separated by newlines or commas. Whitespace is trimmed and repeats within the paste are dropped automatically.",
+    "description": "Paste OpenRouter keys separated by newlines or commas. Whitespace is trimmed and repeats within the paste are dropped automatically. Each imported key also sends one minimal request to the Claude model selected in Settings, which may incur a tiny charge.",
     "textareaAria": "Keys to import",
     "submit": "Import",
     "submitCount": "Import {{count}}",
@@ -154,7 +157,7 @@
     "clean": "All changes saved",
     "toast": {
       "saved": "Settings saved",
-      "savedHint": "Port and upstream changes apply on next server start.",
+      "savedHint": "The Claude model is used on the next import or manual probe. Existing results keep the exact model that produced them.",
       "failed": "Could not save settings"
     },
     "language": {
@@ -168,6 +171,14 @@
     "upstream": {
       "label": "Upstream base URL",
       "help": "Where requests get forwarded. Only change this if you are pointing at an OpenRouter-compatible mirror."
+    },
+    "claudeProbeModel": {
+      "label": "Claude probe model",
+      "help": "Fetches /v1/models from the current upstream and keeps synchronous model IDs matching ^anthropic/claude-[a-z0-9][a-z0-9._-]*$. The next import or manual probe sends hi to this model with a 1-token limit.",
+      "refresh": "Refresh model list",
+      "loading": "Fetching models from OpenRouter…",
+      "loaded": "Found {{count}} Claude models",
+      "error": "Could not fetch the model list. The currently saved model remains available."
     },
     "rotation": {
       "label": "Rotation strategy",
@@ -192,8 +203,12 @@
       "help": "How long a key sits out after a timeout or a 5xx. Shorter than the rate-limit cooldown because these are usually transient upstream blips, not your key's fault."
     },
     "probe": {
-      "label": "Probe interval",
-      "help": "How often the background task checks whether cooled-down keys are usable again. Dead keys are never probed automatically — you have to trigger those by hand."
+      "label": "Background refresh interval",
+      "help": "How often the background task checks cooled-down keys and refreshes OpenRouter credits for every active key. Dead and disabled keys are never probed automatically."
+    },
+    "creditsConcurrency": {
+      "label": "Check concurrency",
+      "help": "How many OpenRouter balance or Claude availability checks run in parallel. Default 10. Higher is faster but easier to rate-limit. Liveness probes (/v1/models) stay sequential and ignore this."
     },
     "autostart": {
       "label": "Start proxy on app launch",
@@ -217,7 +232,10 @@
       "attemptsLow": "At least one attempt is required — 1 means no retrying",
       "attemptsHigh": "More than 10 attempts just delays the error",
       "budgetHigh": "Beyond 5 minutes the client has almost certainly given up",
-      "probeLow": "Probing more often than every 10s wastes quota"
+      "probeLow": "Refreshing more often than every 10s wastes quota",
+      "creditsConcurrencyLow": "Concurrency must be at least 1",
+      "creditsConcurrencyHigh": "Cap is 50 — higher values just get rate-limited",
+      "claudeProbeModel": "Choose a standard Claude model starting with anthropic/claude-"
     }
   },
   "dashboard": {
@@ -334,11 +352,15 @@
     "searchAria": "Search keys",
     "clearSearchAria": "Clear search",
     "filterAria": "Filter by status",
-    "selectAllAria": "Select all visible keys",
+    "sortAria": "Sort by",
+    "selectAllAria": "Select all keys on this page",
     "allStatuses": "All statuses",
     "countOf": "{{shown}} of {{total}}",
-    "probeAll": "Probe all",
-    "probe": "Probe",
+    "pageRange": "{{range}} of {{total}} · page {{page}}/{{pages}}",
+    "prev": "Prev",
+    "next": "Next",
+    "probeAll": "Probe all + Claude",
+    "probe": "Probe + Claude",
     "delete": "Delete",
     "clear": "Clear",
     "selected": "{{count}} selected",
@@ -349,12 +371,29 @@
     "editLabelFor": "Edit label for {{mask}}",
     "enableKey": "Enable key",
     "disableKey": "Disable key",
-    "probeThis": "Probe this key",
+    "probeThis": "Probe key and Claude",
     "deleteKey": "Delete key",
+    "copyKey": "Copy full key",
     "tokensTitle": "{{formatted}} tokens",
+    "sort": {
+      "default": "Default order",
+      "remaining-desc": "Left $ high→low",
+      "remaining-asc": "Left $ low→high",
+      "used-desc": "Used $ high→low",
+      "total-desc": "Total $ high→low",
+      "status": "By status",
+      "fails-desc": "Fails high→low",
+      "lastUsed-desc": "Recently used",
+      "label-asc": "Label A→Z",
+      "key-asc": "Key A→Z"
+    },
     "col": {
       "label": "Label",
       "status": "Status",
+      "claude": "Claude",
+      "remaining": "Left $",
+      "used": "Used $",
+      "total": "Total $",
       "fails": "Fails",
       "lastError": "Last error",
       "lastUsed": "Last used",
@@ -362,14 +401,24 @@
       "tokens": "Tokens",
       "actions": "Actions"
     },
+    "claude": {
+      "available": "Available",
+      "unavailable": "Unavailable",
+      "unchecked": "Not checked",
+      "aria": "Claude: {{status}}",
+      "checkedHelp": "{{model}}\nChecked {{time}}",
+      "uncheckedHelp": "Not checked yet. Import or probe this key to test it with the model selected in Settings."
+    },
     "toast": {
-      "probed": "Probed {{count}} keys",
-      "probedHint": "{{count}} came back active.",
+      "probed": "Checked {{count}} keys",
+      "probedHint": "{{active}} globally active · {{claude}} Claude available.",
       "probeFailed": "Probe failed",
       "deleted": "Deleted {{count}} keys",
       "deleteFailed": "Delete failed",
       "toggleFailed": "Could not change key",
-      "labelFailed": "Could not save label"
+      "labelFailed": "Could not save label",
+      "copied": "Copied to clipboard",
+      "copyFailed": "Could not copy"
     }
   },
   "time": {

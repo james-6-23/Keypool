@@ -4,58 +4,88 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 240 10% 4%;
+    --background: 240 10% 96%;
+    --foreground: 240 12% 10%;
     --card: 0 0% 100%;
-    --card-foreground: 240 10% 4%;
+    --card-foreground: 240 12% 10%;
     --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 4%;
-    --primary: 240 6% 10%;
-    --primary-foreground: 0 0% 98%;
-    --secondary: 240 5% 96%;
-    --secondary-foreground: 240 6% 10%;
-    --muted: 240 5% 96%;
-    --muted-foreground: 240 4% 46%;
-    --accent: 240 5% 96%;
-    --accent-foreground: 240 6% 10%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 6% 90%;
-    --input: 240 6% 90%;
-    --ring: 240 5% 65%;
-    --radius: 0.5rem;
+    --popover-foreground: 240 12% 10%;
+    --primary: 211 100% 46%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 8% 92%;
+    --secondary-foreground: 240 10% 18%;
+    --muted: 240 8% 93%;
+    --muted-foreground: 240 6% 40%;
+    --accent: 240 8% 92%;
+    --accent-foreground: 240 12% 12%;
+    --destructive: 4 84% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 10% 88%;
+    --input: 240 10% 88%;
+    --ring: 211 100% 50%;
+    --radius: 0.875rem;
 
-    --status-active: 142 71% 40%;
-    --status-cooling: 38 92% 45%;
-    --status-dead: 0 72% 51%;
-    --status-disabled: 240 4% 55%;
+    --sidebar: 240 10% 94%;
+    --sidebar-active: 0 0% 100%;
+    --sidebar-border: 240 10% 88%;
+
+    --status-active: 142 60% 36%;
+    --status-cooling: 32 92% 42%;
+    --status-dead: 4 84% 50%;
+    --status-disabled: 240 5% 50%;
+
+    --header-bg: 240 10% 96% / 0.78;
+    --shadow-sm:
+      0 0.5px 0.5px hsl(240 15% 20% / 0.04),
+      0 1px 2px hsl(240 15% 20% / 0.04);
+    --shadow-md:
+      0 1px 2px hsl(240 15% 20% / 0.04),
+      0 4px 14px hsl(240 15% 20% / 0.06);
+    --shadow-lg:
+      0 4px 12px hsl(240 15% 20% / 0.06),
+      0 16px 40px hsl(240 15% 20% / 0.1);
   }
 
   .dark {
-    --background: 240 10% 6%;
-    --foreground: 0 0% 95%;
-    --card: 240 8% 9%;
-    --card-foreground: 0 0% 95%;
-    --popover: 240 8% 9%;
-    --popover-foreground: 0 0% 95%;
-    --primary: 0 0% 95%;
-    --primary-foreground: 240 6% 10%;
+    --background: 240 8% 7%;
+    --foreground: 240 8% 96%;
+    --card: 240 7% 11%;
+    --card-foreground: 240 8% 96%;
+    --popover: 240 7% 12%;
+    --popover-foreground: 240 8% 96%;
+    --primary: 211 100% 56%;
+    --primary-foreground: 0 0% 100%;
     --secondary: 240 5% 15%;
-    --secondary-foreground: 0 0% 95%;
-    --muted: 240 5% 15%;
+    --secondary-foreground: 240 8% 96%;
+    --muted: 240 5% 14%;
     --muted-foreground: 240 5% 60%;
-    --accent: 240 5% 18%;
-    --accent-foreground: 0 0% 95%;
-    --destructive: 0 63% 45%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 5% 18%;
-    --input: 240 5% 20%;
-    --ring: 240 5% 40%;
+    --accent: 240 5% 16%;
+    --accent-foreground: 240 8% 96%;
+    --destructive: 4 78% 55%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 5% 17%;
+    --input: 240 5% 18%;
+    --ring: 211 100% 58%;
 
-    --status-active: 142 65% 45%;
-    --status-cooling: 38 92% 55%;
-    --status-dead: 0 72% 58%;
+    --sidebar: 240 8% 9%;
+    --sidebar-active: 240 6% 15%;
+    --sidebar-border: 240 5% 14%;
+
+    --status-active: 142 55% 48%;
+    --status-cooling: 36 92% 54%;
+    --status-dead: 4 78% 58%;
     --status-disabled: 240 5% 50%;
+
+    --header-bg: 240 8% 9% / 0.78;
+    --shadow-sm:
+      0 0.5px 0.5px hsl(0 0% 0% / 0.3),
+      0 1px 2px hsl(0 0% 0% / 0.2);
+    --shadow-md:
+      0 1px 2px hsl(0 0% 0% / 0.25),
+      0 6px 18px hsl(0 0% 0% / 0.35);
+    --shadow-lg:
+      0 8px 24px hsl(0 0% 0% / 0.4),
+      0 20px 48px hsl(0 0% 0% / 0.35);
   }
 
   * {
@@ -69,17 +99,87 @@
   }
 
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground antialiased;
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Text',
+      'SF Pro Display',
+      'Segoe UI',
+      system-ui,
+      sans-serif;
     font-feature-settings:
       'rlig' 1,
       'calt' 1;
-    -webkit-font-smoothing: antialiased;
+    letter-spacing: -0.011em;
     overflow: hidden;
   }
 
-  /* Dense tool, not a marketing page: tighter base type. */
   html {
     font-size: 14px;
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.22);
+  }
+}
+
+@layer components {
+  .surface-glass {
+    background: hsl(var(--header-bg));
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    backdrop-filter: saturate(180%) blur(24px);
+  }
+
+  .surface-card {
+    background: hsl(var(--card));
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* macOS Settings–style inset group */
+  .inset-group {
+    @apply overflow-hidden rounded-2xl border border-border/50;
+    background: hsl(var(--card));
+    box-shadow: var(--shadow-sm);
+  }
+
+  .inset-row {
+    @apply border-b border-border/45 last:border-0;
+  }
+
+  .page-shell {
+    @apply h-full overflow-y-auto;
+  }
+
+  .page-inner {
+    @apply mx-auto flex w-full max-w-5xl flex-col gap-5 p-6;
+  }
+
+  .page-title {
+    @apply text-[22px] font-semibold tracking-tight text-foreground;
+  }
+
+  .page-subtitle {
+    @apply mt-0.5 text-[13px] text-muted-foreground;
+  }
+
+  .toolbar {
+    @apply flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 px-4 py-2.5;
+    background: hsl(var(--card) / 0.45);
+  }
+
+  .table-head {
+    @apply text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground;
+  }
+
+  .titlebar-drag {
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .titlebar-no-drag {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
   }
 }
 
@@ -87,23 +187,34 @@
   .tabular {
     font-variant-numeric: tabular-nums;
   }
+
+  .shadow-elevated {
+    box-shadow: var(--shadow-md);
+  }
+
+  .shadow-float {
+    box-shadow: var(--shadow-lg);
+  }
+
+  .shadow-soft {
+    box-shadow: var(--shadow-sm);
+  }
 }
 
-/* Slim scrollbars — the virtualized table shows a lot of them. */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--border));
-  border-radius: 5px;
+  background: hsl(var(--muted-foreground) / 0.22);
+  border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground));
+  background: hsl(var(--muted-foreground) / 0.4);
   background-clip: content-box;
 }

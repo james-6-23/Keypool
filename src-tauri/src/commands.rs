@@ -1,4 +1,4 @@
-//! The 13 commands of CONTRACT.md §3.2.
+//! The 15 commands of CONTRACT.md §3.2.
 //!
 //! Every one returns `Result<T, String>` per §3.2's error convention: the string
 //! is a sentence shown straight to the user, never a Rust `Debug` dump. That is
@@ -9,9 +9,11 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use orp_core::keypool::Prober;
+use orp_core::proxy::TracingKeyObserver;
 use orp_core::store::LogQuery;
 use orp_core::types::{
-    ApiKey, BulkImportResult, ErrorKindFilter, RequestLog, ServerStatus, UsageSummary,
+    ApiKey, BulkImportResult, ErrorKindFilter, OpenRouterModel, RequestLog, ServerStatus,
+    UsageSummary,
 };
 use orp_core::Config;
 use serde::Serialize;
@@ -104,18 +106,41 @@ pub fn keys_list(shared: State<'_, Arc<Shared>>) -> Result<Vec<ApiKey>, String> 
     shared.store.keys_list().map_err(|e| ui(&shared, e))
 }
 
+/// Import keys, then immediately refresh OpenRouter credits and test Claude
+/// access for each new id so the Keys table is useful without a manual probe.
 #[tauri::command(rename_all = "camelCase")]
-pub fn keys_add_bulk(
+pub async fn keys_add_bulk(
     app: AppHandle,
     shared: State<'_, Arc<Shared>>,
     raw: String,
 ) -> Result<BulkImportResult, String> {
+    let shared = shared.inner().clone();
     let result = shared
         .store
         .keys_add_bulk(&raw)
         .map_err(|e| ui(&shared, e))?;
     // The pool size is part of `ServerStatus`, so an import changes it.
-    emit_status(&app, shared.inner());
+    emit_status(&app, &shared);
+
+    // Neither check changes active/cooling/dead. A failed credits request
+    // leaves a null balance; the Claude request records its own independent
+    // unavailable state and diagnostic.
+    if !result.added.is_empty() {
+        let config = shared.settings();
+        let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
+        let prober = Prober::new(
+            shared.store.clone(),
+            http,
+            Arc::new(config),
+            EmitKeyObserver::new(app.clone()),
+        );
+        // Best-effort: import already succeeded; an upstream outage must not
+        // roll the bulk result back into an error for the user.
+        let _ = prober.refresh_credits(Some(result.added.as_slice())).await;
+        let _ = prober.probe_claude(Some(result.added.as_slice())).await;
+        emit_status(&app, &shared);
+    }
+
     Ok(result)
 }
 
@@ -161,6 +186,23 @@ pub fn keys_set_label(
     Ok(key)
 }
 
+/// Copy the **plaintext** key onto the system clipboard.
+///
+/// The secret never returns to the webview (CONTRACT.md §3.1): only a success
+/// or a sentence-sized error crosses the IPC boundary.
+#[tauri::command(rename_all = "camelCase")]
+pub fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(), String> {
+    let lang = shared.settings().language;
+    let secret = shared.store.key_secret(&id).map_err(|e| ui(&shared, e))?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| {
+        crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string()))
+    })?;
+    clipboard
+        .set_text(secret)
+        .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
+    Ok(())
+}
+
 /// `ids` omitted means every key; **`[]` means none** (CONTRACT.md §3.2).
 ///
 /// Those must not collapse. `Option<Vec<_>>` keeps them apart in serde — absent
@@ -201,6 +243,22 @@ pub async fn keys_probe(
 #[tauri::command]
 pub fn settings_get(shared: State<'_, Arc<Shared>>) -> Result<Config, String> {
     Ok(shared.settings())
+}
+
+/// Fetch the upstream catalogue for the settings picker. No pool secret is
+/// returned or attached; OpenRouter exposes this endpoint as public metadata.
+#[tauri::command]
+pub async fn models_list(shared: State<'_, Arc<Shared>>) -> Result<Vec<OpenRouterModel>, String> {
+    let shared = shared.inner().clone();
+    let config = shared.settings();
+    let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
+    let prober = Prober::new(
+        shared.store.clone(),
+        http,
+        Arc::new(config),
+        Arc::new(TracingKeyObserver),
+    );
+    prober.list_models().await.map_err(|e| ui(&shared, e))
 }
 
 /// Takes `{ patch: Partial<Settings> }` rather than the partial itself.

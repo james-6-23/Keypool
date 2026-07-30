@@ -90,6 +90,27 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE requests ADD COLUMN method TEXT NOT NULL DEFAULT '';
     "#,
+    // v3 — OpenRouter account credits (GET /v1/credits), same math as the
+    // balance test script: remaining = total_credits - total_usage.
+    r#"
+    ALTER TABLE keys ADD COLUMN credits_total REAL;
+    ALTER TABLE keys ADD COLUMN credits_used REAL;
+    ALTER TABLE keys ADD COLUMN credits_remaining REAL;
+    ALTER TABLE keys ADD COLUMN credits_checked_at TEXT;
+    "#,
+    // v4 — result of a real, minimal Claude request. This is deliberately
+    // separate from the key's pool status: a model/provider denial does not
+    // prove that the OpenRouter credential is globally unusable.
+    r#"
+    ALTER TABLE keys ADD COLUMN claude_usable INTEGER;
+    ALTER TABLE keys ADD COLUMN claude_error TEXT;
+    ALTER TABLE keys ADD COLUMN claude_checked_at TEXT;
+    "#,
+    // v5 — bind a Claude verdict to the exact configured model that produced
+    // it. Without this, changing the setting would relabel stale results.
+    r#"
+    ALTER TABLE keys ADD COLUMN claude_model TEXT;
+    "#,
 ];
 
 #[derive(Clone)]

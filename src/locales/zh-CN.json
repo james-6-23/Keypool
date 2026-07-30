@@ -11,7 +11,10 @@
     "mockBadge": "模拟数据",
     "mockTitle": "未检测到 Tauri 后端 —— 所有数据来自 src/lib/ipc/mock.ts",
     "toLight": "切换到浅色模式",
-    "toDark": "切换到深色模式"
+    "toDark": "切换到深色模式",
+    "langAria": "界面语言",
+    "langZh": "中文",
+    "langEn": "English"
   },
   "keyStatus": {
     "active": {
@@ -87,7 +90,7 @@
   "import": {
     "trigger": "批量导入",
     "title": "导入 key",
-    "description": "粘贴 OpenRouter 的 key，用换行或逗号分隔。首尾空白会被去掉，粘贴内部的重复会自动忽略。",
+    "description": "粘贴 OpenRouter 的 key，用换行或逗号分隔。首尾空白会被去掉，粘贴内部的重复会自动忽略。每个新 key 还会向设置中选择的 Claude 模型发送一次最小测试请求，可能产生极少量费用。",
     "textareaAria": "待导入的 key",
     "submit": "导入",
     "submitCount": "导入 {{count}} 个",
@@ -153,7 +156,7 @@
     "clean": "所有修改已保存",
     "toast": {
       "saved": "设置已保存",
-      "savedHint": "端口和上游地址的修改会在下次启动代理时生效。",
+      "savedHint": "Claude 模型会用于下一次导入或手动检测；已有检测结果仍显示当时实际使用的模型。",
       "failed": "保存设置失败"
     },
     "language": {
@@ -167,6 +170,14 @@
     "upstream": {
       "label": "上游地址",
       "help": "请求转发到哪里。只有当你要指向一个 OpenRouter 兼容的镜像时才需要改。"
+    },
+    "claudeProbeModel": {
+      "label": "Claude 检测模型",
+      "help": "从当前上游的 /v1/models 拉取列表，只保留匹配 ^anthropic/claude-[a-z0-9][a-z0-9._-]*$ 的同步模型。下一次导入或手动检测会向所选模型发送 hi，最多生成 1 个 token。",
+      "refresh": "重新拉取模型列表",
+      "loading": "正在从 OpenRouter 拉取模型列表…",
+      "loaded": "已筛选出 {{count}} 个 Claude 模型",
+      "error": "模型列表拉取失败；当前已保存的模型仍可保留并保存。"
     },
     "rotation": {
       "label": "轮换策略",
@@ -191,8 +202,12 @@
       "help": "超时或 5xx 之后 key 停用多久。比限流冷却短，因为这类通常是上游的短暂抖动，不是你的 key 的问题。"
     },
     "probe": {
-      "label": "探活间隔",
-      "help": "后台任务多久检查一次冷却中的 key 是否恢复可用。已失效的 key 永远不会被自动探活，需要你手动触发。"
+      "label": "后台刷新间隔",
+      "help": "每隔多久检查冷却中的 key 是否恢复，并刷新所有可用 key 的 OpenRouter 额度。已失效和已停用的 key 不会被自动探测。"
+    },
+    "creditsConcurrency": {
+      "label": "检测并发",
+      "help": "同时执行 OpenRouter 额度或 Claude 可用性检测的数量。默认 10。调高会更快，但更容易被限流；存活探活（/v1/models）仍串行，不受此项影响。"
     },
     "autostart": {
       "label": "启动应用时自动开启代理",
@@ -216,7 +231,10 @@
       "attemptsLow": "至少要尝试 1 次 —— 填 1 表示不重试",
       "attemptsHigh": "超过 10 次只是在拖延错误的到来",
       "budgetHigh": "超过 5 分钟，客户端几乎肯定已经放弃了",
-      "probeLow": "比每 10 秒更频繁的探活是在浪费配额"
+      "probeLow": "比每 10 秒更频繁的后台刷新是在浪费配额",
+      "creditsConcurrencyLow": "并发至少为 1",
+      "creditsConcurrencyHigh": "并发上限 50，再高容易被限流",
+      "claudeProbeModel": "请选择 anthropic/claude- 开头的标准 Claude 模型"
     }
   },
   "dashboard": {
@@ -333,11 +351,15 @@
     "searchAria": "搜索 key",
     "clearSearchAria": "清除搜索",
     "filterAria": "按状态筛选",
-    "selectAllAria": "全选当前可见的 key",
+    "sortAria": "排序",
+    "selectAllAria": "全选当前页的 key",
     "allStatuses": "全部状态",
     "countOf": "{{shown}} / 共 {{total}}",
-    "probeAll": "全部探活",
-    "probe": "探活",
+    "pageRange": "{{range}} / 共 {{total}} · 第 {{page}}/{{pages}} 页",
+    "prev": "上一页",
+    "next": "下一页",
+    "probeAll": "全部探活 + Claude",
+    "probe": "探活 + Claude",
     "delete": "删除",
     "clear": "取消选择",
     "selected": "已选 {{count}} 个",
@@ -348,12 +370,29 @@
     "editLabelFor": "编辑 {{mask}} 的备注",
     "enableKey": "启用这个 key",
     "disableKey": "停用这个 key",
-    "probeThis": "探活这个 key",
+    "probeThis": "探活并检测 Claude",
     "deleteKey": "删除这个 key",
+    "copyKey": "复制完整 key",
     "tokensTitle": "{{formatted}} 个 token",
+    "sort": {
+      "default": "默认顺序",
+      "remaining-desc": "剩余 $ 高→低",
+      "remaining-asc": "剩余 $ 低→高",
+      "used-desc": "已用 $ 高→低",
+      "total-desc": "总额 $ 高→低",
+      "status": "按状态",
+      "fails-desc": "失败次数多→少",
+      "lastUsed-desc": "最近使用",
+      "label-asc": "备注 A→Z",
+      "key-asc": "Key A→Z"
+    },
     "col": {
       "label": "备注",
       "status": "状态",
+      "claude": "Claude",
+      "remaining": "剩余 $",
+      "used": "已用 $",
+      "total": "总额 $",
       "fails": "失败",
       "lastError": "最近错误",
       "lastUsed": "最近使用",
@@ -361,14 +400,24 @@
       "tokens": "Token",
       "actions": "操作"
     },
+    "claude": {
+      "available": "可用",
+      "unavailable": "不可用",
+      "unchecked": "未检测",
+      "aria": "Claude：{{status}}",
+      "checkedHelp": "{{model}}\n检测时间：{{time}}",
+      "uncheckedHelp": "尚未检测；导入或手动探活时会使用设置中选择的模型测试。"
+    },
     "toast": {
-      "probed": "已探活 {{count}} 个 key",
-      "probedHint": "{{count}} 个恢复为可用。",
+      "probed": "已检测 {{count}} 个 key",
+      "probedHint": "全局可用 {{active}} 个 · Claude 可用 {{claude}} 个。",
       "probeFailed": "探活失败",
       "deleted": "已删除 {{count}} 个 key",
       "deleteFailed": "删除失败",
       "toggleFailed": "无法修改这个 key",
-      "labelFailed": "备注保存失败"
+      "labelFailed": "备注保存失败",
+      "copied": "已复制到剪贴板",
+      "copyFailed": "复制失败"
     }
   },
   "time": {

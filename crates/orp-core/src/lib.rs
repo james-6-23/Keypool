@@ -21,5 +21,5 @@ pub mod proxy;
 pub mod store;
 pub mod types;
 
-pub use config::{Config, Language};
+pub use config::{Config, Language, DEFAULT_CLAUDE_PROBE_MODEL};
 pub use error::{Error, Result};

@@ -576,14 +576,31 @@ describe('mock ipc', () => {
     const initial = await ipc.settingsGet();
     expect(initial.port).toBe(3100);
     expect(initial.upstreamBase).toBe('https://openrouter.ai/api');
+    expect(initial.claudeProbeModel).toBe('anthropic/claude-haiku-4.5');
 
-    const updated = await ipc.settingsUpdate({ port: 4000, retryMax: 5 });
+    const updated = await ipc.settingsUpdate({
+      port: 4000,
+      retryMax: 5,
+      claudeProbeModel: 'anthropic/claude-sonnet-4',
+    });
     expect(updated.port).toBe(4000);
     expect(updated.retryMax).toBe(5);
+    expect(updated.claudeProbeModel).toBe('anthropic/claude-sonnet-4');
     // Untouched fields survive a partial update.
     expect(updated.probeIntervalSecs).toBe(60);
 
     await expect(ipc.settingsUpdate({ port: 80 })).rejects.toThrow(/1024/);
+    await expect(
+      ipc.settingsUpdate({ claudeProbeModel: 'openai/gpt-4o' }),
+    ).rejects.toThrow(/anthropic\/claude-/);
+  });
+
+  it('returns the upstream model catalogue without pre-filtering it', async () => {
+    const models = await ipc.modelsList();
+    expect(models.some((model) => model.id === 'openai/gpt-4o')).toBe(true);
+    expect(
+      models.some((model) => model.id === 'anthropic/claude-haiku-4.5'),
+    ).toBe(true);
   });
 
   it('reflects the configured port in server status', async () => {

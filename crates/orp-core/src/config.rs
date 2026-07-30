@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_CLAUDE_PROBE_MODEL: &str = "anthropic/claude-haiku-4.5";
+
 /// Mirrors `Settings` in CONTRACT.md §3.1.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +23,15 @@ pub struct Config {
     pub cooldown_rate_limit_secs: u64,
     pub cooldown_server_error_secs: u64,
     pub probe_interval_secs: u64,
+    /// Max parallel external account checks: `GET /v1/credits` and dedicated
+    /// Claude availability requests. Default 10. Independent of liveness
+    /// probing, which stays sequential on purpose.
+    #[serde(default = "default_credits_concurrency")]
+    pub credits_concurrency: u32,
+    /// OpenRouter model used by the paid, one-token Claude availability test.
+    /// Stored as a model id returned by `GET /v1/models`.
+    #[serde(default = "default_claude_probe_model")]
+    pub claude_probe_model: String,
     pub autostart_server: bool,
     pub launch_at_login: bool,
     /// UI language. Lives here rather than only in the GUI because
@@ -39,6 +50,14 @@ pub struct Config {
     /// from here on needs the same treatment.
     #[serde(default)]
     pub language: Language,
+}
+
+fn default_credits_concurrency() -> u32 {
+    10
+}
+
+fn default_claude_probe_model() -> String {
+    DEFAULT_CLAUDE_PROBE_MODEL.to_string()
 }
 
 /// CONTRACT.md §3.1.
@@ -74,6 +93,8 @@ impl Default for Config {
             cooldown_rate_limit_secs: 60,
             cooldown_server_error_secs: 15,
             probe_interval_secs: 60,
+            credits_concurrency: default_credits_concurrency(),
+            claude_probe_model: default_claude_probe_model(),
             autostart_server: true,
             launch_at_login: false,
             language: Language::ZhCn,

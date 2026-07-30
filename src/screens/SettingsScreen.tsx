@@ -7,8 +7,9 @@ import {
 } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { Claude } from '@lobehub/icons';
 import { toast } from 'sonner';
-import { Loader2, RotateCcw, Save } from 'lucide-react';
+import { Loader2, RefreshCw, RotateCcw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -20,10 +21,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
+import {
+  useOpenRouterModels,
+  useSettings,
+  useUpdateSettings,
+} from '@/hooks/useIpc';
 import { cn } from '@/lib/utils';
 import type { Settings } from '@/lib/ipc';
 import { i18n, LANGUAGES, setLanguage, useTranslation } from '@/lib/i18n';
+import { CLAUDE_MODEL_ID_RE, filterClaudeModels } from '@/lib/openRouterModels';
 
 /**
  * A factory rather than a module constant: validation messages are the ones a
@@ -68,6 +74,15 @@ function makeSchema(t: (key: string) => string) {
       .int(t('settings.err.integer'))
       .min(10, t('settings.err.probeLow'))
       .max(3600, t('settings.err.capHour')),
+    creditsConcurrency: z
+      .number({ message: t('settings.err.number') })
+      .int(t('settings.err.integer'))
+      .min(1, t('settings.err.creditsConcurrencyLow'))
+      .max(50, t('settings.err.creditsConcurrencyHigh')),
+    claudeProbeModel: z
+      .string()
+      .trim()
+      .regex(CLAUDE_MODEL_ID_RE, t('settings.err.claudeProbeModel')),
     autostartServer: z.boolean(),
     launchAtLogin: z.boolean(),
     language: z.enum(['zh-CN', 'en']),
@@ -90,17 +105,19 @@ function Field({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-1.5 border-b py-3 last:border-0 sm:grid-cols-[16rem_1fr] sm:gap-4">
-      <div>
-        <Label htmlFor={htmlFor}>{label}</Label>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+    <div className="inset-row grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-[minmax(12rem,0.85fr)_minmax(18rem,1.15fr)] sm:items-center sm:gap-8">
+      <div className="min-w-0">
+        <Label htmlFor={htmlFor} className="text-[13px] font-medium">
+          {label}
+        </Label>
+        <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
           {help}
         </p>
       </div>
-      <div className="max-w-sm">
-        {children}
+      <div className="min-w-0 w-full sm:justify-self-stretch">
+        <div className="w-full">{children}</div>
         {error !== undefined && (
-          <p className="mt-1 text-xs text-destructive">{error}</p>
+          <p className="mt-1.5 text-xs text-destructive">{error}</p>
         )}
       </div>
     </div>
@@ -121,7 +138,8 @@ function NumberField({
     | 'retryBudgetSecs'
     | 'cooldownRateLimitSecs'
     | 'cooldownServerErrorSecs'
-    | 'probeIntervalSecs';
+    | 'probeIntervalSecs'
+    | 'creditsConcurrency';
   control: Control<SettingsForm>;
   errors: FieldErrors<SettingsForm>;
   label: string;
@@ -144,7 +162,7 @@ function NumberField({
               id={name}
               type="number"
               inputMode="numeric"
-              className="tabular w-32"
+              className="tabular w-36"
               aria-invalid={errors[name] !== undefined}
               value={Number.isNaN(field.value) ? '' : field.value}
               onChange={(e) =>
@@ -165,6 +183,103 @@ function NumberField({
   );
 }
 
+function ClaudeModelField({
+  control,
+  errors,
+  savedModel,
+}: {
+  control: Control<SettingsForm>;
+  errors: FieldErrors<SettingsForm>;
+  savedModel: string;
+}) {
+  const { t } = useTranslation();
+  const catalogue = useOpenRouterModels();
+  const models = useMemo(() => {
+    const filtered = filterClaudeModels(catalogue.data ?? []);
+    if (!filtered.some((model) => model.id === savedModel)) {
+      filtered.unshift({ id: savedModel, name: '' });
+    }
+    return filtered;
+  }, [catalogue.data, savedModel]);
+
+  return (
+    <Field
+      label={t('settings.claudeProbeModel.label')}
+      help={t('settings.claudeProbeModel.help')}
+      htmlFor="claudeProbeModel"
+      error={errors.claudeProbeModel?.message}
+    >
+      <div className="flex items-center gap-2">
+        <Controller
+          name="claudeProbeModel"
+          control={control}
+          render={({ field }) => (
+            <Select value={field.value} onValueChange={field.onChange}>
+              <SelectTrigger
+                id="claudeProbeModel"
+                className="min-w-0 flex-1 font-mono text-xs"
+                aria-invalid={errors.claudeProbeModel !== undefined}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-w-[min(38rem,calc(100vw-3rem))]">
+                {models.map((model) => (
+                  <SelectItem key={model.id} value={model.id}>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Claude.Color
+                        size={15}
+                        aria-hidden
+                        className="shrink-0"
+                      />
+                      <span className="min-w-0 truncate">
+                        {model.name || model.id}
+                      </span>
+                      {model.name !== '' && (
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {model.id}
+                        </span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={t('settings.claudeProbeModel.refresh')}
+          title={t('settings.claudeProbeModel.refresh')}
+          onClick={() => void catalogue.refetch()}
+          disabled={catalogue.isFetching}
+        >
+          {catalogue.isFetching ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+        </Button>
+      </div>
+      <p
+        className={cn(
+          'mt-1.5 text-[11px] text-muted-foreground',
+          catalogue.isError && 'text-destructive',
+        )}
+      >
+        {catalogue.isFetching
+          ? t('settings.claudeProbeModel.loading')
+          : catalogue.isError
+            ? t('settings.claudeProbeModel.error')
+            : t('settings.claudeProbeModel.loaded', {
+                count: filterClaudeModels(catalogue.data ?? []).length,
+              })}
+      </p>
+    </Field>
+  );
+}
+
 /**
  * Split from `SettingsScreen` so the form only ever mounts once real settings
  * exist. Passing a possibly-undefined `values` to useForm instead would leave
@@ -179,6 +294,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     control,
     handleSubmit,
     reset,
+    getValues,
     formState: { errors, isDirty },
   } = useForm<SettingsForm>({
     // Rebuilt when the language changes so a validation error already on
@@ -206,14 +322,29 @@ function SettingsForm({ initial }: { initial: Settings }) {
     });
   };
 
+  /** Language applies immediately; other fields still go through Save. */
+  const onLanguageChange = (next: SettingsForm['language']) => {
+    setLanguage(next);
+    update.mutate(
+      { language: next },
+      {
+        onSuccess: (saved) => {
+          reset({ ...getValues(), language: saved.language });
+        },
+      },
+    );
+  };
+
   return renderForm({
     t,
     control,
     errors,
     isDirty,
     isPending: update.isPending,
+    savedModel: initial.claudeProbeModel,
     onSubmit: handleSubmit(onSubmit),
     onReset: () => reset(initial),
+    onLanguageChange,
   });
 }
 
@@ -246,21 +377,30 @@ function renderForm({
   errors,
   isDirty,
   isPending,
+  savedModel,
   onSubmit,
   onReset,
+  onLanguageChange,
 }: {
   t: (key: string) => string;
   control: Control<SettingsForm>;
   errors: FieldErrors<SettingsForm>;
   isDirty: boolean;
   isPending: boolean;
+  savedModel: string;
   onSubmit: React.FormEventHandler<HTMLFormElement>;
   onReset: () => void;
+  onLanguageChange: (next: SettingsForm['language']) => void;
 }) {
   return (
     <form onSubmit={onSubmit} className="flex h-full flex-col" noValidate>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-4 py-2">
+        <div className="mx-auto max-w-4xl px-6 py-6">
+          <header className="mb-5">
+            <h1 className="page-title">{t('app.nav.settings')}</h1>
+          </header>
+
+          <div className="inset-group">
           <Field
             label={t('settings.language.label')}
             help={t('settings.language.help')}
@@ -270,8 +410,15 @@ function renderForm({
               name="language"
               control={control}
               render={({ field }) => (
-                <Select value={field.value} onValueChange={field.onChange}>
-                  <SelectTrigger id="language">
+                <Select
+                  value={field.value}
+                  onValueChange={(v) => {
+                    const next = v as SettingsForm['language'];
+                    field.onChange(next);
+                    onLanguageChange(next);
+                  }}
+                >
+                  <SelectTrigger id="language" className="w-full min-w-[12rem]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -306,7 +453,7 @@ function renderForm({
               render={({ field }) => (
                 <Input
                   id="upstreamBase"
-                  className="font-mono text-xs"
+                  className="w-full min-w-0 font-mono text-xs"
                   spellCheck={false}
                   aria-invalid={errors.upstreamBase !== undefined}
                   {...field}
@@ -314,6 +461,12 @@ function renderForm({
               )}
             />
           </Field>
+
+          <ClaudeModelField
+            control={control}
+            errors={errors}
+            savedModel={savedModel}
+          />
 
           <Field
             label={t('settings.rotation.label')}
@@ -325,7 +478,7 @@ function renderForm({
               control={control}
               render={({ field }) => (
                 <Select value={field.value} onValueChange={field.onChange}>
-                  <SelectTrigger id="rotation">
+                  <SelectTrigger id="rotation" className="w-full min-w-[12rem]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -383,6 +536,14 @@ function renderForm({
             suffix={t('settings.seconds')}
           />
 
+          <NumberField
+            name="creditsConcurrency"
+            control={control}
+            errors={errors}
+            label={t('settings.creditsConcurrency.label')}
+            help={t('settings.creditsConcurrency.help')}
+          />
+
           <Field
             label={t('settings.autostart.label')}
             help={t('settings.autostart.help')}
@@ -418,12 +579,13 @@ function renderForm({
               )}
             />
           </Field>
+          </div>
         </div>
       </div>
 
       <div
         className={cn(
-          'flex shrink-0 items-center gap-2 border-t px-4 py-2 transition-colors',
+          'surface-glass flex shrink-0 items-center gap-2 border-t border-border/50 px-5 py-2.5 transition-colors',
           isDirty && 'bg-status-cooling/10',
         )}
       >

@@ -95,6 +95,12 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.retry_max == 0 {
         return Err(t(lang, M::RetryMaxZero));
     }
+    if cfg.credits_concurrency == 0 {
+        return Err(t(lang, M::CreditsConcurrencyZero));
+    }
+    if cfg.credits_concurrency > 50 {
+        return Err(t(lang, M::CreditsConcurrencyHigh));
+    }
     if !cfg.upstream_base.starts_with("http://") && !cfg.upstream_base.starts_with("https://") {
         return Err(t(lang, M::UpstreamBaseScheme));
     }
@@ -104,7 +110,23 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.upstream_base.trim_end_matches('/').ends_with("/v1") {
         return Err(t(lang, M::UpstreamBaseEndsInV1));
     }
+    if !is_claude_model_id(&cfg.claude_probe_model) {
+        return Err(t(lang, M::ClaudeProbeModelInvalid));
+    }
     Ok(())
+}
+
+/// Rust-side guard for the same model-id shape the settings UI filters with:
+/// `^anthropic/claude-[a-z0-9][a-z0-9._-]*$` (case-insensitive).
+fn is_claude_model_id(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(suffix) = lower.strip_prefix("anthropic/claude-") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -178,11 +200,37 @@ mod tests {
         assert_eq!(cfg.port, 4242, "the user's own settings must survive");
         assert_eq!(cfg.retry_max, 5);
         assert_eq!(cfg.language, Language::ZhCn, "missing means the default");
+        assert_eq!(cfg.claude_probe_model, orp_core::DEFAULT_CLAUDE_PROBE_MODEL);
     }
 
     #[test]
     fn zero_attempts_is_refused() {
         let err = apply_patch(&en(), &serde_json::json!({ "retryMax": 0 })).unwrap_err();
         assert!(err.contains("at least 1"), "{err}");
+    }
+
+    #[test]
+    fn claude_probe_model_round_trips_in_a_patch() {
+        let got = apply_patch(
+            &en(),
+            &serde_json::json!({
+                "claudeProbeModel": "anthropic/claude-sonnet-4"
+            }),
+        )
+        .unwrap();
+        assert_eq!(got.claude_probe_model, "anthropic/claude-sonnet-4");
+    }
+
+    #[test]
+    fn non_claude_or_variant_model_ids_are_refused() {
+        for model in [
+            "openai/gpt-4o",
+            "anthropic/claude-sonnet-4:batch",
+            "anthropic/claude-",
+        ] {
+            let err =
+                apply_patch(&en(), &serde_json::json!({ "claudeProbeModel": model })).unwrap_err();
+            assert!(err.contains("anthropic/claude-"), "{model}: {err}");
+        }
     }
 }

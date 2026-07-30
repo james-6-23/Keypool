@@ -25,12 +25,16 @@ pub enum M<'a> {
     InvalidSettings(&'a str),
     PortReserved(u16),
     RetryMaxZero,
+    CreditsConcurrencyZero,
+    CreditsConcurrencyHigh,
     UpstreamBaseScheme,
     UpstreamBaseEndsInV1,
+    ClaudeProbeModelInvalid,
     DataDirFailed(&'a str),
     SettingsSerialiseFailed(&'a str),
     SettingsWriteFailed(&'a str),
     ProxyStartFailed(&'a str),
+    ClipboardFailed(&'a str),
     TrayOpen,
     TrayStart,
     TrayStop,
@@ -61,6 +65,14 @@ pub fn t(lang: Language, m: M<'_>) -> String {
             "retryMax is the total number of attempts, so it must be at least 1".into()
         }
 
+        M::CreditsConcurrencyZero if zh => "检测并发至少为 1".into(),
+        M::CreditsConcurrencyZero => "creditsConcurrency must be at least 1".into(),
+
+        M::CreditsConcurrencyHigh if zh => "检测并发上限是 50，再高容易被 OpenRouter 限流".into(),
+        M::CreditsConcurrencyHigh => {
+            "creditsConcurrency max is 50 — higher values just get rate-limited".into()
+        }
+
         M::UpstreamBaseScheme if zh => "上游地址必须以 http:// 或 https:// 开头".into(),
         M::UpstreamBaseScheme => "upstreamBase must start with http:// or https://".into(),
 
@@ -74,6 +86,13 @@ pub fn t(lang: Language, m: M<'_>) -> String {
              itself, so use https://openrouter.ai/api"
             .into(),
 
+        M::ClaudeProbeModelInvalid if zh => {
+            "Claude 检测模型必须是 anthropic/claude- 开头的标准模型 ID".into()
+        }
+        M::ClaudeProbeModelInvalid => {
+            "claudeProbeModel must be a standard model id starting with anthropic/claude-".into()
+        }
+
         M::DataDirFailed(e) if zh => format!("无法创建数据目录：{e}"),
         M::DataDirFailed(e) => format!("could not create the data directory: {e}"),
 
@@ -85,6 +104,9 @@ pub fn t(lang: Language, m: M<'_>) -> String {
 
         M::ProxyStartFailed(e) if zh => format!("代理启动失败：{e}"),
         M::ProxyStartFailed(e) => format!("could not start the proxy: {e}"),
+
+        M::ClipboardFailed(e) if zh => format!("无法写入剪贴板：{e}"),
+        M::ClipboardFailed(e) => format!("could not write to the clipboard: {e}"),
 
         M::TrayOpen if zh => "打开 Keypool".into(),
         M::TrayOpen => "Open Keypool".into(),

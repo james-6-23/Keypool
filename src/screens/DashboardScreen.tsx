@@ -9,7 +9,6 @@ import {
   SignpostBig,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useKeys, useServerStatus, useServerToggle } from '@/hooks/useIpc';
 import { completedOnly, useRecentRequests } from '@/hooks/useIpcEvents';
@@ -17,39 +16,37 @@ import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
 import type { ErrorKind, KeyStatus } from '@/lib/ipc';
 
-function Stat({
-  title,
+function Metric({
+  label,
   value,
   hint,
   tone,
 }: {
-  title: string;
+  label: string;
   value: string;
   hint?: string;
   tone?: 'active' | 'cooling' | 'dead' | 'disabled';
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div
-          className={cn(
-            'tabular text-2xl font-semibold leading-none',
-            tone === 'active' && 'text-status-active',
-            tone === 'cooling' && 'text-status-cooling',
-            tone === 'dead' && 'text-status-dead',
-            tone === 'disabled' && 'text-status-disabled',
-          )}
-        >
-          {value}
-        </div>
-        {hint !== undefined && (
-          <div className="mt-1 text-xs text-muted-foreground">{hint}</div>
+    <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5">
+      <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+      <div
+        className={cn(
+          'tabular text-[28px] font-semibold leading-none tracking-tight',
+          tone === 'active' && 'text-status-active',
+          tone === 'cooling' && 'text-status-cooling',
+          tone === 'dead' && 'text-status-dead',
+          tone === 'disabled' && 'text-status-disabled',
         )}
-      </CardContent>
-    </Card>
+      >
+        {value}
+      </div>
+      {hint !== undefined && (
+        <div className="truncate text-[11px] text-muted-foreground/80">
+          {hint}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -184,53 +181,77 @@ export function DashboardScreen() {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4">
-        {/* Server control */}
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-4 px-4 py-4">
-            <div className="flex items-center gap-3">
-              <span className="relative flex h-3 w-3" aria-hidden="true">
+    <div className="page-shell">
+      <div className="page-inner">
+        <header>
+          <h1 className="page-title">{t('app.nav.dashboard')}</h1>
+          <p className="page-subtitle">
+            {running
+              ? t('dashboard.up', {
+                  uptime: formatUptime(status.data?.uptimeSecs ?? 0),
+                })
+              : 'proxy is not accepting connections'}
+          </p>
+        </header>
+
+        {/* Hero: server control */}
+        <section
+          className={cn(
+            'inset-group relative overflow-hidden',
+            running &&
+              'ring-1 ring-status-active/20 dark:ring-status-active/25',
+          )}
+        >
+          {running && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-status-active/50 to-transparent"
+            />
+          )}
+          <div className="flex flex-wrap items-center gap-5 px-5 py-5">
+            <div className="flex min-w-0 items-center gap-4">
+              <div
+                className={cn(
+                  'relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl',
+                  running
+                    ? 'bg-status-active/12 text-status-active'
+                    : 'bg-muted text-muted-foreground',
+                )}
+              >
                 {running && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-active opacity-60" />
+                  <span className="absolute inset-0 animate-ping rounded-2xl bg-status-active/15" />
                 )}
                 <span
                   className={cn(
-                    'relative inline-flex h-3 w-3 rounded-full',
+                    'relative h-2.5 w-2.5 rounded-full',
                     running ? 'bg-status-active' : 'bg-status-disabled',
                   )}
                 />
-              </span>
-              <div>
-                <div className="text-base font-semibold leading-tight">
+              </div>
+              <div className="min-w-0">
+                <div className="text-[17px] font-semibold tracking-tight">
                   {running ? t('dashboard.running') : t('dashboard.stopped')}
                 </div>
-                <div className="tabular text-xs text-muted-foreground">
-                  {running
-                    ? t('dashboard.up', {
-                        uptime: formatUptime(status.data?.uptimeSecs ?? 0),
-                      })
-                    : 'proxy is not accepting connections'}
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <code className="rounded-lg bg-muted/80 px-2 py-1 font-mono text-[12px] tracking-tight text-foreground/80">
+                    {baseUrl}
+                  </code>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 rounded-full"
+                    onClick={() => copyBase(baseUrl)}
+                    aria-label={t('dashboard.copyAria')}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <code className="rounded border bg-muted px-2 py-1 font-mono text-xs">
-                {baseUrl}
-              </code>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => copyBase(baseUrl)}
-                aria-label={t('dashboard.copyAria')}
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-
             <Button
-              className="ml-auto"
+              className="ml-auto min-w-[7rem] rounded-xl px-5"
+              size="lg"
               variant={running ? 'outline' : 'default'}
               onClick={onToggle}
               disabled={toggle.isPending}
@@ -244,11 +265,11 @@ export function DashboardScreen() {
               )}
               {running ? t('dashboard.stop') : t('dashboard.start')}
             </Button>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
 
         {status.data?.lastError != null && (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div className="rounded-2xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-[13px] text-destructive">
             {status.data.lastError}
           </div>
         )}
@@ -257,21 +278,21 @@ export function DashboardScreen() {
           <div
             data-testid="proxy-trouble-banner"
             className={cn(
-              'flex items-start gap-2 rounded-md border px-3 py-2 text-xs',
+              'flex items-start gap-3 rounded-2xl border px-4 py-3.5 text-[13px]',
               proxyTrouble.tone === 'client'
-                ? 'border-primary/40 bg-primary/10'
-                : 'border-status-cooling/40 bg-status-cooling/10',
+                ? 'border-primary/20 bg-primary/10'
+                : 'border-status-cooling/25 bg-status-cooling/10',
             )}
           >
             {proxyTrouble.tone === 'client' ? (
-              <SignpostBig className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+              <SignpostBig className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
             ) : (
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-cooling" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-cooling" />
             )}
-            <div>
+            <div className="min-w-0">
               <div
                 className={cn(
-                  'font-medium',
+                  'font-semibold tracking-tight',
                   proxyTrouble.tone === 'client'
                     ? 'text-primary'
                     : 'text-status-cooling',
@@ -279,135 +300,138 @@ export function DashboardScreen() {
               >
                 {proxyTrouble.title}
               </div>
-              <div className="mt-0.5 leading-relaxed text-muted-foreground">
+              <div className="mt-1 leading-relaxed text-muted-foreground">
                 {proxyTrouble.detail}
               </div>
             </div>
           </div>
         )}
 
-        {/* Key counts */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <Stat
-            title={t('dashboard.stat.total')}
-            value={String(status.data?.totalKeys ?? 0)}
-            hint={t('dashboard.hint.inPool')}
-          />
-          <Stat
-            title={t('keyStatus.active.label')}
-            value={String(counts.active)}
-            tone="active"
-            hint={t('dashboard.hint.inRotation')}
-          />
-          <Stat
-            title={t('keyStatus.cooling.label')}
-            value={String(counts.cooling)}
-            tone="cooling"
-            hint={t('dashboard.hint.benched')}
-          />
-          <Stat
-            title={t('keyStatus.dead.label')}
-            value={String(counts.dead)}
-            tone="dead"
-            hint={t('dashboard.hint.needsProbe')}
-          />
-          <Stat
-            title={t('keyStatus.disabled.label')}
-            value={String(counts.disabled)}
-            tone="disabled"
-            hint={t('dashboard.hint.turnedOff')}
-          />
-        </div>
+        {/* Metrics strip — one group, hairline dividers */}
+        <section className="inset-group">
+          <div className="flex divide-x divide-border/50 overflow-x-auto">
+            <Metric
+              label={t('dashboard.stat.total')}
+              value={String(status.data?.totalKeys ?? 0)}
+              hint={t('dashboard.hint.inPool')}
+            />
+            <Metric
+              label={t('keyStatus.active.label')}
+              value={String(counts.active)}
+              tone="active"
+              hint={t('dashboard.hint.inRotation')}
+            />
+            <Metric
+              label={t('keyStatus.cooling.label')}
+              value={String(counts.cooling)}
+              tone="cooling"
+              hint={t('dashboard.hint.benched')}
+            />
+            <Metric
+              label={t('keyStatus.dead.label')}
+              value={String(counts.dead)}
+              tone="dead"
+              hint={t('dashboard.hint.needsProbe')}
+            />
+            <Metric
+              label={t('keyStatus.disabled.label')}
+              value={String(counts.disabled)}
+              tone="disabled"
+              hint={t('dashboard.hint.turnedOff')}
+            />
+          </div>
+        </section>
 
-        {/* Live request strip */}
-        <Card className="min-h-0">
-          <CardHeader className="flex-row items-center justify-between">
-            <CardTitle>{t('dashboard.recent')}</CardTitle>
-            <span className="text-2xs text-muted-foreground">
+        {/* Live activity */}
+        <section className="inset-group">
+          <div className="flex items-center justify-between border-b border-border/45 px-5 py-3">
+            <h2 className="text-[13px] font-semibold tracking-tight">
+              {t('dashboard.recent')}
+            </h2>
+            <span className="tabular text-[11px] text-muted-foreground">
               {t('dashboard.liveCount', { count: recent.length })}
             </span>
-          </CardHeader>
-          <CardContent className="px-0 pb-0">
-            {recent.length === 0 ? (
-              <div className="px-4 pb-4 text-xs text-muted-foreground">
-                {running ? t('dashboard.waiting') : t('dashboard.stoppedIdle')}
-              </div>
-            ) : (
-              <div className="max-h-[19rem] overflow-y-auto border-t">
-                <table className="w-full text-xs">
-                  <tbody>
-                    {recent.map((row) => {
-                      // In-flight rows come from `request:started`; they have
-                      // no outcome yet. Rows that arrived via `done` with no
-                      // paired `started` render as normal completed rows.
-                      const inFlight = row.state === 'inFlight';
-                      const head = inFlight ? row.started : row.log;
-                      return (
-                        <tr
-                          key={row.id}
-                          className={cn(
-                            'border-b last:border-0 hover:bg-accent/40',
-                            inFlight && 'bg-primary/5',
+          </div>
+
+          {recent.length === 0 ? (
+            <div className="px-5 py-10 text-center text-[13px] leading-relaxed text-muted-foreground">
+              {running ? t('dashboard.waiting') : t('dashboard.stoppedIdle')}
+            </div>
+          ) : (
+            <div className="max-h-[22rem] overflow-y-auto">
+              <table className="w-full text-[12.5px]">
+                <tbody>
+                  {recent.map((row) => {
+                    // In-flight rows come from `request:started`; they have
+                    // no outcome yet. Rows that arrived via `done` with no
+                    // paired `started` render as normal completed rows.
+                    const inFlight = row.state === 'inFlight';
+                    const head = inFlight ? row.started : row.log;
+                    return (
+                      <tr
+                        key={row.id}
+                        className={cn(
+                          'inset-row transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]',
+                          inFlight && 'bg-primary/[0.04]',
+                        )}
+                        data-testid="live-request-row"
+                      >
+                        <td className="tabular w-[4.25rem] py-2.5 pl-5 text-muted-foreground">
+                          {formatClock(head.ts)}
+                        </td>
+                        <td className="w-14 py-2.5">
+                          {inFlight ? (
+                            <span
+                              className="flex items-center gap-1 text-muted-foreground"
+                              title={t('dashboard.inFlightTitle')}
+                            >
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            </span>
+                          ) : (
+                            <OutcomeCell log={row.log} />
                           )}
-                          data-testid="live-request-row"
-                        >
-                          <td className="tabular w-16 py-1.5 pl-4 text-muted-foreground">
-                            {formatClock(head.ts)}
-                          </td>
-                          <td className="w-14 py-1.5">
-                            {inFlight ? (
-                              <span
-                                className="flex items-center gap-1 text-muted-foreground"
-                                title={t('dashboard.inFlightTitle')}
-                              >
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              </span>
-                            ) : (
-                              <OutcomeCell log={row.log} />
-                            )}
-                          </td>
-                          <td className="w-20 py-1.5">
-                            {inFlight ? (
-                              <span className="text-2xs text-muted-foreground">
-                                {t('dashboard.inFlight')}
-                              </span>
-                            ) : (
-                              <OriginTag log={row.log} />
-                            )}
-                          </td>
-                          <td className="w-40 truncate py-1.5 font-mono text-2xs text-muted-foreground">
-                            {head.endpoint}
-                          </td>
-                          <td className="truncate py-1.5 pr-2">
-                            {head.model ?? (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td className="w-28 truncate py-1.5 font-mono text-2xs text-muted-foreground">
-                            {head.keyMasked ?? '—'}
-                          </td>
-                          <td className="tabular w-16 py-1.5 pr-2 text-right text-muted-foreground">
-                            {inFlight ? '—' : `${row.log.latencyMs}ms`}
-                          </td>
-                          <td className="tabular w-16 py-1.5 pr-4 text-right text-muted-foreground">
-                            {inFlight ||
-                            (row.log.promptTokens === null &&
-                              row.log.completionTokens === null)
-                              ? '—'
-                              : formatCompact(
-                                  (row.log.promptTokens ?? 0) +
-                                    (row.log.completionTokens ?? 0),
-                                )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                        </td>
+                        <td className="w-[5.5rem] py-2.5">
+                          {inFlight ? (
+                            <span className="text-2xs text-muted-foreground">
+                              {t('dashboard.inFlight')}
+                            </span>
+                          ) : (
+                            <OriginTag log={row.log} />
+                          )}
+                        </td>
+                        <td className="max-w-[10rem] truncate py-2.5 font-mono text-[11px] text-muted-foreground">
+                          {head.endpoint}
+                        </td>
+                        <td className="max-w-[9rem] truncate py-2.5 pr-2">
+                          {head.model ?? (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="w-28 truncate py-2.5 font-mono text-[11px] text-muted-foreground">
+                          {head.keyMasked ?? '—'}
+                        </td>
+                        <td className="tabular w-16 py-2.5 pr-2 text-right text-muted-foreground">
+                          {inFlight ? '—' : `${row.log.latencyMs}ms`}
+                        </td>
+                        <td className="tabular w-16 py-2.5 pr-5 text-right text-muted-foreground">
+                          {inFlight ||
+                          (row.log.promptTokens === null &&
+                            row.log.completionTokens === null)
+                            ? '—'
+                            : formatCompact(
+                                (row.log.promptTokens ?? 0) +
+                                  (row.log.completionTokens ?? 0),
+                              )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

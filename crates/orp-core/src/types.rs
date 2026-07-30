@@ -27,7 +27,28 @@ pub struct ApiKey {
     pub last_used_at: Option<DateTime<Utc>>,
     pub total_requests: u64,
     pub total_tokens: u64,
+    /// OpenRouter account balance from `GET /v1/credits` (USD).
+    /// `credits_remaining = credits_total - credits_used`. Null until probed.
+    pub credits_total: Option<f64>,
+    pub credits_used: Option<f64>,
+    pub credits_remaining: Option<f64>,
+    pub credits_checked_at: Option<DateTime<Utc>>,
+    /// Whether this key can complete a minimal Claude request through
+    /// OpenRouter. Null until the dedicated model probe has run.
+    pub claude_usable: Option<bool>,
+    pub claude_error: Option<String>,
+    pub claude_checked_at: Option<DateTime<Utc>>,
+    /// Exact model used for the persisted Claude result.
+    pub claude_model: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRouterModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -30,7 +30,10 @@ pub fn probe_backoff(base: Duration, failures: u32) -> Duration {
 }
 
 const SELECT_COLUMNS: &str = "id, label, secret, status, cooldown_until, consecutive_failures, \
-                              last_error, last_used_at, total_requests, total_tokens, created_at";
+                              last_error, last_used_at, total_requests, total_tokens, \
+                              credits_total, credits_used, credits_remaining, credits_checked_at, \
+                              claude_usable, claude_error, claude_checked_at, claude_model, \
+                              created_at";
 
 fn status_to_str(s: KeyStatus) -> &'static str {
     match s {
@@ -58,7 +61,10 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
     let status: String = row.get(3)?;
     let cooldown_until: Option<String> = row.get(4)?;
     let last_used_at: Option<String> = row.get(7)?;
-    let created_at: String = row.get(10)?;
+    let credits_checked_at: Option<String> = row.get(13)?;
+    let claude_usable: Option<i64> = row.get(14)?;
+    let claude_checked_at: Option<String> = row.get(16)?;
+    let created_at: String = row.get(18)?;
 
     let conv = |e: Error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -81,6 +87,20 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
             .map_err(conv)?,
         total_requests: row.get(8)?,
         total_tokens: row.get(9)?,
+        credits_total: row.get(10)?,
+        credits_used: row.get(11)?,
+        credits_remaining: row.get(12)?,
+        credits_checked_at: credits_checked_at
+            .map(|s| decode_ts(&s))
+            .transpose()
+            .map_err(conv)?,
+        claude_usable: claude_usable.map(|usable| usable != 0),
+        claude_error: row.get(15)?,
+        claude_checked_at: claude_checked_at
+            .map(|s| decode_ts(&s))
+            .transpose()
+            .map_err(conv)?,
+        claude_model: row.get(17)?,
         created_at: decode_ts(&created_at).map_err(conv)?,
     })
 }
@@ -192,6 +212,69 @@ impl Store {
             }
         }
         self.key_by_id(id)
+    }
+
+    /// Persist OpenRouter credits snapshot (`GET /v1/credits`).
+    /// `remaining` is expected to already be `total - used`.
+    pub fn keys_set_credits(
+        &self,
+        id: &str,
+        total: f64,
+        used: f64,
+        remaining: f64,
+    ) -> Result<ApiKey> {
+        let checked = encode_ts(Utc::now());
+        {
+            let conn = self.lock();
+            let n = conn.execute(
+                "UPDATE keys SET credits_total = ?1, credits_used = ?2, \
+                 credits_remaining = ?3, credits_checked_at = ?4 WHERE id = ?5",
+                params![total, used, remaining, &checked, id],
+            )?;
+            if n == 0 {
+                return Err(Error::Config(format!("no key with id {id}")));
+            }
+        }
+        self.key_by_id(id)
+    }
+
+    /// Persist the result of the dedicated Claude model probe.
+    ///
+    /// This must not touch `status`, `last_error`, or failure counters. A key
+    /// can be valid for OpenRouter generally while access to one provider or
+    /// model is denied.
+    pub fn keys_set_claude_status(
+        &self,
+        id: &str,
+        model: &str,
+        usable: bool,
+        error: Option<&str>,
+    ) -> Result<ApiKey> {
+        let checked = encode_ts(Utc::now());
+        {
+            let conn = self.lock();
+            let n = conn.execute(
+                "UPDATE keys SET claude_usable = ?1, claude_error = ?2, \
+                 claude_checked_at = ?3, claude_model = ?4 WHERE id = ?5",
+                params![usable, error, &checked, model, id],
+            )?;
+            if n == 0 {
+                return Err(Error::Config(format!("no key with id {id}")));
+            }
+        }
+        self.key_by_id(id)
+    }
+
+    /// Plaintext secret for local-only use (clipboard). Never put this on the
+    /// wire type — CONTRACT.md §3.1 keeps `ApiKey` masked.
+    pub fn key_secret(&self, id: &str) -> Result<String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT secret FROM keys WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::Config(format!("no key with id {id}")))
     }
 
     pub fn key_by_id(&self, id: &str) -> Result<ApiKey> {
@@ -566,6 +649,41 @@ mod tests {
         let k = s.keys_set_label(&r.added[0], "laptop").unwrap();
         assert_eq!(k.label, "laptop");
         assert_eq!(s.keys_list().unwrap()[0].label, "laptop");
+    }
+
+    #[test]
+    fn claude_status_round_trips_without_changing_pool_health() {
+        let s = store();
+        let r = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+        let id = &r.added[0];
+
+        let before = s.key_by_id(id).unwrap();
+        assert_eq!(before.claude_usable, None);
+        assert!(before.claude_error.is_none());
+        assert!(before.claude_checked_at.is_none());
+        assert!(before.claude_model.is_none());
+
+        let checked = s
+            .keys_set_claude_status(
+                id,
+                "anthropic/claude-sonnet-4",
+                false,
+                Some("HTTP 403: model denied"),
+            )
+            .unwrap();
+        assert_eq!(checked.status, KeyStatus::Active);
+        assert_eq!(checked.consecutive_failures, 0);
+        assert!(checked.last_error.is_none());
+        assert_eq!(checked.claude_usable, Some(false));
+        assert_eq!(
+            checked.claude_error.as_deref(),
+            Some("HTTP 403: model denied")
+        );
+        assert!(checked.claude_checked_at.is_some());
+        assert_eq!(
+            checked.claude_model.as_deref(),
+            Some("anthropic/claude-sonnet-4")
+        );
     }
 
     #[test]

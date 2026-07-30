@@ -33,3 +33,4 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+arboard = { workspace = true }

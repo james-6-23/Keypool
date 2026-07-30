@@ -31,8 +31,8 @@ const Checkbox = React.forwardRef<HTMLButtonElement, CheckboxProps>(
         onCheckedChange(!checked);
       }}
       className={cn(
-        'flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] border border-input transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        (checked || indeterminate) && 'border-primary bg-primary',
+        'flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border border-input bg-card/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        (checked || indeterminate) && 'border-primary bg-primary shadow-soft',
         className,
       )}
       {...props}

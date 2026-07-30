@@ -21,6 +21,7 @@ import type {
   KeysSetLabelArgs,
   LogsListArgs,
   LogsListResult,
+  OpenRouterModel,
   ServerStatus,
   Settings,
   UnlistenFn,
@@ -42,12 +43,14 @@ export function createRealIpc(): IpcApi {
       invoke<ApiKey>('keys_set_enabled', args),
     keysSetLabel: (args: KeysSetLabelArgs) =>
       invoke<ApiKey>('keys_set_label', args),
+    keysCopy: (args: { id: string }) => invoke<void>('keys_copy', args),
     keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),
 
     settingsGet: () => invoke<Settings>('settings_get'),
+    modelsList: () => invoke<OpenRouterModel[]>('models_list'),
     // Wrapped in `{ patch }` per CONTRACT.md §3.2: an invoke payload's keys map
     // to a command's parameter names, so a bare partial would need one Rust
-    // parameter per setting. The other twelve commands are flat.
+    // parameter per setting. The other fourteen commands are flat.
     settingsUpdate: (patch: Partial<Settings>) =>
       invoke<Settings>('settings_update', { patch }),
 

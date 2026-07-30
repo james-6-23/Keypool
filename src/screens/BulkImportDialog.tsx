@@ -115,7 +115,11 @@ export function BulkImportDialog({
         </Button>
       </DialogTrigger>
 
-      <DialogContent className="max-w-xl">
+      {/*
+        Wide enough for a full sk-or-v1-… key (~73 chars) on one line in mono
+        12px — wrapping mid-key makes paste review painful.
+      */}
+      <DialogContent className="max-w-[46rem]">
         <DialogHeader>
           <DialogTitle>{t('import.title')}</DialogTitle>
           <DialogDescription>{t('import.description')}</DialogDescription>
@@ -124,12 +128,13 @@ export function BulkImportDialog({
         <textarea
           value={raw}
           onChange={(e) => setRaw(e.target.value)}
-          rows={9}
+          rows={12}
           spellCheck={false}
           autoComplete="off"
+          wrap="off"
           aria-label={t('import.textareaAria')}
           placeholder={'sk-or-v1-...\nsk-or-v1-...'}
-          className="w-full resize-y rounded-md border border-input bg-transparent p-2.5 font-mono text-xs leading-relaxed shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-h-[16rem] w-full resize-y overflow-x-auto whitespace-pre rounded-xl border border-input bg-transparent p-3 font-mono text-[12px] leading-6 shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
 
         {/* Pre-submit parse preview */}

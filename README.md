@@ -1,7 +1,11 @@
 # Keypool
 
 一个跑在 macOS 上的 **OpenRouter key 池路由器**。把一堆 `sk-or-v1-...` 丢进去，
-本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动探活恢复。
+本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动探活恢复，
+并按探活间隔定时刷新可用 key 的 OpenRouter 额度。Key 列表还会独立显示
+所选 Claude 模型是否可用；设置页直接拉取 OpenRouter 模型目录，用正则筛出 Claude
+模型供选择，导入和手动检测时用一条 `hi`、最多 1 token 的最小请求验证。每条结果都会
+记录当时实际测试的模型，因此切换设置不会把旧结果误标成新模型。
 
 同时服务两种客户端，**不做协议转换**（OpenRouter 自带 Anthropic 兼容端点）：
 
@@ -10,13 +14,14 @@
 | OpenAI 格式工具 | `POST /v1/chat/completions` |
 | Claude Code | `POST /v1/messages` |
 
-技术栈：**Tauri 2 + React + TypeScript + Rust (axum)**。
+技术栈：**Tauri 2 + React + TypeScript + Rust (axum)**，模型品牌图标使用
+**LobeHub Icons**。
 
 ---
 
 ## 状态
 
-Phase 0–8 完成。**138 个 Rust 测试 + 111 个前端测试。**
+Phase 0–8 完成。**152 个 Rust 测试 + 116 个前端测试。**
 
 已验证（对着真实 OpenRouter，不是 mock）：三条路由、SSE 真流式、鉴权头剥离与注入、
 LRU 轮询、状态码判定、冷却与探活恢复、SQLite 持久化、路由未命中落日志、
@@ -85,10 +90,10 @@ export OPENAI_API_KEY="dummy"
 ## 开发
 
 ```bash
-cargo test                      # 138 个
+cargo test                      # 152 个
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-pnpm test                       # 111 个
+pnpm test                       # 116 个
 pnpm typecheck && pnpm build
 ```
 

@@ -112,7 +112,16 @@ export function LogsScreen() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2">
+      <div className="shrink-0 border-b border-border/50 px-5 pb-3 pt-5">
+        <h1 className="page-title">{t('app.nav.logs')}</h1>
+        <p className="page-subtitle">
+          {t('logs.totalRequests', {
+            total: total.toLocaleString(currentLocale()),
+          })}
+        </p>
+      </div>
+
+      <div className="toolbar gap-3">
         <Select
           value={endpoint}
           onValueChange={(v) => {
@@ -121,7 +130,7 @@ export function LogsScreen() {
           }}
         >
           <SelectTrigger
-            className="w-52"
+            className="w-52 rounded-full border-border/60 bg-card shadow-none"
             aria-label={t('logs.filterEndpointAria')}
           >
             <SelectValue />
@@ -145,7 +154,7 @@ export function LogsScreen() {
           }}
         >
           <SelectTrigger
-            className="w-48"
+            className="w-48 rounded-full border-border/60 bg-card shadow-none"
             aria-label={t('logs.filterOutcomeAria')}
           >
             <SelectValue />
@@ -168,23 +177,17 @@ export function LogsScreen() {
               setOnlyErrors(v);
             }}
           />
-          <Label htmlFor="only-errors" className="cursor-pointer text-xs">
+          <Label htmlFor="only-errors" className="cursor-pointer text-[12px]">
             {t('logs.errorsOnly')}
           </Label>
         </div>
-
-        <span className="tabular text-xs text-muted-foreground">
-          {t('logs.totalRequests', {
-            total: total.toLocaleString(currentLocale()),
-          })}
-        </span>
 
         <div className="ml-auto flex items-center gap-2">
           {newSinceRefresh > 0 && (
             <button
               type="button"
               onClick={refresh}
-              className="rounded-full border border-status-active/40 bg-status-active/10 px-2.5 py-1 text-2xs font-medium text-status-active transition-colors hover:bg-status-active/20"
+              className="rounded-full border border-status-active/30 bg-status-active/10 px-2.5 py-1 text-2xs font-medium text-status-active transition-colors hover:bg-status-active/18"
             >
               {t('logs.newSince', { count: newSinceRefresh })}
             </button>
@@ -192,6 +195,7 @@ export function LogsScreen() {
           <Button
             variant="ghost"
             size="icon"
+            className="rounded-full"
             onClick={refresh}
             aria-label={t('logs.refreshAria')}
           >
@@ -213,38 +217,38 @@ export function LogsScreen() {
             {t('logs.empty')}
           </div>
         ) : (
-          <table className="w-full text-xs">
-            <thead className="sticky top-0 z-10 bg-muted/95 text-2xs uppercase tracking-wide text-muted-foreground backdrop-blur">
-              <tr className="border-b">
+          <table className="w-full text-[12.5px]">
+            <thead className="table-head sticky top-0 z-10 border-b border-border/50 bg-background/90 backdrop-blur-md">
+              <tr>
                 <th className="w-8" />
-                <th className="px-2 py-1.5 text-left font-medium">
+                <th className="px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.time')}
                 </th>
-                <th className="w-16 px-2 py-1.5 text-left font-medium">
+                <th className="w-16 px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.status')}
                 </th>
-                <th className="w-20 px-2 py-1.5 text-left font-medium">
+                <th className="w-20 px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.failure')}
                 </th>
-                <th className="px-2 py-1.5 text-left font-medium">
+                <th className="px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.request')}
                 </th>
-                <th className="px-2 py-1.5 text-left font-medium">
+                <th className="px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.model')}
                 </th>
-                <th className="px-2 py-1.5 text-left font-medium">
+                <th className="px-2 py-2.5 text-left font-semibold">
                   {t('logs.col.key')}
                 </th>
-                <th className="px-2 py-1.5 text-right font-medium">
+                <th className="px-2 py-2.5 text-right font-semibold">
                   {t('logs.col.latency')}
                 </th>
-                <th className="px-2 py-1.5 text-right font-medium">
+                <th className="px-2 py-2.5 text-right font-semibold">
                   {t('logs.col.tokens')}
                 </th>
-                <th className="px-2 py-1.5 text-center font-medium">
+                <th className="px-2 py-2.5 text-center font-semibold">
                   {t('logs.col.stream')}
                 </th>
-                <th className="px-2 py-1.5 text-right font-medium">
+                <th className="px-2 py-2.5 text-right font-semibold">
                   {t('logs.col.tried')}
                 </th>
               </tr>
@@ -258,9 +262,9 @@ export function LogsScreen() {
                   <Fragment key={log.id}>
                     <tr
                       className={cn(
-                        'border-b transition-colors hover:bg-accent/40',
+                        'border-b border-border/40 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]',
                         hasDetail && 'cursor-pointer',
-                        isOpen && 'bg-accent/40',
+                        isOpen && 'bg-primary/[0.04]',
                       )}
                       onClick={() => hasDetail && toggleExpanded(log.id)}
                       data-testid="log-row"
@@ -289,13 +293,13 @@ export function LogsScreen() {
                           </button>
                         )}
                       </td>
-                      <td className="tabular whitespace-nowrap px-2 py-1.5 text-muted-foreground">
+                      <td className="tabular whitespace-nowrap px-2 py-2.5 text-muted-foreground">
                         {formatDateTime(log.ts)}
                       </td>
-                      <td className="px-2 py-1.5">
+                      <td className="px-2 py-2.5">
                         <OutcomeCell log={log} />
                       </td>
-                      <td className="px-2 py-1.5">
+                      <td className="px-2 py-2.5">
                         <OriginTag log={log} />
                       </td>
                       {(() => {
@@ -456,8 +460,8 @@ export function LogsScreen() {
       </div>
 
       {/* Cursor pagination */}
-      <div className="flex shrink-0 items-center gap-3 border-t px-3 py-1.5">
-        <span className="tabular text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-3 border-t border-border/50 px-4 py-2">
+        <span className="tabular text-[12px] text-muted-foreground">
           {t('logs.range', {
             range: items.length === 0 ? '0' : `${rangeStart}–${rangeEnd}`,
             total: total.toLocaleString(currentLocale()),

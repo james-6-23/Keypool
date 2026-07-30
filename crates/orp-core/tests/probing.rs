@@ -23,6 +23,47 @@ fn prober(mock_base: &str, store: Store, config: Config) -> (Prober, Arc<Recordi
 }
 
 #[tokio::test]
+async fn a_background_sweep_refreshes_credits_for_active_keys() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":{"total_credits":"117.39","total_usage":101.09}}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+    assert_eq!(
+        p.sweep().await.unwrap(),
+        0,
+        "an active key needs a credits refresh, not a liveness probe"
+    );
+
+    let request = mock.only_request();
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/v1/credits");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer sk-or-v1-aaaaaaaa")
+    );
+
+    let key = store.key_by_id(&id).unwrap();
+    assert_eq!(key.credits_total, Some(117.39));
+    assert_eq!(key.credits_used, Some(101.09));
+    assert!((key.credits_remaining.unwrap() - 16.30).abs() < 1e-9);
+    assert!(key.credits_checked_at.is_some());
+    assert_eq!(
+        key.claude_usable, None,
+        "periodic balance refreshes must not spend money on model probes"
+    );
+
+    let updates = obs.updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].id, id);
+    assert_eq!(updates[0].credits_remaining, key.credits_remaining);
+}
+
+#[tokio::test]
 async fn a_sweep_returns_a_recovered_key_to_service() {
     let mock = MockUpstream::start(Behavior::Json {
         status: 200,
@@ -47,9 +88,19 @@ async fn a_sweep_returns_a_recovered_key_to_service() {
     assert!(key.cooldown_until.is_none());
     assert_eq!(key.consecutive_failures, 0);
     assert!(key.last_error.is_none());
+    assert_eq!(key.claude_usable, Some(true));
 
-    // §3.3: the recovery is announced, not just recorded.
-    assert_eq!(obs.updates().len(), 1);
+    let requests = mock.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/v1/models", "/v1/credits", "/v1/messages"]
+    );
+
+    // §3.3: both recovery and its independent Claude result are announced.
+    assert_eq!(obs.updates().len(), 2);
     assert_eq!(obs.updates()[0].status, KeyStatus::Active);
 }
 
@@ -152,8 +203,9 @@ async fn a_manual_probe_can_rescue_a_dead_key() {
 
     assert_eq!(probed.len(), 1);
     assert_eq!(probed[0].status, KeyStatus::Active);
+    assert_eq!(probed[0].claude_usable, Some(true));
     assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Active);
-    assert_eq!(obs.updates().len(), 1);
+    assert_eq!(obs.updates().len(), 2);
 }
 
 #[tokio::test]
@@ -179,14 +231,128 @@ async fn a_manual_probe_emits_progress_per_key_not_only_at_the_end() {
     assert_eq!(probed.len(), 5);
     assert_eq!(
         obs.updates().len(),
-        5,
-        "one key:updated per key, not one for the batch"
+        10,
+        "liveness and Claude results must each stream per key, not per batch"
     );
     // Every emission carries a masked key, never plaintext.
     for u in obs.updates() {
         assert!(u.key_masked.contains("..."), "{}", u.key_masked);
         assert!(!u.key_masked.contains("00000"), "{}", u.key_masked);
     }
+}
+
+#[tokio::test]
+async fn a_claude_probe_sends_the_requested_minimal_message() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[]}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":{"total_credits":10,"total_usage":1}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"type":"message","content":[{"type":"text","text":"Hi"}]}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+    let config = Config {
+        claude_probe_model: "anthropic/claude-sonnet-4".into(),
+        ..Config::default()
+    };
+    let (p, _) = prober(&mock.base, store.clone(), config);
+    let updated = p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+
+    assert_eq!(updated[0].claude_usable, Some(true));
+    assert!(updated[0].claude_error.is_none());
+    assert!(updated[0].claude_checked_at.is_some());
+    assert_eq!(
+        updated[0].claude_model.as_deref(),
+        Some("anthropic/claude-sonnet-4")
+    );
+
+    let requests = mock.requests();
+    let request = &requests[2];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/messages");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer sk-or-v1-aaaaaaaa")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["model"], "anthropic/claude-sonnet-4");
+    assert_eq!(body["max_tokens"], 1);
+    assert_eq!(body["messages"][0]["role"], "user");
+    assert_eq!(body["messages"][0]["content"], "hi");
+}
+
+#[tokio::test]
+async fn model_catalogue_is_fetched_without_exposing_a_key() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[
+            {"id":"openai/gpt-4o","name":"GPT-4o"},
+            {"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"}
+        ]}"#
+        .into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+
+    let (p, _) = prober(&mock.base, store, Config::default());
+    let models = p.list_models().await.unwrap();
+
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "openai/gpt-4o");
+    assert_eq!(models[1].id, "anthropic/claude-sonnet-4");
+    let request = mock.only_request();
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/v1/models");
+    assert!(
+        !request.has_header("authorization"),
+        "the catalogue request must not attach a pool secret"
+    );
+}
+
+#[tokio::test]
+async fn a_claude_denial_does_not_mark_the_whole_key_dead() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[]}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":{"total_credits":10,"total_usage":1}}"#.into(),
+        },
+        Behavior::Json {
+            status: 403,
+            body: r#"{"error":{"message":"This model is not available for your account"}}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+    p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    let key = store.key_by_id(&id).unwrap();
+
+    assert_eq!(key.status, KeyStatus::Active);
+    assert_eq!(key.consecutive_failures, 0);
+    assert!(key.last_error.is_none());
+    assert_eq!(key.claude_usable, Some(false));
+    assert_eq!(
+        key.claude_error.as_deref(),
+        Some("HTTP 403: This model is not available for your account")
+    );
+    assert!(key.claude_checked_at.is_some());
 }
 
 #[tokio::test]

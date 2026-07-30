@@ -78,6 +78,28 @@ describe('KeysScreen', () => {
     }
   });
 
+  it('shows the persisted Claude tri-state with the tested model', async () => {
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    expect(screen.getByLabelText('Claude')).toBeInTheDocument();
+    expect(
+      screen.getAllByLabelText('Claude: Available').length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByLabelText('Claude: Unavailable').length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByLabelText('Claude: Not checked').length,
+    ).toBeGreaterThan(0);
+
+    const unavailable = screen.getAllByLabelText('Claude: Unavailable')[0];
+    expect(unavailable).toHaveAttribute(
+      'title',
+      expect.stringContaining('anthropic/claude-haiku-4.5'),
+    );
+  });
+
   it('renders a dash for keys with no label', async () => {
     renderScreen();
     await waitFor(() => expect(rows().length).toBe(12));
@@ -177,7 +199,7 @@ describe('KeysScreen', () => {
     await user.click(await screen.findByRole('option', { name: 'Cooling' }));
     await waitFor(() => expect(rows().length).toBe(3));
 
-    await user.click(screen.getByLabelText('Select all visible keys'));
+    await user.click(screen.getByLabelText('Select all keys on this page'));
     expect(await screen.findByText('3 selected')).toBeInTheDocument();
   });
 

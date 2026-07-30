@@ -176,6 +176,28 @@ export OPENAI_API_KEY="dummy"
 最小请求探活；成功 → `active`，失败 → 重新进入 `cooling` 且时长翻倍（上限 30min）。
 `dead` 的 key **不自动探活**，只能用户手动点「重新检测」。
 
+Claude 可用性是一个**独立状态**，不得复用或改写上述全局 `status`。检测时使用该 key
+向 `{upstreamBase}/v1/messages` 发送：
+
+```json
+{
+  "model": "<Settings.claudeProbeModel>",
+  "max_tokens": 1,
+  "messages": [{ "role": "user", "content": "hi" }]
+}
+```
+
+2xx 记为 Claude 可用；HTTP 或网络失败记为不可用，并保存原因与检测时间。检测发生在
+新 key 导入后、用户手动探活时，以及冷却 key 成功恢复时。它是实际模型请求、可能计费，
+所以**不得**跟随每分钟的 active-key 额度刷新反复执行。一个 Claude/provider 拒绝不等于
+OpenRouter key 全局失效，不能因此把 key 改成 `cooling` 或 `dead`。
+
+设置页通过后端直接拉取 `{upstreamBase}/v1/models`，前端用
+`^anthropic/claude-[a-z0-9][a-z0-9._-]*$`（大小写不敏感）筛出可交互测试的 Claude
+模型；带 `:batch` 等后缀的变体不得进入下拉框。目录请求不携带池中 key，且只把
+`id` / `name` 元数据传给前端。每次结果必须同时保存**实际使用的模型 ID**，否则用户
+切换设置后，旧的「可用」会被错误地解释成新模型的结果。
+
 ---
 
 ## 3. Tauri IPC 契约（Phase 8 接线，前端现在对着 mock 写）
@@ -200,6 +222,20 @@ export interface ApiKey {
   lastUsedAt: string | null;     // ISO8601
   totalRequests: number;
   totalTokens: number;
+  /**
+   * OpenRouter 账户额度（`GET /api/v1/credits`，与余额脚本同一套算法）。
+   * `remaining = totalCredits - creditsUsed`。未探活过为 null。
+   * 单位：USD。
+   */
+  creditsTotal: number | null;
+  creditsUsed: number | null;
+  creditsRemaining: number | null;
+  creditsCheckedAt: string | null; // ISO8601，最近一次成功拉到额度的时间
+  /** 配置模型最小请求的独立结果。null = 未检测；true = 可用；false = 不可用。 */
+  claudeUsable: boolean | null;
+  claudeError: string | null;       // 最近一次 Claude 检测失败原因
+  claudeCheckedAt: string | null;   // ISO8601，最近一次 Claude 检测时间
+  claudeModel: string | null;       // 产生这条结果时实际使用的模型 ID
   createdAt: string;             // ISO8601
 }
 
@@ -229,10 +265,22 @@ export interface Settings {
   retryBudgetSecs: number;       // 默认 20 —— 重试的墙上时钟上限
   cooldownRateLimitSecs: number; // 默认 60
   cooldownServerErrorSecs: number; // 默认 15
-  probeIntervalSecs: number;     // 默认 60
+  probeIntervalSecs: number;     // 默认 60；冷却探活 + active key 额度定时刷新
+  /**
+   * 外部检查的并发数：额度探测（`GET /v1/credits`）及 Claude 可用性检测。
+   * 默认 10；与存活探活（`/v1/models`）无关——存活探活仍串行。
+  */
+  creditsConcurrency: number;
+  /** Claude 最小请求使用的模型 ID，默认 `anthropic/claude-haiku-4.5`。 */
+  claudeProbeModel: string;
   autostartServer: boolean;      // app 启动时自动起代理，默认 true
   launchAtLogin: boolean;        // 开机自启，默认 false
   language: Language;            // 默认 'zh-CN'
+}
+
+export interface OpenRouterModel {
+  id: string;
+  name: string;
 }
 
 /** 这笔失败该怪谁。UI 必须基于这个字段分支，不得基于 `error` 自由文本。 */
@@ -323,8 +371,9 @@ export interface UsageSummary {
 | `keys_delete` | `{ ids: string[] }` | `void` |
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
-| `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作） | `ApiKey[]` |
+| `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活、额度与 Claude 检测 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
+| `models_list` | —；后端请求 `{upstreamBase}/v1/models`，不携带池中 key | `OpenRouterModel[]` |
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
@@ -333,7 +382,7 @@ export interface UsageSummary {
 > 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
 > payload 的**键映射到命令的参数名**，所以一个裸 partial 会要求 Rust 侧
 > 每个设置项各有一个参数——而 partial 的键在编译期是未知的，做不到。
-> 其余 12 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
+> 其余 14 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。
@@ -497,7 +546,8 @@ export interface RequestStarted {
 
 > **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**
 > 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。
-> 没有逐个 emit，前端就只能挂一个几分钟的不透明转圈，这是不可接受的体验。
+> 存活、额度（成功时）和 Claude 结果分别到达时都可以 emit；没有逐个进度，前端就只能
+> 挂一个几分钟的不透明转圈，这是不可接受的体验。
 
 ---
 
