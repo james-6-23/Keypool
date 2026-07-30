@@ -5,15 +5,18 @@
 //! The CLI installs tracing ones instead, which is why the whole proxy is still
 //! debuggable without building the app.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use orp_core::proxy::{KeyObserver, RequestObserver};
 use orp_core::store::{SqliteObserver, Store};
 use orp_core::types::{ApiKey, RequestLog, RequestStarted};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 pub const EV_SERVER_STATUS: &str = "server:status";
 pub const EV_KEY_UPDATED: &str = "key:updated";
+pub const EV_KEYS_IMPORT_PROGRESS: &str = "keys:import-progress";
 pub const EV_REQUEST_STARTED: &str = "request:started";
 pub const EV_REQUEST_DONE: &str = "request:done";
 pub const EV_SETTINGS_UPDATED: &str = "settings:updated";
@@ -69,5 +72,161 @@ impl EmitKeyObserver {
 impl KeyObserver for EmitKeyObserver {
     fn on_key_updated(&self, key: ApiKey) {
         let _ = self.app.emit(EV_KEY_UPDATED, &key);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum KeyImportProgressPhase {
+    Credits,
+    Claude,
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyImportProgress {
+    run_id: String,
+    phase: KeyImportProgressPhase,
+    completed: usize,
+    total: usize,
+    phase_completed: usize,
+    phase_total: usize,
+}
+
+#[derive(Debug)]
+struct ImportProgressState {
+    phase: KeyImportProgressPhase,
+    phase_completed: usize,
+}
+
+impl ImportProgressState {
+    fn new() -> Self {
+        Self {
+            phase: KeyImportProgressPhase::Credits,
+            phase_completed: 0,
+        }
+    }
+
+    fn set_phase(&mut self, phase: KeyImportProgressPhase) {
+        self.phase = phase;
+        self.phase_completed = 0;
+    }
+
+    fn advance(&mut self, phase_total: usize) {
+        self.phase_completed = self.phase_completed.saturating_add(1).min(phase_total);
+    }
+
+    fn payload(&self, run_id: &str, phase_total: usize) -> KeyImportProgress {
+        let total = phase_total.saturating_mul(2);
+        let (completed, phase_completed) = match self.phase {
+            KeyImportProgressPhase::Credits => (self.phase_completed, self.phase_completed),
+            KeyImportProgressPhase::Claude => (
+                phase_total.saturating_add(self.phase_completed),
+                self.phase_completed,
+            ),
+            KeyImportProgressPhase::Complete => (total, phase_total),
+        };
+        KeyImportProgress {
+            run_id: run_id.to_owned(),
+            phase: self.phase,
+            completed,
+            total,
+            phase_completed,
+            phase_total,
+        }
+    }
+}
+
+/// Emits the ordinary `key:updated` snapshots plus a count-only progress stream
+/// for the two post-import stages. The mutex is required because credit and
+/// Claude checks complete concurrently within each stage.
+pub struct EmitImportKeyObserver {
+    app: AppHandle,
+    run_id: String,
+    phase_total: usize,
+    state: Mutex<ImportProgressState>,
+}
+
+impl EmitImportKeyObserver {
+    pub fn new(app: AppHandle, phase_total: usize) -> Arc<Self> {
+        Arc::new(Self {
+            app,
+            run_id: Uuid::new_v4().to_string(),
+            phase_total,
+            state: Mutex::new(ImportProgressState::new()),
+        })
+    }
+
+    pub fn start(&self) {
+        self.emit_current();
+    }
+
+    pub fn start_claude(&self) {
+        self.set_phase(KeyImportProgressPhase::Claude);
+    }
+
+    pub fn complete(&self) {
+        self.set_phase(KeyImportProgressPhase::Complete);
+    }
+
+    fn set_phase(&self, phase: KeyImportProgressPhase) {
+        let progress = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.set_phase(phase);
+            state.payload(&self.run_id, self.phase_total)
+        };
+        let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
+    }
+
+    fn emit_current(&self) {
+        let progress = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .payload(&self.run_id, self.phase_total);
+        let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
+    }
+}
+
+impl KeyObserver for EmitImportKeyObserver {
+    fn on_key_updated(&self, key: ApiKey) {
+        let _ = self.app.emit(EV_KEY_UPDATED, &key);
+        let progress = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.advance(self.phase_total);
+            state.payload(&self.run_id, self.phase_total)
+        };
+        let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
+    }
+}
+
+#[cfg(test)]
+mod import_progress_tests {
+    use super::*;
+
+    #[test]
+    fn import_progress_covers_credits_then_claude_without_leaking_key_data() {
+        let mut state = ImportProgressState::new();
+        assert_eq!(
+            state.payload("run", 2),
+            KeyImportProgress {
+                run_id: "run".into(),
+                phase: KeyImportProgressPhase::Credits,
+                completed: 0,
+                total: 4,
+                phase_completed: 0,
+                phase_total: 2,
+            }
+        );
+
+        state.advance(2);
+        assert_eq!(state.payload("run", 2).completed, 1);
+        state.set_phase(KeyImportProgressPhase::Claude);
+        assert_eq!(state.payload("run", 2).completed, 2);
+        state.advance(2);
+        assert_eq!(state.payload("run", 2).completed, 3);
+        state.set_phase(KeyImportProgressPhase::Complete);
+        assert_eq!(state.payload("run", 2).completed, 4);
     }
 }

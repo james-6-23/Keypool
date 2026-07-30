@@ -1,10 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { createMockIpc, __setIpcForTests } from '@/lib/ipc';
+import {
+  createMockIpc,
+  __setIpcForTests,
+  type BulkImportResult,
+} from '@/lib/ipc';
+import { useIpcEventBridge } from '@/hooks/useIpcEvents';
+import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { KeysScreen } from './KeysScreen';
+
+function IpcEventBridge() {
+  useIpcEventBridge();
+  return null;
+}
 
 function renderScreen() {
   const client = new QueryClient({
@@ -13,7 +25,44 @@ function renderScreen() {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <KeysScreen />
+        <IpcEventBridge />
+        <KeyProbeTaskProvider>
+          <KeysScreen />
+        </KeyProbeTaskProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function NavigationHarness() {
+  const [showKeys, setShowKeys] = useState(true);
+  const task = useKeyProbeTask();
+  return (
+    <>
+      <button type="button" onClick={() => setShowKeys((value) => !value)}>
+        {showKeys ? 'Open dashboard' : 'Open keys'}
+      </button>
+      <output aria-label="Persistent probe progress">
+        {task.progress === null
+          ? 'idle'
+          : `${task.progress.completed}/${task.progress.total}`}
+      </output>
+      {showKeys ? <KeysScreen /> : <div>Dashboard placeholder</div>}
+    </>
+  );
+}
+
+function renderNavigationHarness() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <IpcEventBridge />
+        <KeyProbeTaskProvider>
+          <NavigationHarness />
+        </KeyProbeTaskProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -70,6 +119,67 @@ describe('KeysScreen', () => {
     expect(await screen.findByText('12 of 12')).toBeInTheDocument();
   });
 
+  it('shows the configured Claude availability test model in the page header', async () => {
+    renderScreen();
+
+    const badge = await screen.findByLabelText(
+      'Availability test model: anthropic/claude-haiku-4.5',
+    );
+    expect(badge).toHaveTextContent('anthropic/claude-haiku-4.5');
+  });
+
+  it('shows the next scheduled credit refresh with a countdown and time', async () => {
+    renderScreen();
+
+    const schedule = await screen.findByTestId('credit-refresh-schedule');
+    expect(schedule).toHaveTextContent('Next credit refresh');
+    expect(schedule).toHaveTextContent(/\d{1,2}:\d{2}/);
+    expect(schedule).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Next scheduled credit refresh'),
+    );
+  });
+
+  it('closes the key editor immediately while import checks continue', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    let finishImport!: (result: BulkImportResult) => void;
+    const pendingImport = new Promise<BulkImportResult>((resolve) => {
+      finishImport = resolve;
+    });
+    const importSpy = vi
+      .spyOn(ipc, 'keysAddBulk')
+      .mockReturnValue(pendingImport);
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    const key = `sk-or-v1-${'a'.repeat(64)}`;
+
+    renderScreen();
+    await user.click(
+      await screen.findByRole('button', { name: 'Bulk import' }),
+    );
+    await user.type(
+      screen.getByRole('textbox', { name: 'Keys to import' }),
+      key,
+    );
+    await user.click(screen.getByRole('button', { name: 'Import 1' }));
+
+    expect(importSpy).toHaveBeenCalledWith({ raw: key });
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('button', { name: 'Bulk import' })).toBeDisabled();
+
+    finishImport({
+      added: [],
+      duplicatesInPaste: 0,
+      duplicatesExisting: 0,
+      invalid: [],
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Bulk import' })).toBeEnabled(),
+    );
+  });
+
   it('renders masked keys, never plaintext', async () => {
     renderScreen();
     await waitFor(() => expect(rows().length).toBe(12));
@@ -100,6 +210,421 @@ describe('KeysScreen', () => {
     );
   });
 
+  it('keeps the last balance visible when a credit refresh fails', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const listKeys = ipc.keysList.bind(ipc);
+    __setIpcForTests({
+      ...ipc,
+      async keysList() {
+        const keys = await listKeys();
+        return keys.map((key, index) =>
+          index === 0
+            ? {
+                ...key,
+                creditsRemaining: 12.34,
+                creditsCheckedAt: '2026-07-29T08:00:00.000Z',
+                creditsError: 'quota endpoint unavailable',
+                creditsAttemptedAt: '2026-07-30T08:00:00.000Z',
+              }
+            : key,
+        );
+      },
+    });
+
+    renderScreen();
+
+    const failed = await screen.findByLabelText(
+      /Credit refresh failed: quota endpoint unavailable/,
+    );
+    expect(failed).toHaveTextContent('12.34');
+    expect(failed).toHaveAttribute(
+      'title',
+      expect.stringContaining('Showing the last successful balance'),
+    );
+  });
+
+  it('marks old Claude results for retesting when the configured model changes', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    await ipc.settingsUpdate({
+      claudeProbeModel: 'anthropic/claude-sonnet-4',
+    });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    const stale = screen.getAllByLabelText('Claude: Retest needed');
+    expect(stale.length).toBeGreaterThan(0);
+    expect(stale[0]).toHaveAttribute(
+      'title',
+      expect.stringContaining('anthropic/claude-haiku-4.5'),
+    );
+    expect(stale[0]).toHaveAttribute(
+      'title',
+      expect.stringContaining('anthropic/claude-sonnet-4'),
+    );
+
+    const firstRow = rows()[0] as HTMLElement;
+    await user.click(within(firstRow).getByLabelText('Probe key and Claude'));
+    await waitFor(() => {
+      const updatedRow = rows()[0] as HTMLElement;
+      expect(
+        within(updatedRow).queryByLabelText('Claude: Retest needed'),
+      ).not.toBeInTheDocument();
+      expect(
+        within(updatedRow).queryByLabelText('Claude: Available') ??
+          within(updatedRow).queryByLabelText('Claude: Unavailable'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('only animates the row action during a single-key probe', async () => {
+    __setIpcForTests(
+      createMockIpc({ liveEvents: false, latency: 1, keyCount: 12 }),
+    );
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    const firstRow = rows()[0] as HTMLElement;
+    const rowProbe = within(firstRow).getByLabelText('Probe key and Claude');
+    const secondRowProbe = within(rows()[1] as HTMLElement).getByLabelText(
+      'Probe key and Claude',
+    );
+    const probeAll = screen.getByRole('button', {
+      name: 'Probe all + Claude',
+    });
+
+    await user.click(rowProbe);
+
+    expect(rowProbe.querySelector('.animate-spin')).not.toBeNull();
+    expect(secondRowProbe).toBeDisabled();
+    expect(probeAll).toBeDisabled();
+    expect(probeAll.querySelector('.animate-spin')).toBeNull();
+    const checking = within(firstRow).getByLabelText('Claude: Checking');
+    expect(checking).toHaveTextContent('Checking');
+    expect(checking).toHaveAttribute(
+      'title',
+      'Checking Claude availability with anthropic/claude-haiku-4.5',
+    );
+
+    await waitFor(() => {
+      const updatedRow = rows()[0] as HTMLElement;
+      expect(
+        within(updatedRow).queryByLabelText('Claude: Checking'),
+      ).not.toBeInTheDocument();
+      expect(
+        within(updatedRow).queryByLabelText('Claude: Available') ??
+          within(updatedRow).queryByLabelText('Claude: Unavailable'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('refreshes only one row credit balance with a local spinner', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0, keyCount: 3 });
+    const target = (await ipc.keysList())[0];
+    const refreshCredits = ipc.keysRefreshCredits.bind(ipc);
+    let finishRefresh!: () => void;
+    const refreshPending = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    const refreshSpy = vi
+      .spyOn(ipc, 'keysRefreshCredits')
+      .mockImplementation(async (args) => {
+        await refreshPending;
+        return refreshCredits(args);
+      });
+    const probeSpy = vi.spyOn(ipc, 'keysProbe');
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(3));
+
+    const firstRow = rows()[0] as HTMLElement;
+    const secondRow = rows()[1] as HTMLElement;
+    const firstRefresh = within(firstRow).getByLabelText('Refresh credits');
+    const secondRefresh = within(secondRow).getByLabelText('Refresh credits');
+    const probeAll = screen.getByRole('button', {
+      name: 'Probe all + Claude',
+    });
+    const refreshAll = screen.getByRole('button', {
+      name: 'Refresh all credits',
+    });
+
+    await user.click(firstRefresh);
+
+    expect(firstRefresh.querySelector('.animate-spin')).not.toBeNull();
+    expect(firstRefresh).toBeDisabled();
+    expect(secondRefresh).toBeEnabled();
+    expect(
+      within(secondRow).getByLabelText('Probe key and Claude'),
+    ).toBeEnabled();
+    expect(
+      within(secondRow).getByLabelText(/^(Enable|Disable) key$/),
+    ).toBeEnabled();
+    expect(within(secondRow).getByLabelText('Delete key')).toBeEnabled();
+    expect(within(secondRow).getByRole('checkbox')).toBeEnabled();
+    expect(refreshAll).toBeDisabled();
+    expect(refreshAll.querySelector('.animate-spin')).toBeNull();
+    expect(probeAll).toBeDisabled();
+    expect(probeAll.querySelector('.animate-spin')).toBeNull();
+    expect(probeSpy).not.toHaveBeenCalled();
+
+    finishRefresh();
+    await waitFor(() => {
+      expect(refreshSpy).toHaveBeenCalledWith({ ids: [target?.id] });
+      expect(
+        within(rows()[0] as HTMLElement)
+          .getByLabelText('Refresh credits')
+          .querySelector('.animate-spin'),
+      ).toBeNull();
+    });
+  });
+
+  it('refreshes every key from the toolbar in one batch', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0, keyCount: 4 });
+    const targetIds = (await ipc.keysList()).map((key) => key.id);
+    const refreshCredits = ipc.keysRefreshCredits.bind(ipc);
+    let finishRefresh!: () => void;
+    const refreshPending = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    const refreshSpy = vi
+      .spyOn(ipc, 'keysRefreshCredits')
+      .mockImplementation(async (args) => {
+        await refreshPending;
+        return refreshCredits(args);
+      });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows()).toHaveLength(4));
+
+    await user.click(
+      screen.getByRole('button', { name: 'Refresh all credits' }),
+    );
+
+    const refreshing = screen.getByRole('button', {
+      name: 'Refreshing credits (4)',
+    });
+    expect(refreshing).toBeDisabled();
+    expect(refreshing.querySelector('.animate-spin')).not.toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Probe all + Claude' })
+        .querySelector('.animate-spin'),
+    ).toBeNull();
+    for (const row of rows()) {
+      expect(
+        within(row as HTMLElement)
+          .getByLabelText('Refresh credits')
+          .querySelector('.animate-spin'),
+      ).not.toBeNull();
+    }
+
+    finishRefresh();
+    await waitFor(() => {
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(refreshSpy).toHaveBeenCalledWith({ ids: targetIds });
+      expect(
+        screen.getByRole('button', { name: 'Refresh all credits' }),
+      ).toBeEnabled();
+    });
+  });
+
+  it('refreshes only selected key credits from the bulk action bar', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0, keyCount: 3 });
+    const targetIds = (await ipc.keysList()).slice(0, 2).map((key) => key.id);
+    const refreshCredits = ipc.keysRefreshCredits.bind(ipc);
+    let finishRefresh!: () => void;
+    const refreshPending = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    const refreshSpy = vi
+      .spyOn(ipc, 'keysRefreshCredits')
+      .mockImplementation(async (args) => {
+        await refreshPending;
+        return refreshCredits(args);
+      });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows()).toHaveLength(3));
+
+    await user.click(within(rows()[0] as HTMLElement).getByRole('checkbox'));
+    await user.click(within(rows()[1] as HTMLElement).getByRole('checkbox'));
+    await user.click(
+      screen.getByRole('button', { name: 'Refresh selected credits' }),
+    );
+
+    const refreshing = screen.getByRole('button', {
+      name: 'Refreshing credits (2)',
+    });
+    expect(refreshing).toBeDisabled();
+    expect(refreshing.querySelector('.animate-spin')).not.toBeNull();
+    expect(
+      within(rows()[0] as HTMLElement)
+        .getByLabelText('Refresh credits')
+        .querySelector('.animate-spin'),
+    ).not.toBeNull();
+    expect(
+      within(rows()[1] as HTMLElement)
+        .getByLabelText('Refresh credits')
+        .querySelector('.animate-spin'),
+    ).not.toBeNull();
+    expect(
+      within(rows()[2] as HTMLElement)
+        .getByLabelText('Refresh credits')
+        .querySelector('.animate-spin'),
+    ).toBeNull();
+
+    finishRefresh();
+    await waitFor(() => {
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(refreshSpy).toHaveBeenCalledWith({ ids: targetIds });
+      expect(
+        screen.getByRole('button', { name: 'Refresh selected credits' }),
+      ).toBeEnabled();
+    });
+  });
+
+  it('finishes batch rows one at a time and reports aggregate progress', async () => {
+    __setIpcForTests(
+      createMockIpc({ liveEvents: false, latency: 2, keyCount: 3 }),
+    );
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(3));
+
+    await user.click(screen.getByLabelText('Select all keys on this page'));
+    await user.click(screen.getByRole('button', { name: 'Probe + Claude' }));
+
+    expect(screen.getByRole('button', { name: 'Checking 0/3' })).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking 0/3');
+    for (const row of rows()) {
+      expect(
+        within(row as HTMLElement).getByLabelText('Claude: Checking'),
+      ).toBeInTheDocument();
+    }
+
+    await waitFor(
+      () => {
+        const currentRows = rows();
+        expect(
+          within(currentRows[0] as HTMLElement).queryByLabelText(
+            'Claude: Checking',
+          ),
+        ).not.toBeInTheDocument();
+        expect(
+          within(currentRows[1] as HTMLElement).getByLabelText(
+            'Claude: Checking',
+          ),
+        ).toBeInTheDocument();
+        expect(
+          screen.getByRole('button', { name: 'Checking 1/3' }),
+        ).toBeDisabled();
+      },
+      { timeout: 3000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(
+          screen.queryByLabelText('Claude: Checking'),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByRole('button', { name: 'Probe + Claude' }),
+        ).toBeEnabled();
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('keeps a filtered batch stable until every result is visible', async () => {
+    __setIpcForTests(
+      createMockIpc({ liveEvents: false, latency: 2, keyCount: 8 }),
+    );
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(8));
+
+    await user.click(screen.getByLabelText('Filter by Claude status'));
+    await user.click(
+      await screen.findByRole('option', { name: 'Not checked' }),
+    );
+    await waitFor(() => expect(rows().length).toBe(2));
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Probe filtered + Claude (2)',
+      }),
+    );
+
+    expect(screen.getByLabelText('Filter by Claude status')).toBeDisabled();
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('button', { name: 'Checking 1/2' }),
+        ).toBeDisabled();
+        expect(rows()).toHaveLength(2);
+        expect(screen.getAllByLabelText('Claude: Checking')).toHaveLength(1);
+      },
+      { timeout: 3000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(rows()).toHaveLength(0);
+        expect(
+          screen.getByText('No keys match this filter.'),
+        ).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('keeps a probe task alive while the Keys screen is unmounted', async () => {
+    __setIpcForTests(
+      createMockIpc({ liveEvents: false, latency: 2, keyCount: 5 }),
+    );
+    const user = userEvent.setup();
+    renderNavigationHarness();
+    await waitFor(() => expect(rows().length).toBe(5));
+
+    await user.click(
+      screen.getByRole('button', { name: 'Probe all + Claude' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Open dashboard' }));
+    expect(screen.getByText('Dashboard placeholder')).toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        const value = screen.getByLabelText('Persistent probe progress');
+        expect(value).not.toHaveTextContent('0/5');
+        expect(value).not.toHaveTextContent('idle');
+      },
+      { timeout: 3000 },
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Open keys' }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', {
+          name: /^Checking [1-4]\/5$/,
+        }),
+      ).toBeDisabled(),
+    );
+
+    await waitFor(
+      () =>
+        expect(
+          screen.getByRole('button', { name: 'Probe all + Claude' }),
+        ).toBeEnabled(),
+      { timeout: 7000 },
+    );
+  });
+
   it('renders a dash for keys with no label', async () => {
     renderScreen();
     await waitFor(() => expect(rows().length).toBe(12));
@@ -114,6 +639,11 @@ describe('KeysScreen', () => {
     await user.type(screen.getByLabelText('Search keys'), 'trial');
     await waitFor(() => expect(rows().length).toBe(3));
     expect(screen.getByText('3 of 12')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'Probe filtered + Claude (3)',
+      }),
+    ).toBeInTheDocument();
   });
 
   it('search is case-insensitive', async () => {
@@ -161,6 +691,43 @@ describe('KeysScreen', () => {
 
     await waitFor(() => expect(rows().length).toBe(3));
     expect(screen.getByText('3 of 12')).toBeInTheDocument();
+  });
+
+  it('filters and sorts by Claude availability', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    await user.click(screen.getByLabelText('Filter by Claude status'));
+    await user.click(
+      await screen.findByRole('option', { name: 'Not checked' }),
+    );
+
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    for (const row of rows()) {
+      expect(
+        within(row as HTMLElement).getByLabelText('Claude: Not checked'),
+      ).toBeInTheDocument();
+    }
+
+    await user.click(screen.getByLabelText('Filter by Claude status'));
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'All Claude states',
+      }),
+    );
+    await user.click(screen.getByLabelText('Sort by'));
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Claude availability',
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(rows()[0] as HTMLElement).getByLabelText('Claude: Available'),
+      ).toBeInTheDocument();
+    });
   });
 
   it('combines the status filter with the search term', async () => {

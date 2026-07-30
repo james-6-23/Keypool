@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{decode_ts, encode_ts, Store};
 use crate::keyparse::parse_bulk;
-use crate::proxy::{KeyAction, KeyLease, KeySource};
+use crate::proxy::{KeyAction, KeyLease, KeySelection, KeySource};
 use crate::types::{mask_key, ApiKey, BulkImportResult, KeyStatus};
 use crate::{Error, Result};
 
@@ -18,6 +18,7 @@ use crate::{Error, Result};
 /// be rescued by probing it every 30 seconds, and the interval must not grow
 /// without bound or a recovered key would wait days to be noticed.
 pub const MAX_PROBE_BACKOFF: Duration = Duration::from_secs(30 * 60);
+const CLAUDE_MIN_REMAINING_CREDITS: f64 = 5.0;
 
 /// `base * 2^(failures - 1)`, capped. Saturating throughout: `failures` is
 /// unbounded in principle and a naive shift overflows at 64.
@@ -33,7 +34,7 @@ const SELECT_COLUMNS: &str = "id, label, secret, status, cooldown_until, consecu
                               last_error, last_used_at, total_requests, total_tokens, \
                               credits_total, credits_used, credits_remaining, credits_checked_at, \
                               claude_usable, claude_error, claude_checked_at, claude_model, \
-                              created_at";
+                              created_at, credits_error, credits_attempted_at";
 
 fn status_to_str(s: KeyStatus) -> &'static str {
     match s {
@@ -65,6 +66,7 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
     let claude_usable: Option<i64> = row.get(14)?;
     let claude_checked_at: Option<String> = row.get(16)?;
     let created_at: String = row.get(18)?;
+    let credits_attempted_at: Option<String> = row.get(20)?;
 
     let conv = |e: Error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -91,6 +93,11 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
         credits_used: row.get(11)?,
         credits_remaining: row.get(12)?,
         credits_checked_at: credits_checked_at
+            .map(|s| decode_ts(&s))
+            .transpose()
+            .map_err(conv)?,
+        credits_error: row.get(19)?,
+        credits_attempted_at: credits_attempted_at
             .map(|s| decode_ts(&s))
             .transpose()
             .map_err(conv)?,
@@ -228,8 +235,26 @@ impl Store {
             let conn = self.lock();
             let n = conn.execute(
                 "UPDATE keys SET credits_total = ?1, credits_used = ?2, \
-                 credits_remaining = ?3, credits_checked_at = ?4 WHERE id = ?5",
+                 credits_remaining = ?3, credits_checked_at = ?4, \
+                 credits_error = NULL, credits_attempted_at = ?4 WHERE id = ?5",
                 params![total, used, remaining, &checked, id],
+            )?;
+            if n == 0 {
+                return Err(Error::Config(format!("no key with id {id}")));
+            }
+        }
+        self.key_by_id(id)
+    }
+
+    /// Record a failed credits refresh without erasing the last good balance.
+    pub fn keys_set_credits_error(&self, id: &str, error: &str) -> Result<ApiKey> {
+        let attempted = encode_ts(Utc::now());
+        {
+            let conn = self.lock();
+            let n = conn.execute(
+                "UPDATE keys SET credits_error = ?1, credits_attempted_at = ?2 \
+                 WHERE id = ?3",
+                params![error, &attempted, id],
             )?;
             if n == 0 {
                 return Err(Error::Config(format!("no key with id {id}")));
@@ -269,11 +294,9 @@ impl Store {
     /// wire type — CONTRACT.md §3.1 keeps `ApiKey` masked.
     pub fn key_secret(&self, id: &str) -> Result<String> {
         let conn = self.lock();
-        conn.query_row(
-            "SELECT secret FROM keys WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
+        conn.query_row("SELECT secret FROM keys WHERE id = ?1", params![id], |r| {
+            r.get(0)
+        })
         .map_err(|_| Error::Config(format!("no key with id {id}")))
     }
 
@@ -456,6 +479,10 @@ impl Store {
 /// so it survives a restart and behaves correctly with several requests in
 /// flight. A never-used key always goes first, which also means a freshly
 /// imported batch gets exercised straight away.
+///
+/// Claude requests add two hard gates from the persisted probe snapshot:
+/// `claude_usable = true` and `credits_remaining > 5`. Unknown, failed, and
+/// exactly-five-dollar rows do not fall back into a Claude request.
 pub struct DbKeySource {
     store: Store,
 }
@@ -464,10 +491,8 @@ impl DbKeySource {
     pub fn new(store: Store) -> Self {
         Self { store }
     }
-}
 
-impl KeySource for DbKeySource {
-    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+    fn select(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
         // Cooling keys whose time has passed are usable again. Reading the
         // expiry here rather than waiting for §2.3's prober means a 60s
         // rate-limit cooldown ends on time even if the probe tick is late.
@@ -476,11 +501,16 @@ impl KeySource for DbKeySource {
         let now = encode_ts(Utc::now());
         let conn = self.store.lock();
 
+        let (capability_clause, exclude_param_start) = match selection {
+            KeySelection::General => ("", 2),
+            KeySelection::Claude => ("AND claude_usable = 1 AND credits_remaining > ?2", 3),
+        };
+
         let placeholders = if exclude.is_empty() {
             String::new()
         } else {
             let list = (0..exclude.len())
-                .map(|i| format!("?{}", i + 2))
+                .map(|i| format!("?{}", i + exclude_param_start))
                 .collect::<Vec<_>>()
                 .join(",");
             format!("AND id NOT IN ({list})")
@@ -489,11 +519,15 @@ impl KeySource for DbKeySource {
         let sql = format!(
             "SELECT id, secret FROM keys \
              WHERE (status = 'active' OR (status = 'cooling' AND cooldown_until <= ?1)) \
-             {placeholders} \
+             {capability_clause} {placeholders} \
              ORDER BY last_used_at IS NOT NULL, last_used_at, rowid LIMIT 1"
         );
 
+        let minimum_credits = CLAUDE_MIN_REMAINING_CREDITS;
         let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now];
+        if selection == KeySelection::Claude {
+            params.push(&minimum_credits);
+        }
         for id in exclude {
             params.push(id);
         }
@@ -505,6 +539,16 @@ impl KeySource for DbKeySource {
             })
         })
         .ok()
+    }
+}
+
+impl KeySource for DbKeySource {
+    fn next(&self, exclude: &[String]) -> Option<KeyLease> {
+        self.select(exclude, KeySelection::General)
+    }
+
+    fn next_for(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
+        self.select(exclude, selection)
     }
 
     fn report(&self, lease: &KeyLease, action: KeyAction) {
@@ -716,6 +760,54 @@ mod tests {
         // Nothing active at all is `None`, which the proxy turns into a 503.
         s.keys_set_enabled(&r.added[1], false).unwrap();
         assert!(src.next(&[]).is_none());
+    }
+
+    #[test]
+    fn claude_selection_requires_a_usable_probe_and_more_than_five_credits() {
+        let s = store();
+        let r = s
+            .keys_add_bulk(
+                "sk-or-v1-general-high\n\
+                 sk-or-v1-claude-five\n\
+                 sk-or-v1-claude-six\n\
+                 sk-or-v1-unknown-high",
+            )
+            .unwrap();
+        let model = "anthropic/claude-haiku-4.5";
+
+        s.keys_set_credits(&r.added[0], 100.0, 0.0, 100.0).unwrap();
+        s.keys_set_claude_status(&r.added[0], model, false, Some("denied"))
+            .unwrap();
+
+        s.keys_set_credits(&r.added[1], 10.0, 5.0, 5.0).unwrap();
+        s.keys_set_claude_status(&r.added[1], model, true, None)
+            .unwrap();
+
+        s.keys_set_credits(&r.added[2], 10.0, 4.0, 6.0).unwrap();
+        s.keys_set_claude_status(&r.added[2], model, true, None)
+            .unwrap();
+
+        // The last key has ample credits but no Claude probe result.
+        s.keys_set_credits(&r.added[3], 100.0, 0.0, 100.0).unwrap();
+
+        let src = DbKeySource::new(s);
+        assert_eq!(
+            src.next(&[]).unwrap().id.as_deref(),
+            Some(r.added[0].as_str()),
+            "ordinary requests must retain the original LRU pool"
+        );
+        assert_eq!(
+            src.next_for(&[], KeySelection::Claude)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(r.added[2].as_str())
+        );
+        assert!(
+            src.next_for(&[r.added[2].clone()], KeySelection::Claude)
+                .is_none(),
+            "exactly $5, unavailable, and untested keys must not be fallback candidates"
+        );
     }
 
     #[test]

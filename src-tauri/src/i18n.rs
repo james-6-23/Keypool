@@ -29,6 +29,7 @@ pub enum M<'a> {
     CreditsConcurrencyHigh,
     UpstreamBaseScheme,
     UpstreamBaseEndsInV1,
+    ProxyApiKeyInvalid,
     ClaudeProbeModelInvalid,
     DataDirFailed(&'a str),
     SettingsSerialiseFailed(&'a str),
@@ -85,6 +86,16 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::UpstreamBaseEndsInV1 => "upstreamBase must not end in /v1 — the proxy appends /v1/... \
              itself, so use https://openrouter.ai/api"
             .into(),
+
+        M::ProxyApiKeyInvalid if zh => {
+            "代理访问密钥留空可关闭鉴权；启用时必须为 8–128 位，只能包含字母、数字和 . _ ~ + / = -"
+                .into()
+        }
+        M::ProxyApiKeyInvalid => {
+            "proxyApiKey may be empty to disable authentication; otherwise use 8–128 letters, \
+             numbers, or . _ ~ + / = -"
+                .into()
+        }
 
         M::ClaudeProbeModelInvalid if zh => {
             "Claude 检测模型必须是 anthropic/claude- 开头的标准模型 ID".into()

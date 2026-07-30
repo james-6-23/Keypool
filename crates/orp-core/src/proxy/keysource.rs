@@ -10,6 +10,18 @@ use std::fmt;
 use crate::proxy::policy::KeyAction;
 use crate::types::mask_key;
 
+/// Request-specific pool constraints.
+///
+/// Sources without capability metadata (environment/static test keys) use the
+/// trait's default implementation and ignore this hint. The SQLite-backed pool
+/// enforces it because it owns persisted Claude and credit probe results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeySelection {
+    #[default]
+    General,
+    Claude,
+}
+
 /// One key checked out for one upstream attempt.
 ///
 /// This carries an `id` rather than being a bare `String` because CONTRACT.md
@@ -52,6 +64,14 @@ pub trait KeySource: Send + Sync {
     /// `None` means nothing usable is left. The caller turns that into a 503
     /// if it never reached the upstream, or a 502 if it did — CONTRACT.md §1.
     fn next(&self, exclude: &[String]) -> Option<KeyLease>;
+
+    /// Lease for a request whose model may impose an additional capability
+    /// constraint. The default preserves environment/static source behaviour;
+    /// the database pool overrides this to enforce persisted probe results.
+    fn next_for(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
+        let _ = selection;
+        self.next(exclude)
+    }
 
     /// Apply CONTRACT.md §2.2's verdict for one attempt.
     ///

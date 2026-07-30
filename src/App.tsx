@@ -1,13 +1,22 @@
-import { useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
-import { TooltipProvider } from '@/components/ui/tooltip';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
+import { ImportProgressIndicator } from '@/components/ImportProgressIndicator';
 import {
   Activity,
   BarChart3,
   KeyRound,
   Languages,
+  Loader2,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   ScrollText,
   Settings2,
   Sun,
@@ -18,13 +27,35 @@ import { useTheme } from '@/hooks/useTheme';
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
+import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
 import type { Language } from '@/lib/ipc/types';
-import { DashboardScreen } from '@/screens/DashboardScreen';
-import { KeysScreen } from '@/screens/KeysScreen';
-import { LogsScreen } from '@/screens/LogsScreen';
-import { SettingsScreen } from '@/screens/SettingsScreen';
-import { UsageScreen } from '@/screens/UsageScreen';
+import appLogo from '../src-tauri/icons/128x128.png';
+const DashboardScreen = lazy(() =>
+  import('@/screens/DashboardScreen').then((module) => ({
+    default: module.DashboardScreen,
+  })),
+);
+const KeysScreen = lazy(() =>
+  import('@/screens/KeysScreen').then((module) => ({
+    default: module.KeysScreen,
+  })),
+);
+const LogsScreen = lazy(() =>
+  import('@/screens/LogsScreen').then((module) => ({
+    default: module.LogsScreen,
+  })),
+);
+const SettingsScreen = lazy(() =>
+  import('@/screens/SettingsScreen').then((module) => ({
+    default: module.SettingsScreen,
+  })),
+);
+const UsageScreen = lazy(() =>
+  import('@/screens/UsageScreen').then((module) => ({
+    default: module.UsageScreen,
+  })),
+);
 
 type ScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
 
@@ -41,14 +72,71 @@ function currentLanguage(lng: string): Language {
   return lng === 'zh-CN' || lng.startsWith('zh') ? 'zh-CN' : 'en';
 }
 
-export function App() {
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'keypool:sidebar-collapsed';
+
+function loadSidebarCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function SidebarToggle({
+  collapsed,
+  label,
+  onClick,
+}: {
+  collapsed: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={onClick}
+          aria-label={label}
+          title={label}
+          className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="h-4 w-4" strokeWidth={2} />
+          ) : (
+            <PanelLeftClose className="h-4 w-4" strokeWidth={2} />
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function AppShell() {
   const { t, i18n } = useTranslation();
   const [screen, setScreen] = useState<ScreenId>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] =
+    useState(loadSidebarCollapsed);
   const [theme, toggleTheme] = useTheme();
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
+  const probeTask = useKeyProbeTask();
   useLanguageSync();
   useIpcEventBridge();
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SIDEBAR_COLLAPSED_STORAGE_KEY,
+        String(sidebarCollapsed),
+      );
+    } catch {
+      // This presentation preference should never block the app.
+    }
+  }, [sidebarCollapsed]);
 
   const lang = currentLanguage(i18n.language);
 
@@ -63,8 +151,13 @@ export function App() {
     switchLanguage(lang === 'zh-CN' ? 'en' : 'zh-CN');
   };
 
+  const sidebarToggleLabel = t(
+    sidebarCollapsed ? 'app.expandSidebar' : 'app.collapseSidebar',
+  );
+  const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
+
   return (
-    <TooltipProvider delayDuration={300}>
+    <>
       <div className="flex h-full bg-background">
         {/*
           Sidebar + transparent titlebar: traffic lights sit over the sidebar
@@ -72,30 +165,84 @@ export function App() {
           are no-drag.
         */}
         <aside
-          className="titlebar-drag flex w-[188px] shrink-0 flex-col border-r border-[hsl(var(--sidebar-border))]"
+          className={cn(
+            'titlebar-drag flex shrink-0 flex-col border-r border-[hsl(var(--sidebar-border))] transition-[width] duration-200 ease-apple',
+            sidebarCollapsed ? 'w-[68px]' : 'w-[188px]',
+          )}
           style={{ background: 'hsl(var(--sidebar))' }}
         >
-          <div className="flex h-[52px] items-end px-4 pb-2 pl-[78px]">
-            <span className="select-none text-[13px] font-semibold tracking-tight text-foreground/85">
-              Keypool
-            </span>
+          <div
+            className={cn(
+              'relative flex h-[64px] items-center pt-5',
+              sidebarCollapsed ? 'justify-center px-2' : 'px-4 pl-[72px]',
+            )}
+          >
+            <img
+              src={appLogo}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="pointer-events-none absolute bottom-1 left-5 h-9 w-9 select-none object-contain"
+            />
+            {!sidebarCollapsed && (
+              <span className="select-none text-[16px] font-semibold leading-none tracking-tight text-foreground/85">
+                Keypool
+              </span>
+            )}
+            {!sidebarCollapsed && (
+              <div className="titlebar-no-drag ml-auto">
+                <SidebarToggle
+                  collapsed={sidebarCollapsed}
+                  label={sidebarToggleLabel}
+                  onClick={toggleSidebar}
+                />
+              </div>
+            )}
           </div>
 
+          {sidebarCollapsed && (
+            <div className="titlebar-no-drag flex shrink-0 justify-center px-2 pb-1">
+              <SidebarToggle
+                collapsed={sidebarCollapsed}
+                label={sidebarToggleLabel}
+                onClick={toggleSidebar}
+              />
+            </div>
+          )}
+
           <nav
-            className="titlebar-no-drag flex flex-1 flex-col gap-0.5 px-2.5 pt-1"
+            className={cn(
+              'titlebar-no-drag flex flex-1 flex-col gap-0.5 pt-1',
+              sidebarCollapsed ? 'items-center px-2' : 'px-2.5',
+            )}
             aria-label={t('app.navAria')}
           >
             {NAV.map(({ id, icon: Icon }) => {
               const active = screen === id;
-              return (
+              const backgroundProbe =
+                id === 'keys' && screen !== 'keys' && probeTask.isBusy;
+              const probeLabel =
+                backgroundProbe && probeTask.progress !== null
+                  ? t('app.keysProbeProgress', {
+                      completed: probeTask.progress.completed,
+                      total: probeTask.progress.total,
+                    })
+                  : undefined;
+              const navLabel = probeLabel ?? t(`app.nav.${id}`);
+              const navItem = (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setScreen(id)}
                   aria-current={active ? 'page' : undefined}
+                  aria-label={navLabel}
+                  title={sidebarCollapsed ? undefined : navLabel}
                   className={cn(
-                    'flex items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] text-left text-[13px] font-medium transition-all duration-150 ease-apple',
+                    'flex items-center rounded-[10px] text-left text-[13px] font-medium transition-all duration-150 ease-apple',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    sidebarCollapsed
+                      ? 'h-10 w-10 justify-center px-0'
+                      : 'gap-2.5 px-2.5 py-[7px]',
                     active
                       ? 'bg-[hsl(var(--sidebar-active))] text-foreground shadow-soft'
                       : 'text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]',
@@ -109,19 +256,49 @@ export function App() {
                         : 'bg-black/[0.04] text-muted-foreground dark:bg-white/[0.06]',
                     )}
                   >
-                    <Icon
-                      className="h-3.5 w-3.5"
-                      strokeWidth={active ? 2.25 : 2}
-                    />
+                    {backgroundProbe ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                    ) : (
+                      <Icon
+                        className="h-3.5 w-3.5"
+                        strokeWidth={active ? 2.25 : 2}
+                      />
+                    )}
                   </span>
-                  {t(`app.nav.${id}`)}
+                  {!sidebarCollapsed && <span>{t(`app.nav.${id}`)}</span>}
+                  {!sidebarCollapsed &&
+                    backgroundProbe &&
+                    probeTask.progress !== null && (
+                      <span className="ml-auto tabular text-2xs text-primary">
+                        {probeTask.progress.completed}/
+                        {probeTask.progress.total}
+                      </span>
+                    )}
                 </button>
+              );
+
+              if (!sidebarCollapsed) {
+                return navItem;
+              }
+
+              return (
+                <Tooltip key={id}>
+                  <TooltipTrigger asChild>{navItem}</TooltipTrigger>
+                  <TooltipContent side="right">{navLabel}</TooltipContent>
+                </Tooltip>
               );
             })}
           </nav>
 
-          <div className="titlebar-no-drag flex items-center gap-1 border-t border-[hsl(var(--sidebar-border))] px-3 py-2.5">
-            {!isTauri() && (
+          <div
+            className={cn(
+              'titlebar-no-drag flex gap-1 border-t border-[hsl(var(--sidebar-border))] py-2.5',
+              sidebarCollapsed
+                ? 'flex-col items-center px-2'
+                : 'items-center px-3',
+            )}
+          >
+            {!isTauri() && !sidebarCollapsed && (
               <span
                 className="rounded-full bg-status-cooling/12 px-2 py-0.5 text-2xs font-medium text-status-cooling"
                 title={t('app.mockTitle')}
@@ -129,7 +306,14 @@ export function App() {
                 {t('app.mockBadge')}
               </span>
             )}
-            <div className="ml-auto flex items-center gap-0.5">
+            <div
+              className={cn(
+                'flex gap-0.5',
+                sidebarCollapsed
+                  ? 'flex-col items-center'
+                  : 'ml-auto items-center',
+              )}
+            >
               <Button
                 variant="ghost"
                 size="icon"
@@ -165,18 +349,34 @@ export function App() {
         </aside>
 
         <main className="min-w-0 flex-1 overflow-hidden bg-background">
-          {screen === 'dashboard' && <DashboardScreen />}
-          {screen === 'keys' && <KeysScreen />}
-          {screen === 'logs' && <LogsScreen />}
-          {screen === 'usage' && <UsageScreen />}
-          {screen === 'settings' && (
-            // Remount when language changes so the form's language field
-            // stays in lockstep with the sidebar toggle.
-            <SettingsScreen key={settings.data?.language ?? lang} />
-          )}
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
+              >
+                <Loader2
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                  aria-hidden
+                />
+                {t('app.loadingScreen')}
+              </div>
+            }
+          >
+            {screen === 'dashboard' && <DashboardScreen />}
+            {screen === 'keys' && <KeysScreen />}
+            {screen === 'logs' && <LogsScreen />}
+            {screen === 'usage' && <UsageScreen />}
+            {screen === 'settings' && (
+              // Remount when language changes so the form's language field
+              // stays in lockstep with the sidebar toggle.
+              <SettingsScreen key={settings.data?.language ?? lang} />
+            )}
+          </Suspense>
         </main>
       </div>
 
+      <ImportProgressIndicator />
       <Toaster
         theme={theme}
         position="top-right"
@@ -191,6 +391,16 @@ export function App() {
           },
         }}
       />
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <TooltipProvider delayDuration={300}>
+      <KeyProbeTaskProvider>
+        <AppShell />
+      </KeyProbeTaskProvider>
     </TooltipProvider>
   );
 }

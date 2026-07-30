@@ -8,13 +8,17 @@
       "settings": "Settings"
     },
     "navAria": "Main",
+    "collapseSidebar": "Collapse sidebar",
+    "expandSidebar": "Expand sidebar",
     "mockBadge": "MOCK DATA",
     "mockTitle": "No Tauri backend detected — all data is from src/lib/ipc/mock.ts",
     "toLight": "Switch to light mode",
     "toDark": "Switch to dark mode",
     "langAria": "Interface language",
     "langZh": "Chinese",
-    "langEn": "English"
+    "langEn": "English",
+    "loadingScreen": "Loading view…",
+    "keysProbeProgress": "Keys — checking {{completed}}/{{total}}"
   },
   "keyStatus": {
     "active": {
@@ -66,6 +70,10 @@
       "label": "Rejected",
       "help": "The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending."
     },
+    "unauthorized": {
+      "label": "Wrong proxy key",
+      "help": "The client omitted the proxy access key configured in Settings, or sent the wrong value. The request was rejected before any pool key was touched."
+    },
     "notRouted": {
       "label": "No route",
       "help": "This path is not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with."
@@ -114,6 +122,12 @@
       "duplicatesInPaste": "{{count}} repeated in paste",
       "invalid": "{{count}} invalid"
     },
+    "progress": {
+      "title": "Importing {{count}} keys",
+      "credits": "Refreshing credits {{completed}}/{{total}}",
+      "claude": "Testing Claude {{completed}}/{{total}}",
+      "aria": "Key import progress"
+    },
     "toast": {
       "ok": "Keys imported",
       "none": "Nothing imported",
@@ -157,7 +171,7 @@
     "clean": "All changes saved",
     "toast": {
       "saved": "Settings saved",
-      "savedHint": "The Claude model is used on the next import or manual probe. Existing results keep the exact model that produced them.",
+      "savedHint": "A running proxy restarts automatically when its port or access key changes.",
       "failed": "Could not save settings"
     },
     "language": {
@@ -167,6 +181,17 @@
     "port": {
       "label": "Listen port",
       "help": "The local port the proxy binds to on 127.0.0.1. Your clients point at this. Must be 1024–65535; anything lower needs root."
+    },
+    "proxyApiKey": {
+      "label": "Proxy access key",
+      "help": "Leave blank to rely on 127.0.0.1 with no authentication. When set, model routes require this value in Authorization: Bearer, x-api-key, or api-key. /health remains public.",
+      "placeholder": "For example, sk-kp-xxxxxxxx",
+      "show": "Show access key",
+      "hide": "Hide access key",
+      "copy": "Copy access key",
+      "copied": "Access key copied",
+      "copyFailed": "Could not copy access key",
+      "generate": "Generate securely"
     },
     "upstream": {
       "label": "Upstream base URL",
@@ -214,6 +239,10 @@
       "label": "Start proxy on app launch",
       "help": "Bring the proxy up automatically when Keypool opens, so you do not have to press Start every time."
     },
+    "menuBarOnly": {
+      "label": "Show only in the menu bar after closing",
+      "help": "Closing the window does not stop the proxy. When enabled, Keypool leaves the Dock only while its window is hidden; reopening the window restores the Dock icon."
+    },
     "loginItem": {
       "label": "Launch at login",
       "help": "Register Keypool as a macOS login item so it starts with your session."
@@ -225,6 +254,7 @@
       "portHigh": "The highest valid port is 65535",
       "upstreamEmpty": "Upstream base cannot be empty",
       "upstreamUrl": "Must be a full URL, e.g. https://openrouter.ai/api",
+      "proxyApiKey": "Leave blank to disable authentication; otherwise use 8–128 letters, numbers, or . _ ~ + / = -",
       "number": "Must be a number",
       "integer": "Must be a whole number",
       "atLeast1s": "Must be at least 1 second",
@@ -253,11 +283,16 @@
       "toggleFailed": "Could not change server state"
     },
     "stat": {
-      "total": "Total keys"
+      "total": "Total keys",
+      "poolActive": "Pool active",
+      "claudeAvailable": "Claude available",
+      "claudeRoutable": "Claude routable"
     },
     "hint": {
-      "inPool": "in the pool",
-      "inRotation": "in rotation",
+      "inPool": "same snapshot as the Keys screen",
+      "inRotation": "base health check passed",
+      "claudeModel": "test model: {{model}}",
+      "claudeRoutable": "pool active · check passed · balance > $5",
       "benched": "temporarily benched",
       "needsProbe": "needs manual probe",
       "turnedOff": "turned off by you"
@@ -269,6 +304,10 @@
     "inFlight": "in flight",
     "inFlightTitle": "Response head received, body still streaming",
     "banner": {
+      "unauthorized": {
+        "title": "A client is using the wrong proxy access key",
+        "detail": "{{count}} recent request(s) received a 401 before any pool key was touched. Set the client's API key to the Proxy access key saved in Settings."
+      },
       "notRouted": {
         "title": "Requests are hitting paths this proxy does not serve",
         "detail": "{{count}} of the last {{total}} were turned away before any key was used — {{paths}}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and OpenAI clients append their own."
@@ -330,6 +369,7 @@
     "outcome": {
       "all": "Any outcome",
       "success": "Successes only",
+      "unauthorized": "Wrong proxy key",
       "notRouted": "Routing misses",
       "upstreamStatus": "Upstream errors",
       "noKeys": "No usable key",
@@ -352,6 +392,8 @@
     "searchAria": "Search keys",
     "clearSearchAria": "Clear search",
     "filterAria": "Filter by status",
+    "claudeFilterAria": "Filter by Claude status",
+    "claudeFilterAll": "All Claude states",
     "sortAria": "Sort by",
     "selectAllAria": "Select all keys on this page",
     "allStatuses": "All statuses",
@@ -360,7 +402,16 @@
     "prev": "Prev",
     "next": "Next",
     "probeAll": "Probe all + Claude",
+    "probeFiltered": "Probe filtered + Claude ({{count}})",
     "probe": "Probe + Claude",
+    "probeProgress": "Checking {{completed}}/{{total}}",
+    "refreshAllCredits": "Refresh all credits",
+    "refreshFilteredCredits": "Refresh filtered credits ({{count}})",
+    "refreshSelectedCredits": "Refresh selected credits",
+    "refreshingCredits": "Refreshing credits ({{count}})",
+    "nextRefresh": "Next credit refresh",
+    "nextRefreshAria": "Next scheduled credit refresh: in {{countdown}}, at {{time}}",
+    "refreshPaused": "Scheduled credit refresh is paused",
     "delete": "Delete",
     "clear": "Clear",
     "selected": "{{count}} selected",
@@ -372,6 +423,7 @@
     "enableKey": "Enable key",
     "disableKey": "Disable key",
     "probeThis": "Probe key and Claude",
+    "refreshCredits": "Refresh credits",
     "deleteKey": "Delete key",
     "copyKey": "Copy full key",
     "tokensTitle": "{{formatted}} tokens",
@@ -382,6 +434,7 @@
       "used-desc": "Used $ high→low",
       "total-desc": "Total $ high→low",
       "status": "By status",
+      "claude": "Claude availability",
       "fails-desc": "Fails high→low",
       "lastUsed-desc": "Recently used",
       "label-asc": "Label A→Z",
@@ -405,14 +458,29 @@
       "available": "Available",
       "unavailable": "Unavailable",
       "unchecked": "Not checked",
+      "checking": "Checking",
+      "stale": "Retest needed",
       "aria": "Claude: {{status}}",
+      "probeModelAria": "Availability test model: {{model}}",
+      "checkingHelp": "Checking Claude availability with {{model}}",
       "checkedHelp": "{{model}}\nChecked {{time}}",
+      "staleHelp": "Last checked with {{checkedModel}} at {{time}}.\nThe current test model is {{currentModel}}. Probe again to update this result.",
+      "unknownModel": "unknown model",
       "uncheckedHelp": "Not checked yet. Import or probe this key to test it with the model selected in Settings."
+    },
+    "credits": {
+      "refreshFailed": "Credit refresh failed: {{error}}\nAttempted {{attempted}}.",
+      "refreshFailedWithSnapshot": "Credit refresh failed: {{error}}\nAttempted {{attempted}}.\nShowing the last successful balance from {{checked}}."
     },
     "toast": {
       "probed": "Checked {{count}} keys",
       "probedHint": "{{active}} globally active · {{claude}} Claude available.",
       "probeFailed": "Probe failed",
+      "creditsRefreshed": "Credits updated",
+      "creditsBatchRefreshed": "Updated credits for {{count}} keys",
+      "creditsBatchPartial": "Some credit refreshes failed",
+      "creditsBatchPartialHint": "{{success}} succeeded · {{failed}} failed.",
+      "creditsRefreshFailed": "Credit refresh failed",
       "deleted": "Deleted {{count}} keys",
       "deleteFailed": "Delete failed",
       "toggleFailed": "Could not change key",

@@ -140,9 +140,30 @@ export function useProbeKeys(): UseMutationResult<
   return useMutation({
     mutationFn: (ids: string[] | undefined) =>
       ids === undefined ? getIpc().keysProbe({}) : getIpc().keysProbe({ ids }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      const updates = new Map(updated.map((key) => [key.id, key]));
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+        prev?.map((key) => updates.get(key.id) ?? key),
+      );
       void qc.invalidateQueries({ queryKey: queryKeys.keys });
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function useRefreshKeyCredits(): UseMutationResult<
+  ApiKey[],
+  Error,
+  string[]
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => getIpc().keysRefreshCredits({ ids }),
+    onSuccess: (updated) => {
+      const updates = new Map(updated.map((key) => [key.id, key]));
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+        prev?.map((key) => updates.get(key.id) ?? key),
+      );
     },
   });
 }

@@ -21,6 +21,7 @@ import {
   RefreshCcwDot,
   Scissors,
   ServerCrash,
+  ShieldX,
   SignpostBig,
   type LucideIcon,
 } from 'lucide-react';
@@ -66,6 +67,11 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
     tone: 'upstream',
   },
   badRequest: { icon: FileWarning, key: 'failure.badRequest', tone: 'proxy' },
+  unauthorized: {
+    icon: ShieldX,
+    key: 'failure.unauthorized',
+    tone: 'client',
+  },
   // Only used for the 404 flavour; 405 is handled by presentationFor below.
   notRouted: { icon: SignpostBig, key: 'failure.notRouted', tone: 'client' },
   streamTruncated: {

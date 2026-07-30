@@ -57,7 +57,12 @@ export function BulkImportDialog({
   };
 
   const submit = () => {
-    addKeys.mutate(raw, {
+    const submittedRaw = raw;
+    // The backend continues the credit and Claude stages after the database
+    // insert. Close the editor immediately; app-level progress remains visible
+    // while this mounted mutation finishes in the background.
+    setOpen(false);
+    addKeys.mutate(submittedRaw, {
       onSuccess: (result) => {
         const bits = [t('import.result.added', { count: result.added.length })];
         // The two duplicate kinds mean different things: one is a slip, the
@@ -91,10 +96,11 @@ export function BulkImportDialog({
             description: bits.join(' · '),
           });
         }
-        setOpen(false);
         reset();
       },
       onError: (error: Error) => {
+        // Keep `raw` in component state so reopening the dialog does not make
+        // the user paste a large key list again after a failed command.
         toast.error(t('import.toast.failed'), { description: error.message });
       },
     });
@@ -105,11 +111,11 @@ export function BulkImportDialog({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) reset();
+        if (!next && !addKeys.isPending) reset();
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm">
+        <Button size="sm" disabled={addKeys.isPending}>
           <Upload className="h-3.5 w-3.5" />
           {t('import.trigger')}
         </Button>

@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { __setIpcForTests, createMockIpc, type ApiKey } from '@/lib/ipc';
+import { setLanguage } from '@/lib/i18n';
+import { DashboardScreen } from './DashboardScreen';
+
+function renderScreen() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <DashboardScreen />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('DashboardScreen key metrics', () => {
+  beforeEach(() => {
+    setLanguage('en');
+  });
+
+  afterEach(() => {
+    __setIpcForTests(null);
+  });
+
+  it('uses one key snapshot and separates pool, Claude, and routing counts', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 5,
+      logCount: 0,
+    });
+    const seeded = await ipc.keysList();
+    const seedAt = (index: number): ApiKey => {
+      const key = seeded[index];
+      if (key === undefined) throw new Error(`missing mock key ${index}`);
+      return key;
+    };
+    const probeModel = 'anthropic/claude-haiku-4.5';
+    const checkedAt = '2026-07-30T08:00:00.000Z';
+    const keys: ApiKey[] = [
+      {
+        ...seedAt(0),
+        status: 'active',
+        creditsRemaining: 6,
+        claudeUsable: true,
+        claudeCheckedAt: checkedAt,
+        claudeModel: probeModel,
+      },
+      {
+        ...seedAt(1),
+        status: 'active',
+        creditsRemaining: 5,
+        claudeUsable: true,
+        claudeCheckedAt: checkedAt,
+        claudeModel: probeModel,
+      },
+      {
+        ...seedAt(2),
+        status: 'active',
+        creditsRemaining: 100,
+        claudeUsable: false,
+        claudeCheckedAt: checkedAt,
+        claudeModel: probeModel,
+      },
+      {
+        ...seedAt(3),
+        status: 'disabled',
+        creditsRemaining: 100,
+        claudeUsable: true,
+        claudeCheckedAt: checkedAt,
+        claudeModel: probeModel,
+      },
+      {
+        ...seedAt(4),
+        status: 'active',
+        creditsRemaining: 100,
+        claudeUsable: true,
+        claudeCheckedAt: checkedAt,
+        claudeModel: 'anthropic/claude-sonnet-4',
+      },
+    ];
+    const originalSettingsGet = ipc.settingsGet.bind(ipc);
+    const originalServerStatus = ipc.serverStatus.bind(ipc);
+
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () => keys,
+      settingsGet: async () => ({
+        ...(await originalSettingsGet()),
+        claudeProbeModel: probeModel,
+      }),
+      // Deliberately stale and wrong: no displayed key metric may use this
+      // independently-polled snapshot.
+      serverStatus: async () => ({
+        ...(await originalServerStatus()),
+        totalKeys: 999,
+        activeKeys: 999,
+      }),
+    });
+
+    renderScreen();
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('dashboard-metric-total')).getByText('5'),
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('dashboard-metric-active')).getByText('4'),
+      ).toBeInTheDocument();
+      expect(
+        within(
+          screen.getByTestId('dashboard-metric-claude-available'),
+        ).getByText('3'),
+      ).toBeInTheDocument();
+      expect(
+        within(
+          screen.getByTestId('dashboard-metric-claude-routable'),
+        ).getByText('1'),
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('dashboard-metric-disabled')).getByText('1'),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('999')).not.toBeInTheDocument();
+  });
+});

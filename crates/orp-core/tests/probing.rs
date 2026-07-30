@@ -64,6 +64,57 @@ async fn a_background_sweep_refreshes_credits_for_active_keys() {
 }
 
 #[tokio::test]
+async fn a_failed_credits_refresh_keeps_the_last_good_balance_and_reports_error() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":{"total_credits":50,"total_usage":12}}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+    let (p, obs) = prober(&mock.base, store.clone(), Config::default());
+
+    p.refresh_credits(Some(std::slice::from_ref(&id)))
+        .await
+        .unwrap();
+    let good = store.key_by_id(&id).unwrap();
+    assert_eq!(good.credits_remaining, Some(38.0));
+    assert!(good.credits_error.is_none());
+    assert!(good.credits_attempted_at.is_some());
+
+    mock.set_behavior(Behavior::Json {
+        status: 502,
+        body: r#"{"error":{"message":"balance service unavailable"}}"#.into(),
+    });
+    p.refresh_credits(Some(std::slice::from_ref(&id)))
+        .await
+        .unwrap();
+
+    let failed = store.key_by_id(&id).unwrap();
+    assert_eq!(failed.credits_total, good.credits_total);
+    assert_eq!(failed.credits_used, good.credits_used);
+    assert_eq!(failed.credits_remaining, good.credits_remaining);
+    assert_eq!(failed.credits_checked_at, good.credits_checked_at);
+    assert_eq!(
+        failed.credits_error.as_deref(),
+        Some("HTTP 502: balance service unavailable")
+    );
+    assert!(failed.credits_attempted_at.is_some());
+    assert_eq!(obs.updates().len(), 2, "failure must emit key:updated");
+
+    mock.set_behavior(Behavior::Json {
+        status: 200,
+        body: r#"{"data":{"total_credits":50,"total_usage":13}}"#.into(),
+    });
+    p.refresh_credits(Some(std::slice::from_ref(&id)))
+        .await
+        .unwrap();
+    let recovered = store.key_by_id(&id).unwrap();
+    assert_eq!(recovered.credits_remaining, Some(37.0));
+    assert!(recovered.credits_error.is_none());
+}
+
+#[tokio::test]
 async fn a_sweep_returns_a_recovered_key_to_service() {
     let mock = MockUpstream::start(Behavior::Json {
         status: 200,
@@ -99,8 +150,9 @@ async fn a_sweep_returns_a_recovered_key_to_service() {
         vec!["/v1/models", "/v1/credits", "/v1/messages"]
     );
 
-    // §3.3: both recovery and its independent Claude result are announced.
-    assert_eq!(obs.updates().len(), 2);
+    // §3.3: recovery, the failed credits attempt, and the independent Claude
+    // result are all announced.
+    assert_eq!(obs.updates().len(), 3);
     assert_eq!(obs.updates()[0].status, KeyStatus::Active);
 }
 
@@ -205,7 +257,7 @@ async fn a_manual_probe_can_rescue_a_dead_key() {
     assert_eq!(probed[0].status, KeyStatus::Active);
     assert_eq!(probed[0].claude_usable, Some(true));
     assert_eq!(store.key_by_id(&id).unwrap().status, KeyStatus::Active);
-    assert_eq!(obs.updates().len(), 2);
+    assert_eq!(obs.updates().len(), 3);
 }
 
 #[tokio::test]
@@ -231,13 +283,71 @@ async fn a_manual_probe_emits_progress_per_key_not_only_at_the_end() {
     assert_eq!(probed.len(), 5);
     assert_eq!(
         obs.updates().len(),
-        10,
-        "liveness and Claude results must each stream per key, not per batch"
+        15,
+        "liveness, credits attempts, and Claude results must stream per key"
     );
     // Every emission carries a masked key, never plaintext.
     for u in obs.updates() {
         assert!(u.key_masked.contains("..."), "{}", u.key_masked);
         assert!(!u.key_masked.contains("00000"), "{}", u.key_masked);
+    }
+}
+
+#[tokio::test]
+async fn a_manual_probe_pipelines_finished_keys_before_all_liveness_checks_end() {
+    let mock = MockUpstream::start(Behavior::DelayedJson {
+        status: 200,
+        body: r#"{"data":[]}"#.into(),
+        delay: Duration::from_millis(40),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let raw = [
+        "sk-or-v1-key00001000",
+        "sk-or-v1-key00002000",
+        "sk-or-v1-key00003000",
+        "sk-or-v1-key00004000",
+    ]
+    .join("\n");
+    store.keys_add_bulk(&raw).unwrap();
+
+    let config = Config {
+        credits_concurrency: 2,
+        ..Config::default()
+    };
+    let (p, _) = prober(&mock.base, store, config);
+    assert_eq!(p.probe(None).await.unwrap().len(), 4);
+
+    let requests = mock.requests();
+    let first_post = requests
+        .iter()
+        .position(|request| request.path != "/v1/models")
+        .unwrap();
+    let last_liveness = requests
+        .iter()
+        .rposition(|request| request.path == "/v1/models")
+        .unwrap();
+    assert!(
+        first_post < last_liveness,
+        "credits/Claude work started only after every liveness request: {:?}",
+        requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    for secret in raw.lines() {
+        let authorization = format!("Bearer {secret}");
+        let paths: Vec<&str> = requests
+            .iter()
+            .filter(|request| request.header("authorization") == Some(authorization.as_str()))
+            .map(|request| request.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["/v1/models", "/v1/credits", "/v1/messages"],
+            "per-key stage order changed for {secret}"
+        );
     }
 }
 

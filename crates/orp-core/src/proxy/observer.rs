@@ -19,10 +19,11 @@ pub trait RequestObserver: Send + Sync {
     /// CONTRACT.md §3.3 `request:started`, fired when the upstream response
     /// head arrives.
     ///
-    /// It therefore does **not** fire for the three proxy-origin failures — no
-    /// keys, connect failed, bad request — because no head ever arrives. Those
-    /// produce a `request:done` with no preceding `request:started`, which any
-    /// consumer pairing the two by `id` has to tolerate.
+    /// It therefore does **not** fire for proxy-origin failures — no keys,
+    /// connect failed, bad request, unauthorized — because no head ever
+    /// arrives. Those produce a `request:done` with no preceding
+    /// `request:started`, which any consumer pairing the two by `id` has to
+    /// tolerate.
     fn on_request_started(&self, started: RequestStarted);
 
     fn on_request(&self, log: RequestLog);

@@ -24,7 +24,12 @@ export interface ApiKey {
   creditsTotal: number | null;
   creditsUsed: number | null;
   creditsRemaining: number | null;
+  /** Last successful credits refresh. */
   creditsCheckedAt: string | null;
+  /** Most recent refresh failure; cleared by the next success. */
+  creditsError: string | null;
+  /** Last refresh attempt, whether it succeeded or failed. */
+  creditsAttemptedAt: string | null;
   /** Result of the configured minimal Claude request. */
   claudeUsable: boolean | null;
   claudeError: string | null;
@@ -38,6 +43,8 @@ export interface ServerStatus {
   running: boolean;
   port: number;
   uptimeSecs: number;
+  /** Next scheduled background credit refresh; null while the proxy is stopped. */
+  nextRefreshAt: string | null;
   totalKeys: number;
   activeKeys: number;
   lastError: string | null;
@@ -58,6 +65,8 @@ export type Language = 'zh-CN' | 'en';
 export interface Settings {
   port: number;
   upstreamBase: string;
+  /** Optional credential local clients must send. Empty disables client auth. */
+  proxyApiKey: string;
   rotation: RotationStrategy;
   /** Total attempts, NOT extra retries beyond the first. */
   retryMax: number;
@@ -71,6 +80,8 @@ export interface Settings {
   /** Model used for the paid, one-token Claude availability check. */
   claudeProbeModel: string;
   autostartServer: boolean;
+  /** macOS: hide the Dock icon and keep the menu-bar entry available. */
+  hideDockIcon: boolean;
   launchAtLogin: boolean;
   language: Language;
 }
@@ -146,6 +157,8 @@ export type ErrorKind =
   | 'upstreamStatus'
   /** The proxy rejected the request itself (oversized body etc). */
   | 'badRequest'
+  /** Missing or wrong configured local proxy credential. Client gets 401. */
+  | 'unauthorized'
   /**
    * Response head was 200 but the body died mid-stream. §2.1 forbids retrying
    * once a stream has started, so this is recorded and never repaired. Without
@@ -311,6 +324,11 @@ export type KeysSetLabelArgs = {
   label: string;
 };
 
+export type KeysRefreshCreditsArgs = {
+  /** Omitted means every key; an empty array is an intentional no-op. */
+  ids?: string[];
+};
+
 /** `ids` omitted means "probe every key in the pool". */
 export type KeysProbeArgs = {
   ids?: string[];
@@ -389,19 +407,35 @@ export interface RequestStarted {
   streamed: boolean;
 }
 
+export type KeyImportProgressPhase = 'credits' | 'claude' | 'complete';
+
+/**
+ * Real-time progress for post-import checks. Counts only: no plaintext or
+ * masked key material crosses this event boundary.
+ */
+export interface KeyImportProgress {
+  runId: string;
+  phase: KeyImportProgressPhase;
+  completed: number;
+  total: number;
+  phaseCompleted: number;
+  phaseTotal: number;
+}
+
 export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
+  'keys:import-progress': KeyImportProgress;
   /** Fires when the upstream response head arrives — NOT for every request. */
   'request:started': RequestStarted;
   /**
    * Fires when the body finished, or when the request failed.
    *
-   * MAY ARRIVE WITH NO PRECEDING `request:started`. The three proxy-origin
-   * failures (`noKeys`, `connectFailed`, `badRequest`) never reach an upstream
-   * response head, so they emit `done` alone. Any consumer that only knows how
-   * to complete an already-open row will silently drop exactly the failures
-   * users most need to see.
+   * MAY ARRIVE WITH NO PRECEDING `request:started`. Proxy-origin failures such
+   * as `noKeys`, `connectFailed`, `badRequest`, and `unauthorized` never reach
+   * an upstream response head, so they emit `done` alone. Any consumer that
+   * only knows how to complete an already-open row will silently drop exactly
+   * the failures users most need to see.
    */
   'request:done': RequestLog;
   /** Settings changed backend-side, i.e. not by our own settings_update. */
@@ -430,6 +464,8 @@ export interface IpcApi {
   keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
   /** Puts the plaintext secret on the system clipboard; never returns it. */
   keysCopy(args: { id: string }): Promise<void>;
+  /** Refreshes only OpenRouter credit snapshots, without probing key health. */
+  keysRefreshCredits(args: KeysRefreshCreditsArgs): Promise<ApiKey[]>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
 
   settingsGet(): Promise<Settings>;

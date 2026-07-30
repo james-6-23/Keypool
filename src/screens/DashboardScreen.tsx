@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { Claude } from '@lobehub/icons';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -10,26 +11,41 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { OriginTag, OutcomeCell } from '@/components/FailureCell';
-import { useKeys, useServerStatus, useServerToggle } from '@/hooks/useIpc';
+import {
+  useKeys,
+  useServerStatus,
+  useServerToggle,
+  useSettings,
+} from '@/hooks/useIpc';
 import { completedOnly, useRecentRequests } from '@/hooks/useIpcEvents';
 import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
-import type { ErrorKind, KeyStatus } from '@/lib/ipc';
+import type { ApiKey, ErrorKind, KeyStatus } from '@/lib/ipc';
 
 function Metric({
+  testId,
   label,
   value,
   hint,
   tone,
+  icon,
 }: {
+  testId: string;
   label: string;
   value: string;
   hint?: string;
-  tone?: 'active' | 'cooling' | 'dead' | 'disabled';
+  tone?: 'active' | 'cooling' | 'dead' | 'disabled' | 'primary';
+  icon?: React.ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5">
-      <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+    <div
+      data-testid={testId}
+      className="flex min-w-[8.75rem] flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5"
+    >
+      <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        {icon}
+        {label}
+      </div>
       <div
         className={cn(
           'tabular text-[28px] font-semibold leading-none tracking-tight',
@@ -37,12 +53,16 @@ function Metric({
           tone === 'cooling' && 'text-status-cooling',
           tone === 'dead' && 'text-status-dead',
           tone === 'disabled' && 'text-status-disabled',
+          tone === 'primary' && 'text-primary',
         )}
       >
         {value}
       </div>
       {hint !== undefined && (
-        <div className="truncate text-[11px] text-muted-foreground/80">
+        <div
+          className="truncate text-[11px] text-muted-foreground/80"
+          title={hint}
+        >
           {hint}
         </div>
       )}
@@ -50,23 +70,71 @@ function Metric({
   );
 }
 
+interface DashboardKeyCounts extends Record<KeyStatus, number> {
+  total: number;
+  claudeAvailable: number;
+  claudeRoutable: number;
+}
+
+/**
+ * One snapshot powers every number in the strip. In particular, `total` must
+ * not come from the independently-polled server status while the category
+ * counts come from the keys query: bulk imports would otherwise show a new
+ * total beside stale categories until the second request catches up.
+ *
+ * A Claude result belongs to the exact configured probe model. This mirrors
+ * the Keys screen's "available / retest needed" distinction, so changing the
+ * probe model cannot leave Dashboard counting stale verdicts as available.
+ */
+function countKeys(
+  keys: readonly ApiKey[],
+  claudeProbeModel: string,
+): DashboardKeyCounts {
+  const counts: DashboardKeyCounts = {
+    total: keys.length,
+    active: 0,
+    cooling: 0,
+    dead: 0,
+    disabled: 0,
+    claudeAvailable: 0,
+    claudeRoutable: 0,
+  };
+
+  for (const key of keys) {
+    counts[key.status] += 1;
+    const claudeAvailable =
+      key.claudeUsable === true &&
+      key.claudeCheckedAt !== null &&
+      key.claudeModel === claudeProbeModel;
+    if (!claudeAvailable) continue;
+
+    counts.claudeAvailable += 1;
+    if (
+      key.status === 'active' &&
+      key.creditsRemaining !== null &&
+      key.creditsRemaining > 5
+    ) {
+      counts.claudeRoutable += 1;
+    }
+  }
+
+  return counts;
+}
+
 export function DashboardScreen() {
   const { t } = useTranslation();
   const status = useServerStatus();
   const keys = useKeys();
+  const settings = useSettings();
   const toggle = useServerToggle();
   const recent = useRecentRequests(40);
 
   const counts = useMemo(() => {
-    const base: Record<KeyStatus, number> = {
-      active: 0,
-      cooling: 0,
-      dead: 0,
-      disabled: 0,
-    };
-    for (const key of keys.data ?? []) base[key.status] += 1;
-    return base;
-  }, [keys.data]);
+    if (keys.data === undefined || settings.data === undefined) return null;
+    return countKeys(keys.data, settings.data.claudeProbeModel);
+  }, [keys.data, settings.data]);
+  const countValue = (value: number | undefined) =>
+    counts === null || value === undefined ? '—' : String(value);
 
   /**
    * The point of `origin`/`errorKind` (CONTRACT.md v2): tell the user whether
@@ -83,6 +151,16 @@ export function DashboardScreen() {
 
     const count = (kind: ErrorKind) =>
       window.filter((l) => l.errorKind === kind).length;
+
+    if (count('unauthorized') > 0) {
+      return {
+        title: t('dashboard.banner.unauthorized.title'),
+        detail: t('dashboard.banner.unauthorized.detail', {
+          count: count('unauthorized'),
+        }),
+        tone: 'client',
+      };
+    }
 
     /**
      * Checked first, and on a threshold of one: a misconfigured client
@@ -311,31 +389,58 @@ export function DashboardScreen() {
         <section className="inset-group">
           <div className="flex divide-x divide-border/50 overflow-x-auto">
             <Metric
+              testId="dashboard-metric-total"
               label={t('dashboard.stat.total')}
-              value={String(status.data?.totalKeys ?? 0)}
+              value={countValue(counts?.total)}
               hint={t('dashboard.hint.inPool')}
             />
             <Metric
-              label={t('keyStatus.active.label')}
-              value={String(counts.active)}
+              testId="dashboard-metric-active"
+              label={t('dashboard.stat.poolActive')}
+              value={countValue(counts?.active)}
               tone="active"
               hint={t('dashboard.hint.inRotation')}
             />
             <Metric
+              testId="dashboard-metric-claude-available"
+              label={t('dashboard.stat.claudeAvailable')}
+              value={countValue(counts?.claudeAvailable)}
+              tone="active"
+              icon={<Claude.Color size={12} aria-hidden />}
+              hint={
+                settings.data === undefined
+                  ? undefined
+                  : t('dashboard.hint.claudeModel', {
+                      model: settings.data.claudeProbeModel,
+                    })
+              }
+            />
+            <Metric
+              testId="dashboard-metric-claude-routable"
+              label={t('dashboard.stat.claudeRoutable')}
+              value={countValue(counts?.claudeRoutable)}
+              tone="primary"
+              icon={<Claude.Color size={12} aria-hidden />}
+              hint={t('dashboard.hint.claudeRoutable')}
+            />
+            <Metric
+              testId="dashboard-metric-cooling"
               label={t('keyStatus.cooling.label')}
-              value={String(counts.cooling)}
+              value={countValue(counts?.cooling)}
               tone="cooling"
               hint={t('dashboard.hint.benched')}
             />
             <Metric
+              testId="dashboard-metric-dead"
               label={t('keyStatus.dead.label')}
-              value={String(counts.dead)}
+              value={countValue(counts?.dead)}
               tone="dead"
               hint={t('dashboard.hint.needsProbe')}
             />
             <Metric
+              testId="dashboard-metric-disabled"
               label={t('keyStatus.disabled.label')}
-              value={String(counts.disabled)}
+              value={countValue(counts?.disabled)}
               tone="disabled"
               hint={t('dashboard.hint.turnedOff')}
             />

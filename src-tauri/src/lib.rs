@@ -11,11 +11,11 @@ mod i18n;
 mod settings;
 mod state;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use orp_core::store::Store;
 use orp_core::Language;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WindowEvent};
 
@@ -33,7 +33,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_log::Builder::default().build())
+        .plugin(
+            tauri_plugin_log::Builder::default()
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
+                .build(),
+        )
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -46,6 +50,9 @@ pub fn run() {
             app.manage(shared.clone());
 
             build_tray(app.handle(), shared.settings().language)?;
+            // The main window starts visible, so Keypool should be present in
+            // the Dock. The menu-bar-only preference takes effect on close.
+            apply_dock_visibility(app.handle(), false);
 
             if autostart {
                 let handle = app.handle().clone();
@@ -69,7 +76,7 @@ pub fn run() {
             // because someone tidied their desktop. Quit is on the tray menu.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_main_window(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -82,6 +89,7 @@ pub fn run() {
             commands::keys_set_enabled,
             commands::keys_set_label,
             commands::keys_copy,
+            commands::keys_refresh_credits,
             commands::keys_probe,
             commands::settings_get,
             commands::models_list,
@@ -111,7 +119,19 @@ fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri
     let start = MenuItem::with_id(app, "start", t(lang, M::TrayStart), true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", t(lang, M::TrayStop), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", t(lang, M::TrayQuit), true, None::<&str>)?;
-    Menu::with_items(app, &[&open, &start, &stop, &quit])
+    let before_proxy_controls = PredefinedMenuItem::separator(app)?;
+    let before_quit = PredefinedMenuItem::separator(app)?;
+    Menu::with_items(
+        app,
+        &[
+            &open,
+            &before_proxy_controls,
+            &start,
+            &stop,
+            &before_quit,
+            &quit,
+        ],
+    )
 }
 
 /// Re-labels the existing tray after `settings_update` changes the language.
@@ -121,6 +141,34 @@ pub fn relabel_tray(app: &tauri::AppHandle, lang: Language) {
     }
 }
 
+/// Applies the macOS-only Dock preference without touching the tray icon.
+///
+/// The tray is deliberately built independently above: hiding the Dock must
+/// never strand the user without a way to re-open the hidden window or quit
+/// the proxy. On platforms without a Dock this remains a harmless persisted
+/// preference, so the cross-platform settings contract stays one shape.
+pub fn apply_dock_visibility(app: &tauri::AppHandle, hide_dock_icon: bool) {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = app.set_dock_visibility(!hide_dock_icon) {
+        tracing::warn!(error = %error, hide_dock_icon, "could not update Dock visibility");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, hide_dock_icon);
+}
+
+/// Makes the Dock reflect the current window state and persisted preference.
+/// A visible main window is a normal foreground app; only a hidden one becomes
+/// menu-bar-only when the corresponding setting is enabled.
+pub fn sync_dock_visibility(app: &tauri::AppHandle) {
+    let window_is_hidden = app
+        .get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .is_some_and(|visible| !visible);
+    let hide_dock_icon = app.state::<Arc<Shared>>().inner().settings().hide_dock_icon;
+    apply_dock_visibility(app, hide_dock_icon && window_is_hidden);
+}
+
 fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
     let menu = tray_menu(app, lang)?;
 
@@ -128,6 +176,8 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
         .icon(app.default_window_icon().unwrap().clone())
         .icon_as_template(true)
         .menu(&menu)
+        // Match native menu-bar apps: either click opens the action menu, whose
+        // first item brings Keypool back after its window was closed.
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
             let app = app.clone();
@@ -164,9 +214,37 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
+    // A visible, interactive window should behave like a normal macOS app and
+    // have a Dock icon. The menu-bar-only preference takes effect again once
+    // the user closes this window.
+    apply_dock_visibility(app, false);
+
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+    }
+}
+
+fn hide_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+
+    // The application may have started while its Dock item was still visible.
+    // Apply the persisted preference again after hiding the last window: this
+    // is the point where macOS can transition cleanly to a menu-bar-only app.
+    if app.state::<Arc<Shared>>().inner().settings().hide_dock_icon {
+        sync_dock_visibility(app);
+
+        // macOS intentionally ignores an immediate hide after the Dock was
+        // just restored, otherwise it can leave duplicate Dock items behind.
+        // Retry after that platform cooldown, but only if the window remained
+        // hidden and the user still wants menu-bar-only background mode.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            sync_dock_visibility(&app);
+        });
     }
 }

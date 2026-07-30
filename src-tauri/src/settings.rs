@@ -40,8 +40,32 @@ pub fn save(data_dir: &Path, cfg: &Config) -> Result<(), String> {
     std::fs::create_dir_all(data_dir).map_err(|e| t(lang, M::DataDirFailed(&e.to_string())))?;
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| t(lang, M::SettingsSerialiseFailed(&e.to_string())))?;
-    std::fs::write(settings_path(data_dir), json)
-        .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
+    let path = settings_path(data_dir);
+
+    // `settings.json` now contains the optional local proxy credential. Create
+    // and keep it owner-only on Unix rather than inheriting a permissive umask.
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))?;
+        file.write_all(json.as_bytes())
+            .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
+    }
+
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, json).map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
+    }
 }
 
 /// Applies a `Partial<Settings>` patch (CONTRACT.md §3.2 `settings_update`).
@@ -110,10 +134,25 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.upstream_base.trim_end_matches('/').ends_with("/v1") {
         return Err(t(lang, M::UpstreamBaseEndsInV1));
     }
+    if !is_valid_proxy_api_key(&cfg.proxy_api_key) {
+        return Err(t(lang, M::ProxyApiKeyInvalid));
+    }
     if !is_claude_model_id(&cfg.claude_probe_model) {
         return Err(t(lang, M::ClaudeProbeModelInvalid));
     }
     Ok(())
+}
+
+/// Header-safe subset shared with the frontend form. Blank explicitly means
+/// "authentication disabled"; configured credentials need enough entropy not
+/// to invite accidental weak values.
+fn is_valid_proxy_api_key(value: &str) -> bool {
+    value.is_empty()
+        || ((8..=128).contains(&value.len())
+            && value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+            }))
 }
 
 /// Rust-side guard for the same model-id shape the settings UI filters with:
@@ -200,7 +239,9 @@ mod tests {
         assert_eq!(cfg.port, 4242, "the user's own settings must survive");
         assert_eq!(cfg.retry_max, 5);
         assert_eq!(cfg.language, Language::ZhCn, "missing means the default");
+        assert_eq!(cfg.proxy_api_key, "", "missing auth means disabled");
         assert_eq!(cfg.claude_probe_model, orp_core::DEFAULT_CLAUDE_PROBE_MODEL);
+        assert!(!cfg.hide_dock_icon, "missing means the Dock stays visible");
     }
 
     #[test]
@@ -219,6 +260,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.claude_probe_model, "anthropic/claude-sonnet-4");
+    }
+
+    #[test]
+    fn proxy_api_key_round_trips_and_rejects_unsafe_values() {
+        let got = apply_patch(
+            &en(),
+            &serde_json::json!({ "proxyApiKey": "sk-kp-0123456789abcdef" }),
+        )
+        .unwrap();
+        assert_eq!(got.proxy_api_key, "sk-kp-0123456789abcdef");
+
+        for key in ["short", "contains space", "contains\nnewline"] {
+            let err = apply_patch(&en(), &serde_json::json!({ "proxyApiKey": key })).unwrap_err();
+            assert!(err.contains("proxyApiKey"), "{key:?}: {err}");
+        }
+
+        assert_eq!(
+            apply_patch(&got, &serde_json::json!({ "proxyApiKey": "" }))
+                .unwrap()
+                .proxy_api_key,
+            ""
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_file_with_proxy_key_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "keypool-settings-permissions-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cfg = Config {
+            proxy_api_key: "sk-kp-0123456789abcdef".into(),
+            ..Config::default()
+        };
+        save(&dir, &cfg).unwrap();
+
+        let path = settings_path(&dir);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(load(&dir).proxy_api_key, cfg.proxy_api_key);
+
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The 15 commands of CONTRACT.md §3.2.
+//! The 16 commands of CONTRACT.md §3.2.
 //!
 //! Every one returns `Result<T, String>` per §3.2's error convention: the string
 //! is a sentence shown straight to the user, never a Rust `Debug` dump. That is
@@ -19,7 +19,9 @@ use orp_core::Config;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::events::{EmitKeyObserver, EmitObserver, EV_SERVER_STATUS, EV_SETTINGS_UPDATED};
+use crate::events::{
+    EmitImportKeyObserver, EmitKeyObserver, EmitObserver, EV_SERVER_STATUS, EV_SETTINGS_UPDATED,
+};
 use crate::state::{Running, Shared};
 
 /// CONTRACT.md §3.2 wants a sentence, §3.2.0 wants it in the user's language.
@@ -67,6 +69,7 @@ pub async fn start(app: &AppHandle, shared: Arc<Shared>) -> Result<(), String> {
     }
 
     let config = shared.settings();
+    let refresh_interval_secs = config.probe_interval_secs.max(1);
     let handle = orp_core::proxy::spawn(
         config,
         shared.store.clone(),
@@ -89,6 +92,7 @@ pub async fn start(app: &AppHandle, shared: Arc<Shared>) -> Result<(), String> {
     *guard = Some(Running {
         handle,
         since: Instant::now(),
+        refresh_interval_secs,
     });
     Ok(())
 }
@@ -128,16 +132,20 @@ pub async fn keys_add_bulk(
     if !result.added.is_empty() {
         let config = shared.settings();
         let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
+        let progress = EmitImportKeyObserver::new(app.clone(), result.added.len());
+        progress.start();
         let prober = Prober::new(
             shared.store.clone(),
             http,
             Arc::new(config),
-            EmitKeyObserver::new(app.clone()),
+            progress.clone(),
         );
         // Best-effort: import already succeeded; an upstream outage must not
         // roll the bulk result back into an error for the user.
         let _ = prober.refresh_credits(Some(result.added.as_slice())).await;
+        progress.start_claude();
         let _ = prober.probe_claude(Some(result.added.as_slice())).await;
+        progress.complete();
         emit_status(&app, &shared);
     }
 
@@ -194,13 +202,36 @@ pub fn keys_set_label(
 pub fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(), String> {
     let lang = shared.settings().language;
     let secret = shared.store.key_secret(&id).map_err(|e| ui(&shared, e))?;
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| {
-        crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string()))
-    })?;
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
     clipboard
         .set_text(secret)
         .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
     Ok(())
+}
+
+/// Refresh OpenRouter balances without changing pool health or spending a
+/// Claude model request. Omitted ids means every key; an empty list means none.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn keys_refresh_credits(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    ids: Option<Vec<String>>,
+) -> Result<Vec<ApiKey>, String> {
+    let shared = shared.inner().clone();
+    let config = shared.settings();
+    let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
+    let prober = Prober::new(
+        shared.store.clone(),
+        http,
+        Arc::new(config),
+        EmitKeyObserver::new(app),
+    );
+
+    prober
+        .refresh_credits(ids.as_deref())
+        .await
+        .map_err(|e| ui(&shared, e))
 }
 
 /// `ids` omitted means every key; **`[]` means none** (CONTRACT.md §3.2).
@@ -280,10 +311,13 @@ pub async fn settings_update(
     crate::settings::save(&shared.data_dir, &next)?;
     *shared.settings.lock().unwrap() = next.clone();
 
-    // A port change cannot take effect on a listening socket, so restart if the
-    // server is up. Doing this silently is the least surprising behaviour: the
-    // user changed the port in order to use it.
-    if next.port != current.port && shared.server.lock().await.is_some() {
+    // These values are captured in the server's immutable AppState, so restart
+    // a running proxy to make either change effective immediately. Doing this
+    // silently is the least surprising behaviour: the user changed the port or
+    // access key in order to use it now, not after the next app launch.
+    let server_identity_changed =
+        next.port != current.port || next.proxy_api_key != current.proxy_api_key;
+    if server_identity_changed && shared.server.lock().await.is_some() {
         stop(&shared).await;
         start(&app, shared.clone()).await?;
     }
@@ -291,6 +325,12 @@ pub async fn settings_update(
     // The tray lives outside the webview, so it does not re-render with the UI.
     if next.language != current.language {
         crate::relabel_tray(&app, next.language);
+    }
+
+    // The close button already hides the window without stopping the proxy.
+    // Dock visibility follows both this preference and the window state.
+    if next.hide_dock_icon != current.hide_dock_icon {
+        crate::sync_dock_visibility(&app);
     }
 
     let _ = app.emit(EV_SETTINGS_UPDATED, &next);

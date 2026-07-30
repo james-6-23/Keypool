@@ -32,7 +32,12 @@ pub struct ApiKey {
     pub credits_total: Option<f64>,
     pub credits_used: Option<f64>,
     pub credits_remaining: Option<f64>,
+    /// Last successful credits refresh.
     pub credits_checked_at: Option<DateTime<Utc>>,
+    /// Most recent credits refresh failure; cleared by the next success.
+    pub credits_error: Option<String>,
+    /// Last credits refresh attempt, whether it succeeded or failed.
+    pub credits_attempted_at: Option<DateTime<Utc>>,
     /// Whether this key can complete a minimal Claude request through
     /// OpenRouter. Null until the dedicated model probe has run.
     pub claude_usable: Option<bool>,
@@ -57,6 +62,8 @@ pub struct ServerStatus {
     pub running: bool,
     pub port: u16,
     pub uptime_secs: u64,
+    /// The next scheduled background credits refresh. `None` while stopped.
+    pub next_refresh_at: Option<DateTime<Utc>>,
     pub total_keys: usize,
     pub active_keys: usize,
     pub last_error: Option<String>,
@@ -86,6 +93,9 @@ pub enum ErrorKind {
     /// body and the like). Distinct from `NoKeys` so that `None` unambiguously
     /// means success.
     BadRequest,
+    /// The local client omitted or supplied the wrong configured proxy access
+    /// key. Rejected before a pool key or the upstream is touched.
+    Unauthorized,
     /// The path/method is not one we serve at all.
     ///
     /// Base-URL confusion is the most likely misconfiguration for this proxy —
@@ -367,6 +377,7 @@ mod tests {
         assert_eq!(json_of(&ErrorKind::ConnectFailed), "\"connectFailed\"");
         assert_eq!(json_of(&ErrorKind::UpstreamStatus), "\"upstreamStatus\"");
         assert_eq!(json_of(&ErrorKind::BadRequest), "\"badRequest\"");
+        assert_eq!(json_of(&ErrorKind::Unauthorized), "\"unauthorized\"");
         assert_eq!(json_of(&ErrorKind::StreamTruncated), "\"streamTruncated\"");
         assert_eq!(json_of(&ErrorKind::NotRouted), "\"notRouted\"");
 

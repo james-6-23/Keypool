@@ -3,12 +3,47 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getIpc } from '@/lib/ipc';
 import type {
   ApiKey,
+  KeyImportProgress,
   RequestLog,
   RequestStarted,
   ServerStatus,
   Settings,
 } from '@/lib/ipc';
 import { queryKeys } from './useIpc';
+
+/**
+ * Tracks the count-only event stream emitted while newly imported keys receive
+ * their credit snapshot and Claude availability check. Mounted at the app root
+ * so navigation and dialog lifetime cannot interrupt the progress UI.
+ */
+export function useKeyImportProgress(): KeyImportProgress | null {
+  const [progress, setProgress] = useState<KeyImportProgress | null>(null);
+
+  useEffect(() => {
+    const ipc = getIpc();
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+
+    void ipc
+      .listen('keys:import-progress', (next) => {
+        setProgress((current) => {
+          if (next.phase !== 'complete') return next;
+          return current?.runId === next.runId ? null : current;
+        });
+      })
+      .then((un) => {
+        if (cancelled) un();
+        else unlisten = un;
+      });
+
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  return progress;
+}
 
 /**
  * Subscribes to the backend events (CONTRACT.md §3.3) and folds them into the
@@ -83,8 +118,8 @@ export type LiveRequest =
  *
  * CRITICAL (CONTRACT.md §3.3): `request:done` can arrive with NO preceding
  * `request:started`. `started` only fires once an upstream response head
- * exists, so all three proxy-origin failures — `noKeys`, `connectFailed`,
- * `badRequest` — emit `done` alone. An implementation that only completes
+ * exists, so proxy-origin failures such as `noKeys`, `connectFailed`,
+ * `badRequest`, and `unauthorized` emit `done` alone. An implementation that only completes
  * already-open rows would silently drop precisely the failures this app exists
  * to surface ("all your keys are dead", "cannot reach OpenRouter"). Hence the
  * insert-on-unknown-id branch below, which is load-bearing, not defensive.

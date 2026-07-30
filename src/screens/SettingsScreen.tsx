@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   useForm,
   Controller,
@@ -9,7 +9,16 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Claude } from '@lobehub/icons';
 import { toast } from 'sonner';
-import { Loader2, RefreshCw, RotateCcw, Save } from 'lucide-react';
+import {
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -30,6 +39,7 @@ import { cn } from '@/lib/utils';
 import type { Settings } from '@/lib/ipc';
 import { i18n, LANGUAGES, setLanguage, useTranslation } from '@/lib/i18n';
 import { CLAUDE_MODEL_ID_RE, filterClaudeModels } from '@/lib/openRouterModels';
+import { generateProxyApiKey, PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
 
 /**
  * A factory rather than a module constant: validation messages are the ones a
@@ -48,6 +58,10 @@ function makeSchema(t: (key: string) => string) {
       .trim()
       .min(1, t('settings.err.upstreamEmpty'))
       .url(t('settings.err.upstreamUrl')),
+    proxyApiKey: z
+      .string()
+      .trim()
+      .regex(PROXY_API_KEY_RE, t('settings.err.proxyApiKey')),
     rotation: z.literal('roundRobin'),
     retryMax: z
       .number({ message: t('settings.err.number') })
@@ -84,6 +98,7 @@ function makeSchema(t: (key: string) => string) {
       .trim()
       .regex(CLAUDE_MODEL_ID_RE, t('settings.err.claudeProbeModel')),
     autostartServer: z.boolean(),
+    hideDockIcon: z.boolean(),
     launchAtLogin: z.boolean(),
     language: z.enum(['zh-CN', 'en']),
   });
@@ -179,6 +194,97 @@ function NumberField({
           <span className="text-xs text-muted-foreground">{suffix}</span>
         )}
       </div>
+    </Field>
+  );
+}
+
+function ProxyApiKeyField({
+  control,
+  errors,
+}: {
+  control: Control<SettingsForm>;
+  errors: FieldErrors<SettingsForm>;
+}) {
+  const { t } = useTranslation();
+  const [revealed, setRevealed] = useState(false);
+
+  const copyProxyApiKey = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(t('settings.proxyApiKey.copied'));
+    } catch {
+      toast.error(t('settings.proxyApiKey.copyFailed'));
+    }
+  };
+
+  return (
+    <Field
+      label={t('settings.proxyApiKey.label')}
+      help={t('settings.proxyApiKey.help')}
+      htmlFor="proxyApiKey"
+      error={errors.proxyApiKey?.message}
+    >
+      <Controller
+        name="proxyApiKey"
+        control={control}
+        render={({ field }) => (
+          <div className="flex min-w-0 items-center gap-2">
+            <Input
+              id="proxyApiKey"
+              type={revealed ? 'text' : 'password'}
+              autoComplete="new-password"
+              className="min-w-0 flex-1 font-mono text-xs"
+              placeholder={t('settings.proxyApiKey.placeholder')}
+              aria-invalid={errors.proxyApiKey !== undefined}
+              {...field}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={
+                revealed
+                  ? t('settings.proxyApiKey.hide')
+                  : t('settings.proxyApiKey.show')
+              }
+              title={
+                revealed
+                  ? t('settings.proxyApiKey.hide')
+                  : t('settings.proxyApiKey.show')
+              }
+              onClick={() => setRevealed((value) => !value)}
+            >
+              {revealed ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={t('settings.proxyApiKey.copy')}
+              title={t('settings.proxyApiKey.copy')}
+              disabled={field.value.trim().length === 0}
+              onClick={() => void copyProxyApiKey(field.value)}
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                field.onChange(generateProxyApiKey());
+                setRevealed(true);
+              }}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {t('settings.proxyApiKey.generate')}
+            </Button>
+          </div>
+        )}
+      />
     </Field>
   );
 }
@@ -401,184 +507,210 @@ function renderForm({
           </header>
 
           <div className="inset-group">
-          <Field
-            label={t('settings.language.label')}
-            help={t('settings.language.help')}
-            htmlFor="language"
-          >
-            <Controller
-              name="language"
+            <Field
+              label={t('settings.language.label')}
+              help={t('settings.language.help')}
+              htmlFor="language"
+            >
+              <Controller
+                name="language"
+                control={control}
+                render={({ field }) => (
+                  <Select
+                    value={field.value}
+                    onValueChange={(v) => {
+                      const next = v as SettingsForm['language'];
+                      field.onChange(next);
+                      onLanguageChange(next);
+                    }}
+                  >
+                    <SelectTrigger
+                      id="language"
+                      className="w-full min-w-[12rem]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LANGUAGES.map((l) => (
+                        <SelectItem key={l.value} value={l.value}>
+                          {l.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </Field>
+
+            <NumberField
+              name="port"
               control={control}
-              render={({ field }) => (
-                <Select
-                  value={field.value}
-                  onValueChange={(v) => {
-                    const next = v as SettingsForm['language'];
-                    field.onChange(next);
-                    onLanguageChange(next);
-                  }}
-                >
-                  <SelectTrigger id="language" className="w-full min-w-[12rem]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {LANGUAGES.map((l) => (
-                      <SelectItem key={l.value} value={l.value}>
-                        {l.label}
+              errors={errors}
+              label={t('settings.port.label')}
+              help={t('settings.port.help')}
+            />
+
+            <ProxyApiKeyField control={control} errors={errors} />
+
+            <Field
+              label={t('settings.upstream.label')}
+              help={t('settings.upstream.help')}
+              htmlFor="upstreamBase"
+              error={errors.upstreamBase?.message}
+            >
+              <Controller
+                name="upstreamBase"
+                control={control}
+                render={({ field }) => (
+                  <Input
+                    id="upstreamBase"
+                    className="w-full min-w-0 font-mono text-xs"
+                    spellCheck={false}
+                    aria-invalid={errors.upstreamBase !== undefined}
+                    {...field}
+                  />
+                )}
+              />
+            </Field>
+
+            <ClaudeModelField
+              control={control}
+              errors={errors}
+              savedModel={savedModel}
+            />
+
+            <Field
+              label={t('settings.rotation.label')}
+              help={t('settings.rotation.help')}
+              htmlFor="rotation"
+            >
+              <Controller
+                name="rotation"
+                control={control}
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <SelectTrigger
+                      id="rotation"
+                      className="w-full min-w-[12rem]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="roundRobin">
+                        {t('settings.rotation.roundRobin')}
                       </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            />
-          </Field>
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </Field>
 
-          <NumberField
-            name="port"
-            control={control}
-            errors={errors}
-            label={t('settings.port.label')}
-            help={t('settings.port.help')}
-          />
-
-          <Field
-            label={t('settings.upstream.label')}
-            help={t('settings.upstream.help')}
-            htmlFor="upstreamBase"
-            error={errors.upstreamBase?.message}
-          >
-            <Controller
-              name="upstreamBase"
+            <NumberField
+              name="retryMax"
               control={control}
-              render={({ field }) => (
-                <Input
-                  id="upstreamBase"
-                  className="w-full min-w-0 font-mono text-xs"
-                  spellCheck={false}
-                  aria-invalid={errors.upstreamBase !== undefined}
-                  {...field}
-                />
-              )}
+              errors={errors}
+              label={t('settings.retryMax.label')}
+              help={t('settings.retryMax.help')}
+              suffix={t('settings.retryMax.suffix')}
             />
-          </Field>
 
-          <ClaudeModelField
-            control={control}
-            errors={errors}
-            savedModel={savedModel}
-          />
-
-          <Field
-            label={t('settings.rotation.label')}
-            help={t('settings.rotation.help')}
-            htmlFor="rotation"
-          >
-            <Controller
-              name="rotation"
+            <NumberField
+              name="retryBudgetSecs"
               control={control}
-              render={({ field }) => (
-                <Select value={field.value} onValueChange={field.onChange}>
-                  <SelectTrigger id="rotation" className="w-full min-w-[12rem]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="roundRobin">
-                      {t('settings.rotation.roundRobin')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
+              errors={errors}
+              label={t('settings.retryBudget.label')}
+              help={t('settings.retryBudget.help')}
+              suffix={t('settings.seconds')}
             />
-          </Field>
 
-          <NumberField
-            name="retryMax"
-            control={control}
-            errors={errors}
-            label={t('settings.retryMax.label')}
-            help={t('settings.retryMax.help')}
-            suffix={t('settings.retryMax.suffix')}
-          />
-
-          <NumberField
-            name="retryBudgetSecs"
-            control={control}
-            errors={errors}
-            label={t('settings.retryBudget.label')}
-            help={t('settings.retryBudget.help')}
-            suffix={t('settings.seconds')}
-          />
-
-          <NumberField
-            name="cooldownRateLimitSecs"
-            control={control}
-            errors={errors}
-            label={t('settings.cooldownRate.label')}
-            help={t('settings.cooldownRate.help')}
-            suffix={t('settings.seconds')}
-          />
-
-          <NumberField
-            name="cooldownServerErrorSecs"
-            control={control}
-            errors={errors}
-            label={t('settings.cooldownServer.label')}
-            help={t('settings.cooldownServer.help')}
-            suffix={t('settings.seconds')}
-          />
-
-          <NumberField
-            name="probeIntervalSecs"
-            control={control}
-            errors={errors}
-            label={t('settings.probe.label')}
-            help={t('settings.probe.help')}
-            suffix={t('settings.seconds')}
-          />
-
-          <NumberField
-            name="creditsConcurrency"
-            control={control}
-            errors={errors}
-            label={t('settings.creditsConcurrency.label')}
-            help={t('settings.creditsConcurrency.help')}
-          />
-
-          <Field
-            label={t('settings.autostart.label')}
-            help={t('settings.autostart.help')}
-            htmlFor="autostartServer"
-          >
-            <Controller
-              name="autostartServer"
+            <NumberField
+              name="cooldownRateLimitSecs"
               control={control}
-              render={({ field }) => (
-                <Switch
-                  id="autostartServer"
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              )}
+              errors={errors}
+              label={t('settings.cooldownRate.label')}
+              help={t('settings.cooldownRate.help')}
+              suffix={t('settings.seconds')}
             />
-          </Field>
 
-          <Field
-            label={t('settings.loginItem.label')}
-            help={t('settings.loginItem.help')}
-            htmlFor="launchAtLogin"
-          >
-            <Controller
-              name="launchAtLogin"
+            <NumberField
+              name="cooldownServerErrorSecs"
               control={control}
-              render={({ field }) => (
-                <Switch
-                  id="launchAtLogin"
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              )}
+              errors={errors}
+              label={t('settings.cooldownServer.label')}
+              help={t('settings.cooldownServer.help')}
+              suffix={t('settings.seconds')}
             />
-          </Field>
+
+            <NumberField
+              name="probeIntervalSecs"
+              control={control}
+              errors={errors}
+              label={t('settings.probe.label')}
+              help={t('settings.probe.help')}
+              suffix={t('settings.seconds')}
+            />
+
+            <NumberField
+              name="creditsConcurrency"
+              control={control}
+              errors={errors}
+              label={t('settings.creditsConcurrency.label')}
+              help={t('settings.creditsConcurrency.help')}
+            />
+
+            <Field
+              label={t('settings.autostart.label')}
+              help={t('settings.autostart.help')}
+              htmlFor="autostartServer"
+            >
+              <Controller
+                name="autostartServer"
+                control={control}
+                render={({ field }) => (
+                  <Switch
+                    id="autostartServer"
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                )}
+              />
+            </Field>
+
+            <Field
+              label={t('settings.menuBarOnly.label')}
+              help={t('settings.menuBarOnly.help')}
+              htmlFor="hideDockIcon"
+            >
+              <Controller
+                name="hideDockIcon"
+                control={control}
+                render={({ field }) => (
+                  <Switch
+                    id="hideDockIcon"
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                )}
+              />
+            </Field>
+
+            <Field
+              label={t('settings.loginItem.label')}
+              help={t('settings.loginItem.help')}
+              htmlFor="launchAtLogin"
+            >
+              <Controller
+                name="launchAtLogin"
+                control={control}
+                render={({ field }) => (
+                  <Switch
+                    id="launchAtLogin"
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                )}
+              />
+            </Field>
           </div>
         </div>
       </div>

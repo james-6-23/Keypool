@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -19,15 +19,22 @@ function renderScreen() {
 
 describe('SettingsScreen', () => {
   let ipc: IpcApi;
+  let originalClipboard: PropertyDescriptor | undefined;
 
   beforeEach(() => {
     setLanguage('en');
     ipc = createMockIpc({ liveEvents: false, latency: 0 });
     __setIpcForTests(ipc);
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   });
 
   afterEach(() => {
     __setIpcForTests(null);
+    if (originalClipboard === undefined) {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    } else {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    }
   });
 
   it('filters the OpenRouter catalogue to selectable Claude models', async () => {
@@ -60,5 +67,62 @@ describe('SettingsScreen', () => {
         'anthropic/claude-sonnet-4',
       );
     });
+  });
+
+  it('configures, hides, and reveals the local proxy access key', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+
+    const input = await screen.findByLabelText('Proxy access key');
+    expect(input).toHaveAttribute('type', 'password');
+    await user.type(input, 'sk-kp-0123456789abcdef');
+
+    await user.click(screen.getByRole('button', { name: 'Show access key' }));
+    expect(input).toHaveAttribute('type', 'text');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => {
+      expect((await ipc.settingsGet()).proxyApiKey).toBe(
+        'sk-kp-0123456789abcdef',
+      );
+    });
+  });
+
+  it('persists the menu-bar-only Dock preference', async () => {
+    const user = userEvent.setup();
+    renderScreen();
+
+    const toggle = await screen.findByRole('switch', {
+      name: 'Show only in the menu bar after closing',
+    });
+    expect(toggle).toHaveAttribute('data-state', 'unchecked');
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(async () => {
+      expect((await ipc.settingsGet()).hideDockIcon).toBe(true);
+    });
+  });
+
+  it('copies the current proxy access key and disables copy when it is blank', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    renderScreen();
+
+    const copy = await screen.findByRole('button', {
+      name: 'Copy access key',
+    });
+    expect(copy).toBeDisabled();
+
+    const input = screen.getByLabelText('Proxy access key');
+    await user.type(input, 'sk-kp-0123456789abcdef');
+    expect(copy).toBeEnabled();
+
+    await user.click(copy);
+    expect(writeText).toHaveBeenCalledWith('sk-kp-0123456789abcdef');
   });
 });

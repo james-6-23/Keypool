@@ -25,12 +25,14 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::proxy::KeyObserver;
 use crate::store::Store;
 use crate::types::{ApiKey, KeyStatus, OpenRouterModel};
-use crate::{Config, Result};
+use crate::{Config, Error, Result};
 
+#[derive(Clone)]
 pub struct Prober {
     store: Store,
     http: reqwest::Client,
@@ -122,12 +124,13 @@ impl Prober {
     }
 
     /// `GET /v1/credits` — same source of truth as the balance test script.
-    /// Failure is non-fatal; the UI keeps the previous snapshot (or null).
+    /// Failure is non-fatal; the UI keeps the previous snapshot (or null) and
+    /// stores this error as the most recent attempt.
     async fn fetch_credits(
         http: &reqwest::Client,
         upstream_base: &str,
         secret: &str,
-    ) -> Option<Credits> {
+    ) -> std::result::Result<Credits, String> {
         let url = format!("{}/v1/credits", upstream_base.trim_end_matches('/'));
         let resp = http
             .get(&url)
@@ -135,19 +138,30 @@ impl Prober {
             .header("accept", "application/json")
             .send()
             .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
+            .map_err(|error| format!("could not reach the upstream: {error}"))?;
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|error| format!("credits response ended unexpectedly: {error}"))?;
+        if !status.is_success() {
+            let detail = concise_error(&body)
+                .or_else(|| status.canonical_reason().map(str::to_string))
+                .unwrap_or_else(|| "upstream rejected the request".to_string());
+            return Err(format!("HTTP {}: {detail}", status.as_u16()));
         }
-        let body: Value = resp.json().await.ok()?;
+        let body: Value = serde_json::from_str(&body)
+            .map_err(|error| format!("invalid credits response: {error}"))?;
         // Response shape: { "data": { "total_credits": …, "total_usage": … } }
         // (or the same fields at the top level — be tolerant either way).
         let data = body.get("data").unwrap_or(&body);
         // A 2xx with an unexpected body is not a zero balance. Treat it as a
         // failed refresh so a previously valid snapshot is not wiped to 0.
-        let total = parse_f64_field(data.get("total_credits"))?;
-        let used = parse_f64_field(data.get("total_usage"))?;
-        Some(Credits {
+        let total = parse_f64_field(data.get("total_credits"))
+            .ok_or_else(|| "credits response is missing total_credits".to_string())?;
+        let used = parse_f64_field(data.get("total_usage"))
+            .ok_or_else(|| "credits response is missing total_usage".to_string())?;
+        Ok(Credits {
             total,
             used,
             remaining: total - used,
@@ -210,6 +224,54 @@ impl Prober {
                 .unwrap_or_else(|| "upstream rejected the request".to_string());
             (false, Some(format!("HTTP {}: {detail}", status.as_u16())))
         }
+    }
+
+    async fn refresh_one_credits(
+        store: Store,
+        observer: Arc<dyn KeyObserver>,
+        http: reqwest::Client,
+        upstream: String,
+        id: String,
+        secret: String,
+        permits: Arc<Semaphore>,
+    ) -> Result<ApiKey> {
+        let result = {
+            let _permit = permits
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
+            Self::fetch_credits(&http, &upstream, &secret).await
+        };
+        let updated = match result {
+            Ok(credits) => {
+                store.keys_set_credits(&id, credits.total, credits.used, credits.remaining)?
+            }
+            Err(error) => store.keys_set_credits_error(&id, &error)?,
+        };
+        observer.on_key_updated(updated.clone());
+        Ok(updated)
+    }
+
+    async fn probe_one_claude(
+        store: Store,
+        observer: Arc<dyn KeyObserver>,
+        http: reqwest::Client,
+        upstream: String,
+        model: String,
+        id: String,
+        secret: String,
+        permits: Arc<Semaphore>,
+    ) -> Result<ApiKey> {
+        let (usable, error) = {
+            let _permit = permits
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
+            Self::check_claude(&http, &upstream, &secret, &model).await
+        };
+        let updated = store.keys_set_claude_status(&id, &model, usable, error.as_deref())?;
+        observer.on_key_updated(updated.clone());
+        Ok(updated)
     }
 
     /// Fetch the upstream model catalogue without exposing a key to the UI.
@@ -293,18 +355,95 @@ impl Prober {
     /// The `keys_probe` command. `None` means every key.
     ///
     /// Liveness checks stay sequential (hammering `/v1/models` is how you
-    /// become rate limited). Credits and Claude checks run afterwards with
-    /// bounded parallelism.
+    /// become rate limited). As each liveness result arrives, that key enters
+    /// a bounded credits → Claude pipeline instead of waiting for the entire
+    /// liveness phase to finish first. One shared semaphore caps all upstream
+    /// work at `credits_concurrency`.
     pub async fn probe(&self, ids: Option<&[String]>) -> Result<Vec<ApiKey>> {
         let targets = self.store.keys_for_manual_probe(ids)?;
-        let base = Duration::from_secs(self.config.cooldown_server_error_secs);
-        let mut id_order = Vec::with_capacity(targets.len());
-        for (id, secret) in &targets {
-            self.probe_liveness(id, secret, base).await?;
-            id_order.push(id.clone());
+        if targets.is_empty() {
+            return Ok(Vec::new());
         }
-        self.refresh_credits(Some(id_order.as_slice())).await?;
-        self.probe_claude(Some(id_order.as_slice())).await
+
+        let base = Duration::from_secs(self.config.cooldown_server_error_secs);
+        let order: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let concurrency = self.config.credits_concurrency.max(1) as usize;
+        let permits = Arc::new(Semaphore::new(concurrency));
+        let store = self.store.clone();
+        let observer = self.observer.clone();
+        let http = self.http.clone();
+        let upstream = self.config.upstream_base.clone();
+        let model = self.config.claude_probe_model.clone();
+        let liveness_prober = self.clone();
+        let liveness_permits = permits.clone();
+
+        let results: Vec<Result<(String, ApiKey)>> = stream::iter(targets)
+            // `then` is intentionally sequential: only one liveness request is
+            // introduced at a time. `buffer_unordered` below keeps completed
+            // keys moving through their credits/Claude work concurrently.
+            .then(move |(id, secret)| {
+                let permits = liveness_permits.clone();
+                let prober = liveness_prober.clone();
+                async move {
+                    let permit = permits
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
+                    prober.probe_liveness(&id, &secret, base).await?;
+                    drop(permit);
+                    Ok::<(String, String), Error>((id, secret))
+                }
+            })
+            .map(|ready| {
+                let store = store.clone();
+                let observer = observer.clone();
+                let http = http.clone();
+                let upstream = upstream.clone();
+                let model = model.clone();
+                let permits = permits.clone();
+                async move {
+                    let (id, secret) = ready?;
+                    Self::refresh_one_credits(
+                        store.clone(),
+                        observer.clone(),
+                        http.clone(),
+                        upstream.clone(),
+                        id.clone(),
+                        secret.clone(),
+                        permits.clone(),
+                    )
+                    .await?;
+                    let updated = Self::probe_one_claude(
+                        store,
+                        observer,
+                        http,
+                        upstream,
+                        model,
+                        id.clone(),
+                        secret,
+                        permits,
+                    )
+                    .await?;
+                    Ok((id, updated))
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
+
+        let mut by_id = std::collections::HashMap::with_capacity(results.len());
+        for result in results {
+            let (id, key) = result?;
+            by_id.insert(id, key);
+        }
+
+        let mut out = Vec::with_capacity(order.len());
+        for id in order {
+            if let Some(key) = by_id.remove(&id) {
+                out.push(key);
+            }
+        }
+        Ok(out)
     }
 
     /// Fetch and store `/v1/credits` for the given keys **without** changing
@@ -313,8 +452,8 @@ impl Prober {
     ///
     /// Parallelism is capped by `Config::credits_concurrency` (default 10).
     /// `None` means every key; `Some(&[])` means none (same rule as `probe`).
-    /// Emits `key:updated` per successful snapshot so the UI paints as
-    /// balances arrive.
+    /// Emits `key:updated` after every completed attempt so the UI paints a new
+    /// snapshot or a refresh failure as soon as it arrives.
     pub async fn refresh_credits(&self, ids: Option<&[String]>) -> Result<Vec<ApiKey>> {
         let targets = self.store.keys_for_manual_probe(ids)?;
         if targets.is_empty() {
@@ -327,6 +466,7 @@ impl Prober {
         let observer = self.observer.clone();
         let http = self.http.clone();
         let upstream = self.config.upstream_base.clone();
+        let permits = Arc::new(Semaphore::new(concurrency));
 
         // buffer_unordered completes out of order; reassemble with `order`.
         let results: Vec<(String, Result<ApiKey>)> = stream::iter(targets)
@@ -335,20 +475,18 @@ impl Prober {
                 let observer = observer.clone();
                 let http = http.clone();
                 let upstream = upstream.clone();
+                let permits = permits.clone();
                 async move {
-                    let key = if let Some(c) = Self::fetch_credits(&http, &upstream, &secret).await
-                    {
-                        match store.keys_set_credits(&id, c.total, c.used, c.remaining) {
-                            Ok(updated) => {
-                                observer.on_key_updated(updated.clone());
-                                Ok(updated)
-                            }
-                            Err(e) => Err(e),
-                        }
-                    } else {
-                        // Credits call failed: keep null columns, still return the row.
-                        store.key_by_id(&id)
-                    };
+                    let key = Self::refresh_one_credits(
+                        store,
+                        observer,
+                        http,
+                        upstream,
+                        id.clone(),
+                        secret,
+                        permits,
+                    )
+                    .await;
                     (id, key)
                 }
             })
@@ -389,6 +527,7 @@ impl Prober {
         let http = self.http.clone();
         let upstream = self.config.upstream_base.clone();
         let model = self.config.claude_probe_model.clone();
+        let permits = Arc::new(Semaphore::new(concurrency));
 
         let results: Vec<Result<(String, ApiKey)>> = stream::iter(targets)
             .map(|(id, secret)| {
@@ -397,12 +536,19 @@ impl Prober {
                 let http = http.clone();
                 let upstream = upstream.clone();
                 let model = model.clone();
+                let permits = permits.clone();
                 async move {
-                    let (usable, error) =
-                        Self::check_claude(&http, &upstream, &secret, &model).await;
-                    let updated =
-                        store.keys_set_claude_status(&id, &model, usable, error.as_deref())?;
-                    observer.on_key_updated(updated.clone());
+                    let updated = Self::probe_one_claude(
+                        store,
+                        observer,
+                        http,
+                        upstream,
+                        model,
+                        id.clone(),
+                        secret,
+                        permits,
+                    )
+                    .await?;
                     Ok((id, updated))
                 }
             })

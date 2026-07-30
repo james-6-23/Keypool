@@ -55,6 +55,13 @@ pub enum Behavior {
     /// A canned response with an arbitrary status — covers both the happy
     /// non-streaming completion and the "return error code on demand" case.
     Json { status: u16, body: String },
+    /// A delayed JSON response, used to make overlapping probe stages
+    /// observable without relying on scheduler timing.
+    DelayedJson {
+        status: u16,
+        body: String,
+        delay: Duration,
+    },
     /// A real `text/event-stream`: each frame, then `data: [DONE]`.
     /// `gap` is slept *after* each frame, so frame 1 goes out immediately and
     /// the total response takes `frames.len() * gap`. That difference is what
@@ -209,6 +216,18 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
             body,
         ),
 
+        Behavior::DelayedJson {
+            status,
+            body,
+            delay,
+        } => {
+            tokio::time::sleep(delay).await;
+            json_response(
+                StatusCode::from_u16(status).expect("valid status in test"),
+                body,
+            )
+        }
+
         Behavior::Sse { frames, gap } => {
             // Owned by the generator below, so it is dropped exactly when the
             // stream is.
@@ -272,12 +291,22 @@ pub async fn start_proxy_observed(
     upstream_base: &str,
     keys: Arc<dyn KeySource>,
 ) -> (String, Arc<RecordingObserver>) {
+    start_proxy_observed_with_config(upstream_base, keys, Config::default()).await
+}
+
+/// As [`start_proxy_observed`], with authentication/retry settings under the
+/// test's control.
+pub async fn start_proxy_observed_with_config(
+    upstream_base: &str,
+    keys: Arc<dyn KeySource>,
+    config: Config,
+) -> (String, Arc<RecordingObserver>) {
     let config = Config {
         // `port` is ignored: we bind the listener ourselves so the OS can pick
         // a free one. Only `upstream_base` matters to the forwarding core.
         port: 0,
         upstream_base: upstream_base.to_string(),
-        ..Config::default()
+        ..config
     };
     let observer = RecordingObserver::new();
     let state = AppState::build(config, keys, observer.clone()).expect("build AppState");

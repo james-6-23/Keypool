@@ -6,9 +6,11 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Copy,
   Loader2,
   Power,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -29,11 +31,20 @@ import {
   useCopyKey,
   useDeleteKeys,
   useKeys,
-  useProbeKeys,
+  useRefreshKeyCredits,
+  useServerStatus,
+  useSettings,
   useSetKeyEnabled,
   useSetKeyLabel,
 } from '@/hooks/useIpc';
-import { cn, formatRelative } from '@/lib/utils';
+import { useKeyProbeTask, type ProbeSource } from '@/hooks/useKeyProbeTask';
+import {
+  cn,
+  formatClock,
+  formatDateTime,
+  formatRelative,
+  secondsUntil,
+} from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
 import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
@@ -50,6 +61,15 @@ const STATUS_FILTERS = [
 ] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 
+const CLAUDE_FILTERS = [
+  'all',
+  'available',
+  'unavailable',
+  'stale',
+  'unchecked',
+] as const;
+type ClaudeFilter = (typeof CLAUDE_FILTERS)[number];
+
 /** Sort options shown in the toolbar (value is stable; labels come from i18n). */
 const SORT_OPTIONS = [
   'default',
@@ -58,12 +78,21 @@ const SORT_OPTIONS = [
   'used-desc',
   'total-desc',
   'status',
+  'claude',
   'fails-desc',
   'lastUsed-desc',
   'label-asc',
   'key-asc',
 ] as const;
 type SortOption = (typeof SORT_OPTIONS)[number];
+type ClaudeProbeState =
+  'checking' | 'available' | 'unavailable' | 'stale' | 'unchecked';
+type PersistedClaudeProbeState = Exclude<ClaudeProbeState, 'checking'>;
+type CreditsRefreshSource = 'all' | 'selection' | 'row';
+type CreditsRefreshBatch = {
+  source: Exclude<CreditsRefreshSource, 'row'>;
+  total: number;
+};
 
 /** Presentation-only: sort preference lives in localStorage, not Settings. */
 const SORT_STORAGE_KEY = 'keypool:keys-sort';
@@ -97,6 +126,24 @@ const STATUS_RANK: Record<KeyStatus, number> = {
   disabled: 3,
 };
 
+const CLAUDE_STATUS_RANK: Record<PersistedClaudeProbeState, number> = {
+  available: 0,
+  stale: 1,
+  unchecked: 2,
+  unavailable: 3,
+};
+
+function persistedClaudeProbeState(
+  apiKey: ApiKey,
+  probeModel: string,
+): PersistedClaudeProbeState {
+  const hasResult =
+    apiKey.claudeUsable !== null && apiKey.claudeCheckedAt !== null;
+  if (!hasResult) return 'unchecked';
+  if (apiKey.claudeModel !== probeModel) return 'stale';
+  return apiKey.claudeUsable ? 'available' : 'unavailable';
+}
+
 /** Column widths shared by the header and the virtualized rows. */
 const COLS =
   'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_4.25rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
@@ -113,7 +160,11 @@ function compareNullableNumber(
   return (a - b) * dir;
 }
 
-function sortKeys(list: ApiKey[], sort: SortOption): ApiKey[] {
+function sortKeys(
+  list: ApiKey[],
+  sort: SortOption,
+  claudeProbeModel: string,
+): ApiKey[] {
   if (sort === 'default') return list;
   const out = [...list];
   out.sort((a, b) => {
@@ -132,6 +183,11 @@ function sortKeys(list: ApiKey[], sort: SortOption): ApiKey[] {
         return compareNullableNumber(a.creditsTotal, b.creditsTotal, -1);
       case 'status':
         return STATUS_RANK[a.status] - STATUS_RANK[b.status];
+      case 'claude':
+        return (
+          CLAUDE_STATUS_RANK[persistedClaudeProbeState(a, claudeProbeModel)] -
+          CLAUDE_STATUS_RANK[persistedClaudeProbeState(b, claudeProbeModel)]
+        );
       case 'fails-desc':
         return b.consecutiveFailures - a.consecutiveFailures;
       case 'lastUsed-desc': {
@@ -150,39 +206,150 @@ function sortKeys(list: ApiKey[], sort: SortOption): ApiKey[] {
   return out;
 }
 
+function formatRefreshCountdown(totalSecs: number): string {
+  const secs = Math.max(0, Math.ceil(totalSecs));
+  const hours = Math.floor(secs / 3600);
+  const minutes = Math.floor((secs % 3600) / 60);
+  const seconds = secs % 60;
+  const paddedMinutes = String(minutes).padStart(2, '0');
+  const paddedSeconds = String(seconds).padStart(2, '0');
+  return hours > 0
+    ? `${hours}:${paddedMinutes}:${paddedSeconds}`
+    : `${minutes}:${paddedSeconds}`;
+}
+
+function RefreshSchedule({
+  nextRefreshAt,
+}: {
+  nextRefreshAt: string | null | undefined;
+}) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (nextRefreshAt === undefined) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [nextRefreshAt]);
+
+  if (nextRefreshAt === undefined) return null;
+
+  if (nextRefreshAt === null) {
+    return (
+      <span
+        className="flex shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-muted/35 px-2.5 py-1 text-2xs text-muted-foreground"
+        data-testid="credit-refresh-schedule"
+      >
+        <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+        {t('keys.refreshPaused')}
+      </span>
+    );
+  }
+
+  const countdown = formatRefreshCountdown(secondsUntil(nextRefreshAt, now));
+  const time = formatClock(nextRefreshAt);
+  const label = t('keys.nextRefreshAria', {
+    countdown,
+    time: formatDateTime(nextRefreshAt),
+  });
+
+  return (
+    <span
+      className="flex shrink-0 items-center gap-1.5 rounded-full border border-primary/15 bg-primary/[0.04] px-2.5 py-1 text-2xs text-foreground/75"
+      data-testid="credit-refresh-schedule"
+      aria-label={label}
+      title={label}
+    >
+      <RefreshCw className="h-3.5 w-3.5 text-primary" aria-hidden />
+      <span className="text-muted-foreground">{t('keys.nextRefresh')}</span>
+      <span className="tabular font-semibold text-foreground">{countdown}</span>
+      <span className="tabular text-muted-foreground">· {time}</span>
+    </span>
+  );
+}
+
 export function KeysScreen() {
   const { t } = useTranslation();
   const keys = useKeys();
+  const serverStatus = useServerStatus();
+  const settings = useSettings();
   const setEnabled = useSetKeyEnabled();
   const setLabel = useSetKeyLabel();
-  const probe = useProbeKeys();
+  const {
+    run: probeRun,
+    progress: probeProgress,
+    isBusy: isProbeBusy,
+    runProbe,
+  } = useKeyProbeTask();
   const remove = useDeleteKeys();
   const copyKey = useCopyKey();
+  const refreshCredits = useRefreshKeyCredits();
+  const [refreshingCreditIds, setRefreshingCreditIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const refreshingCreditIdsRef = useRef<Set<string>>(new Set());
+  const [creditsRefreshBatch, setCreditsRefreshBatch] =
+    useState<CreditsRefreshBatch | null>(null);
+  const isCreditsRefreshBusy = refreshingCreditIds.size > 0;
+  const isDisplayOrderFrozen = isProbeBusy || isCreditsRefreshBusy;
+  const claudeProbeModel =
+    settings.data?.claudeProbeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [claudeFilter, setClaudeFilter] = useState<ClaudeFilter>('all');
   const [sort, setSort] = useState<SortOption>(() => loadSavedSort());
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [probing, setProbing] = useState<Set<string>>(new Set());
   /** Ids from the last import, highlighted briefly so they are findable. */
   const [justImported, setJustImported] = useState<Set<string>>(new Set());
   const [editingLabel, setEditingLabel] = useState<string | null>(null);
+  const [stableDisplayOrder, setStableDisplayOrder] = useState<string[] | null>(
+    null,
+  );
 
   const parentRef = useRef<HTMLDivElement>(null);
 
-  const filtered = useMemo(() => {
+  const liveFiltered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const base = (keys.data ?? []).filter((key) => {
       if (statusFilter !== 'all' && key.status !== statusFilter) return false;
+      if (
+        claudeFilter !== 'all' &&
+        persistedClaudeProbeState(key, claudeProbeModel) !== claudeFilter
+      ) {
+        return false;
+      }
       if (needle === '') return true;
       return (
         key.keyMasked.toLowerCase().includes(needle) ||
         key.label.toLowerCase().includes(needle)
       );
     });
-    return sortKeys(base, sort);
-  }, [keys.data, statusFilter, search, sort]);
+    return sortKeys(base, sort, claudeProbeModel);
+  }, [keys.data, statusFilter, claudeFilter, search, sort, claudeProbeModel]);
+
+  // Keep rows in place while probe or balance updates stream in. Without this,
+  // a sorted or Claude-filtered view can move (or remove) the row the user is
+  // watching before the operation's final state becomes visible.
+  const filtered = useMemo(() => {
+    if (stableDisplayOrder === null) return liveFiltered;
+    const latest = new Map((keys.data ?? []).map((key) => [key.id, key]));
+    return stableDisplayOrder
+      .map((id) => latest.get(id))
+      .filter((key): key is ApiKey => key !== undefined);
+  }, [keys.data, liveFiltered, stableDisplayOrder]);
+
+  useEffect(() => {
+    if (isDisplayOrderFrozen) {
+      setStableDisplayOrder(
+        (current) => current ?? liveFiltered.map((key) => key.id),
+      );
+    } else {
+      setStableDisplayOrder(null);
+    }
+  }, [isDisplayOrderFrozen, liveFiltered]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
@@ -195,7 +362,7 @@ export function KeysScreen() {
   // Reset to first page when the filtered set changes shape.
   useEffect(() => {
     setPage(0);
-  }, [statusFilter, search, sort]);
+  }, [statusFilter, claudeFilter, search, sort]);
 
   useEffect(() => {
     if (page > pageCount - 1) setPage(Math.max(0, pageCount - 1));
@@ -262,24 +429,6 @@ export function KeysScreen() {
     });
   };
 
-  const runProbe = (ids: string[]) => {
-    setProbing(new Set(ids));
-    probe.mutate(ids, {
-      onSuccess: (updated) => {
-        const active = updated.filter((k) => k.status === 'active').length;
-        const claude = updated.filter((k) => k.claudeUsable === true).length;
-        toast.success(t('keys.toast.probed', { count: updated.length }), {
-          description: t('keys.toast.probedHint', { active, claude }),
-        });
-      },
-      onError: (error: Error) =>
-        toast.error(t('keys.toast.probeFailed'), {
-          description: error.message,
-        }),
-      onSettled: () => setProbing(new Set()),
-    });
-  };
-
   const runDelete = (ids: string[]) => {
     remove.mutate(ids, {
       onSuccess: () => {
@@ -316,34 +465,137 @@ export function KeysScreen() {
     });
   };
 
+  const startProbe = (ids: string[], source: ProbeSource) => {
+    setStableDisplayOrder(liveFiltered.map((key) => key.id));
+    runProbe(ids, source);
+  };
+
+  const refreshKeyCredits = async (
+    ids: string[],
+    source: CreditsRefreshSource,
+  ) => {
+    const targetIds = [...new Set(ids)].filter(
+      (id) => !refreshingCreditIdsRef.current.has(id),
+    );
+    if (targetIds.length === 0) return;
+    // Batch actions are serialized. Row actions can still refresh unrelated
+    // keys independently without changing the state of other rows.
+    if (source !== 'row' && refreshingCreditIdsRef.current.size > 0) return;
+
+    const pending = new Set(refreshingCreditIdsRef.current);
+    for (const id of targetIds) pending.add(id);
+    refreshingCreditIdsRef.current = pending;
+    setRefreshingCreditIds(pending);
+    if (source !== 'row') {
+      setCreditsRefreshBatch({ source, total: targetIds.length });
+    }
+    setStableDisplayOrder(liveFiltered.map((key) => key.id));
+
+    try {
+      const updated = await refreshCredits.mutateAsync(targetIds);
+      const failed =
+        updated.filter((key) => key.creditsError !== null).length +
+        Math.max(0, targetIds.length - updated.length);
+
+      if (source === 'row') {
+        const result = updated[0];
+        if (result === undefined || result.creditsError !== null) {
+          toast.error(t('keys.toast.creditsRefreshFailed'), {
+            description: result?.creditsError ?? undefined,
+          });
+          return;
+        }
+        toast.success(t('keys.toast.creditsRefreshed'));
+      } else if (failed === 0) {
+        toast.success(
+          t('keys.toast.creditsBatchRefreshed', { count: updated.length }),
+        );
+      } else {
+        toast.warning(t('keys.toast.creditsBatchPartial'), {
+          description: t('keys.toast.creditsBatchPartialHint', {
+            success: targetIds.length - failed,
+            failed,
+          }),
+        });
+      }
+    } catch (error) {
+      toast.error(t('keys.toast.creditsRefreshFailed'), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      const remaining = new Set(refreshingCreditIdsRef.current);
+      for (const id of targetIds) remaining.delete(id);
+      refreshingCreditIdsRef.current = remaining;
+      setRefreshingCreditIds(remaining);
+      if (source !== 'row') setCreditsRefreshBatch(null);
+    }
+  };
+
   const rangeStart = filtered.length === 0 ? 0 : safePage * PAGE_SIZE + 1;
   const rangeEnd = Math.min((safePage + 1) * PAGE_SIZE, filtered.length);
   const selectedCount = [...selected].filter((id) =>
     filteredIds.includes(id),
   ).length;
+  const probeProgressLabel =
+    probeProgress === null
+      ? null
+      : t('keys.probeProgress', {
+          completed: probeProgress.completed,
+          total: probeProgress.total,
+        });
+  const hasActiveFilter =
+    statusFilter !== 'all' ||
+    claudeFilter !== 'all' ||
+    search.trim().length > 0;
+  const claudeProbeModelLabel = t('keys.claude.probeModelAria', {
+    model: claudeProbeModel,
+  });
 
   return (
     <div className="flex h-full flex-col">
       <div className="shrink-0 border-b border-border/50 px-5 pb-3 pt-5">
-        <h1 className="page-title flex items-center gap-2">
-          <span
-            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#6566F1]/10 text-[#6566F1]"
-            aria-hidden
-          >
-            <OpenRouter size={17} />
-          </span>
-          {t('app.nav.keys')}
-        </h1>
-        <p className="page-subtitle">
-          {t('keys.countOf', {
-            shown: filtered.length,
-            total: keys.data?.length ?? 0,
-          })}
-        </p>
+        <div className="flex items-end justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="page-title flex items-center gap-2">
+              <span
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#6566F1]/10 text-[#6566F1]"
+                aria-hidden
+              >
+                <OpenRouter size={17} />
+              </span>
+              {t('app.nav.keys')}
+            </h1>
+            <p className="page-subtitle">
+              {t('keys.countOf', {
+                shown: filtered.length,
+                total: keys.data?.length ?? 0,
+              })}
+            </p>
+          </div>
+
+          <div className="mb-0.5 flex min-w-0 shrink-0 items-center gap-2">
+            <RefreshSchedule nextRefreshAt={serverStatus.data?.nextRefreshAt} />
+            <span
+              className="flex max-w-[24rem] shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 shadow-soft"
+              aria-label={claudeProbeModelLabel}
+              title={claudeProbeModelLabel}
+            >
+              <Claude.Color size={14} aria-hidden />
+              <span className="truncate font-mono text-2xs font-medium text-foreground/75">
+                {claudeProbeModel}
+              </span>
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Toolbar */}
       <div className="toolbar">
+        {probeProgressLabel !== null && (
+          <span className="sr-only" role="status" aria-live="polite">
+            {probeProgressLabel}
+          </span>
+        )}
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -351,14 +603,16 @@ export function KeysScreen() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('keys.searchPlaceholder')}
             aria-label={t('keys.searchAria')}
+            disabled={isProbeBusy}
             className="h-8 w-56 rounded-full border-border/60 bg-card pl-8 shadow-none"
           />
           {search !== '' && (
             <button
               type="button"
               onClick={() => setSearch('')}
+              disabled={isProbeBusy}
               aria-label={t('keys.clearSearchAria')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-40"
             >
               <X className="h-3 w-3" />
             </button>
@@ -368,6 +622,7 @@ export function KeysScreen() {
         <Select
           value={statusFilter}
           onValueChange={(v) => setStatusFilter(v as StatusFilter)}
+          disabled={isProbeBusy}
         >
           <SelectTrigger
             className="w-32 rounded-full border-border/60 bg-card shadow-none"
@@ -387,7 +642,30 @@ export function KeysScreen() {
         </Select>
 
         <Select
+          value={claudeFilter}
+          onValueChange={(value) => setClaudeFilter(value as ClaudeFilter)}
+          disabled={isProbeBusy}
+        >
+          <SelectTrigger
+            className="w-36 rounded-full border-border/60 bg-card shadow-none"
+            aria-label={t('keys.claudeFilterAria')}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CLAUDE_FILTERS.map((value) => (
+              <SelectItem key={value} value={value}>
+                {value === 'all'
+                  ? t('keys.claudeFilterAll')
+                  : t(`keys.claude.${value}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
           value={sort}
+          disabled={isProbeBusy}
           onValueChange={(v) => {
             const next = v as SortOption;
             setSort(next);
@@ -413,15 +691,44 @@ export function KeysScreen() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => runProbe(filteredIds)}
-            disabled={probe.isPending || filteredIds.length === 0}
+            onClick={() => void refreshKeyCredits(filteredIds, 'all')}
+            disabled={
+              isProbeBusy || isCreditsRefreshBusy || filteredIds.length === 0
+            }
           >
-            {probe.isPending && selectedCount === 0 ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {creditsRefreshBatch?.source === 'all' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            {creditsRefreshBatch?.source === 'all'
+              ? t('keys.refreshingCredits', {
+                  count: creditsRefreshBatch.total,
+                })
+              : hasActiveFilter
+                ? t('keys.refreshFilteredCredits', {
+                    count: filteredIds.length,
+                  })
+                : t('keys.refreshAllCredits')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => startProbe(filteredIds, 'all')}
+            disabled={
+              isProbeBusy || isCreditsRefreshBusy || filteredIds.length === 0
+            }
+          >
+            {probeRun?.source === 'all' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Activity className="h-3.5 w-3.5" />
             )}
-            {t('keys.probeAll')}
+            {probeRun?.source === 'all'
+              ? probeProgressLabel
+              : hasActiveFilter
+                ? t('keys.probeFiltered', { count: filteredIds.length })
+                : t('keys.probeAll')}
           </Button>
           <BulkImportDialog
             onImported={(ids) => setJustImported(new Set(ids))}
@@ -439,12 +746,43 @@ export function KeysScreen() {
             variant="outline"
             size="xs"
             onClick={() =>
-              runProbe([...selected].filter((id) => filteredIds.includes(id)))
+              startProbe(
+                [...selected].filter((id) => filteredIds.includes(id)),
+                'selection',
+              )
             }
-            disabled={probe.isPending}
+            disabled={isProbeBusy || isCreditsRefreshBusy}
           >
-            <Activity className="h-3 w-3" />
-            {t('keys.probe')}
+            {probeRun?.source === 'selection' ? (
+              <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Activity className="h-3 w-3" />
+            )}
+            {probeRun?.source === 'selection'
+              ? probeProgressLabel
+              : t('keys.probe')}
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              void refreshKeyCredits(
+                [...selected].filter((id) => filteredIds.includes(id)),
+                'selection',
+              )
+            }
+            disabled={isProbeBusy || isCreditsRefreshBusy}
+          >
+            {creditsRefreshBatch?.source === 'selection' ? (
+              <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <RefreshCw className="h-3 w-3" />
+            )}
+            {creditsRefreshBatch?.source === 'selection'
+              ? t('keys.refreshingCredits', {
+                  count: creditsRefreshBatch.total,
+                })
+              : t('keys.refreshSelectedCredits')}
           </Button>
           <Button
             variant="destructive"
@@ -452,7 +790,7 @@ export function KeysScreen() {
             onClick={() =>
               runDelete([...selected].filter((id) => filteredIds.includes(id)))
             }
-            disabled={remove.isPending}
+            disabled={remove.isPending || isProbeBusy || isCreditsRefreshBusy}
           >
             <Trash2 className="h-3 w-3" />
             {t('keys.delete')}
@@ -461,6 +799,7 @@ export function KeysScreen() {
             variant="ghost"
             size="xs"
             onClick={() => setSelected(new Set())}
+            disabled={isProbeBusy}
           >
             {t('keys.clear')}
           </Button>
@@ -479,7 +818,7 @@ export function KeysScreen() {
           indeterminate={selectedOnPage.length > 0 && !allPageSelected}
           onCheckedChange={toggleAllPage}
           aria-label={t('keys.selectAllAria')}
-          disabled={pageIds.length === 0}
+          disabled={pageIds.length === 0 || isProbeBusy}
         />
         <span>Key</span>
         <span>{t('keys.col.label')}</span>
@@ -528,7 +867,8 @@ export function KeysScreen() {
               const key = pageItems[virtualRow.index];
               if (!key) return null;
               const isSelected = selected.has(key.id);
-              const isProbing = probing.has(key.id);
+              const isProbing = probeRun?.pendingIds.has(key.id) ?? false;
+              const isRefreshingCredits = refreshingCreditIds.has(key.id);
               const isNew = justImported.has(key.id);
               return (
                 <div
@@ -549,6 +889,7 @@ export function KeysScreen() {
                     checked={isSelected}
                     onCheckedChange={() => toggleOne(key.id)}
                     aria-label={`Select ${key.keyMasked}`}
+                    disabled={isProbeBusy || isRefreshingCredits}
                   />
 
                   <span className="flex min-w-0 items-center gap-1">
@@ -621,12 +962,18 @@ export function KeysScreen() {
                     />
                   </span>
 
-                  <ClaudeStatusCell apiKey={key} />
+                  <ClaudeStatusCell
+                    apiKey={key}
+                    isProbing={isProbing}
+                    probeModel={claudeProbeModel}
+                  />
 
                   <CreditsCell
                     value={key.creditsRemaining}
                     emphasize
                     checkedAt={key.creditsCheckedAt}
+                    error={key.creditsError}
+                    attemptedAt={key.creditsAttemptedAt}
                   />
                   <CreditsCell value={key.creditsUsed} />
                   <CreditsCell value={key.creditsTotal} />
@@ -665,6 +1012,11 @@ export function KeysScreen() {
                           : t('keys.disableKey')
                       }
                       onClick={() => toggleEnabled(key)}
+                      disabled={
+                        isProbeBusy ||
+                        isRefreshingCredits ||
+                        setEnabled.isPending
+                      }
                     >
                       <Power
                         className={cn(
@@ -677,12 +1029,24 @@ export function KeysScreen() {
                     </RowAction>
 
                     <RowAction
+                      label={t('keys.refreshCredits')}
+                      onClick={() => void refreshKeyCredits([key.id], 'row')}
+                      disabled={isProbeBusy || isRefreshingCredits}
+                    >
+                      {isRefreshingCredits ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary motion-reduce:animate-none" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5 text-primary" />
+                      )}
+                    </RowAction>
+
+                    <RowAction
                       label={t('keys.probeThis')}
-                      onClick={() => runProbe([key.id])}
-                      disabled={isProbing}
+                      onClick={() => startProbe([key.id], 'row')}
+                      disabled={isProbeBusy || isRefreshingCredits}
                     >
                       {isProbing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                       ) : (
                         <Activity className="h-3.5 w-3.5" />
                       )}
@@ -691,6 +1055,9 @@ export function KeysScreen() {
                     <RowAction
                       label={t('keys.deleteKey')}
                       onClick={() => runDelete([key.id])}
+                      disabled={
+                        isProbeBusy || isRefreshingCredits || remove.isPending
+                      }
                       destructive
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -738,28 +1105,40 @@ export function KeysScreen() {
   );
 }
 
-function ClaudeStatusCell({ apiKey }: { apiKey: ApiKey }) {
+function ClaudeStatusCell({
+  apiKey,
+  isProbing,
+  probeModel,
+}: {
+  apiKey: ApiKey;
+  isProbing: boolean;
+  probeModel: string;
+}) {
   const { t } = useTranslation();
-  const state =
-    apiKey.claudeUsable === null
-      ? 'unchecked'
-      : apiKey.claudeUsable
-        ? 'available'
-        : 'unavailable';
+  const state: ClaudeProbeState = isProbing
+    ? 'checking'
+    : persistedClaudeProbeState(apiKey, probeModel);
   const label = t(`keys.claude.${state}`);
-  const checkedModel = apiKey.claudeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
-  const title =
-    apiKey.claudeCheckedAt === null
+  const checkedModel = apiKey.claudeModel ?? t('keys.claude.unknownModel');
+  const title = isProbing
+    ? t('keys.claude.checkingHelp', { model: probeModel })
+    : apiKey.claudeCheckedAt === null
       ? t('keys.claude.uncheckedHelp')
-      : [
-          t('keys.claude.checkedHelp', {
-            model: checkedModel,
+      : state === 'stale'
+        ? t('keys.claude.staleHelp', {
+            checkedModel,
+            currentModel: probeModel,
             time: new Date(apiKey.claudeCheckedAt).toLocaleString(),
-          }),
-          apiKey.claudeError,
-        ]
-          .filter(Boolean)
-          .join('\n');
+          })
+        : [
+            t('keys.claude.checkedHelp', {
+              model: checkedModel,
+              time: new Date(apiKey.claudeCheckedAt).toLocaleString(),
+            }),
+            apiKey.claudeError,
+          ]
+            .filter(Boolean)
+            .join('\n');
 
   return (
     <span
@@ -771,18 +1150,28 @@ function ClaudeStatusCell({ apiKey }: { apiKey: ApiKey }) {
           'border-status-active/20 bg-status-active/10 text-status-active',
         state === 'unavailable' &&
           'border-status-dead/20 bg-status-dead/10 text-status-dead',
+        state === 'checking' && 'border-primary/20 bg-primary/10 text-primary',
+        state === 'stale' &&
+          'border-status-cooling/25 bg-status-cooling/10 text-status-cooling',
         state === 'unchecked' &&
           'border-border/60 bg-muted/40 text-muted-foreground',
       )}
     >
-      <Claude.Color
-        size={12}
-        aria-hidden
-        className={cn(
-          'shrink-0',
-          state === 'unchecked' && 'grayscale opacity-50',
-        )}
-      />
+      {state === 'checking' ? (
+        <Loader2
+          className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
+          aria-hidden
+        />
+      ) : (
+        <Claude.Color
+          size={12}
+          aria-hidden
+          className={cn(
+            'shrink-0',
+            state === 'unchecked' && 'grayscale opacity-50',
+          )}
+        />
+      )}
       <span className="truncate">{label}</span>
     </span>
   );
@@ -793,30 +1182,66 @@ function CreditsCell({
   value,
   emphasize = false,
   checkedAt = null,
+  error = null,
+  attemptedAt = null,
 }: {
   value: number | null;
   emphasize?: boolean;
   checkedAt?: string | null;
+  error?: string | null;
+  attemptedAt?: string | null;
 }) {
-  if (value === null) {
+  const { t } = useTranslation();
+  const failureHelp =
+    error === null
+      ? null
+      : checkedAt === null
+        ? t('keys.credits.refreshFailed', {
+            error,
+            attempted:
+              attemptedAt === null
+                ? t('time.never')
+                : formatDateTime(attemptedAt),
+          })
+        : t('keys.credits.refreshFailedWithSnapshot', {
+            error,
+            attempted:
+              attemptedAt === null
+                ? t('time.never')
+                : formatDateTime(attemptedAt),
+            checked: formatDateTime(checkedAt),
+          });
+
+  if (value === null && failureHelp === null) {
     return <span className="text-right text-muted-foreground">—</span>;
   }
-  const low = emphasize && value > 0 && value < 5;
-  const empty = emphasize && value <= 0;
+
+  const low = emphasize && value !== null && value > 0 && value < 5;
+  const empty = emphasize && value !== null && value <= 0;
+  const title =
+    failureHelp ?? (checkedAt !== null ? formatDateTime(checkedAt) : undefined);
+
   return (
     <span
+      aria-label={failureHelp ?? undefined}
       className={cn(
-        'tabular text-right font-medium',
+        'inline-flex items-center justify-end gap-1 tabular text-right font-medium',
         empty && 'text-status-dead',
         low && 'text-status-cooling',
-        !empty && !low && emphasize && 'text-status-active',
+        failureHelp === null &&
+          !empty &&
+          !low &&
+          emphasize &&
+          'text-status-active',
         !emphasize && 'font-normal text-muted-foreground',
+        failureHelp !== null && 'cursor-help text-status-cooling',
       )}
-      title={
-        checkedAt !== null ? new Date(checkedAt).toLocaleString() : undefined
-      }
+      title={title}
     >
-      {value.toFixed(2)}
+      {value === null ? '—' : value.toFixed(2)}
+      {failureHelp !== null && (
+        <CircleAlert className="h-3 w-3 shrink-0" aria-hidden />
+      )}
     </span>
   );
 }

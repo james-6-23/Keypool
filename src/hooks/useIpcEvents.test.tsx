@@ -1,13 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import {
   __setIpcForTests,
   createMockIpc,
   type IpcApi,
+  type KeyImportProgress,
   type RequestLog,
   type RequestStarted,
 } from '@/lib/ipc';
-import { useRecentRequests, completedOnly } from './useIpcEvents';
+import { ImportProgressIndicator } from '@/components/ImportProgressIndicator';
+import {
+  useKeyImportProgress,
+  useRecentRequests,
+  completedOnly,
+} from './useIpcEvents';
 
 /**
  * A hand-driven IPC stub. The seeded mock emits on a timer, which is useless
@@ -33,7 +45,9 @@ function makeControllableIpc() {
     }
   };
 
-  return { ipc, emit };
+  const listenerCount = (event: string) => handlers.get(event)?.size ?? 0;
+
+  return { ipc, emit, listenerCount };
 }
 
 function startedEvent(id: string): RequestStarted {
@@ -73,6 +87,105 @@ function doneEvent(id: string, over: Partial<RequestLog> = {}): RequestLog {
   };
 }
 
+function importProgress(
+  over: Partial<KeyImportProgress> = {},
+): KeyImportProgress {
+  return {
+    runId: 'import-1',
+    phase: 'credits',
+    completed: 1,
+    total: 6,
+    phaseCompleted: 1,
+    phaseTotal: 3,
+    ...over,
+  };
+}
+
+describe('key import progress event stream', () => {
+  let harness: ReturnType<typeof makeControllableIpc>;
+
+  beforeEach(() => {
+    harness = makeControllableIpc();
+    __setIpcForTests(harness.ipc);
+  });
+
+  afterEach(() => {
+    __setIpcForTests(null);
+  });
+
+  it('renders live stage progress in the top-right indicator and clears on completion', async () => {
+    render(<ImportProgressIndicator />);
+    await waitFor(() =>
+      expect(harness.listenerCount('keys:import-progress')).toBe(1),
+    );
+
+    act(() => harness.emit('keys:import-progress', importProgress()));
+
+    expect(screen.getByTestId('import-progress-indicator')).toHaveClass(
+      'fixed',
+      'right-4',
+      'top-4',
+      'z-[100]',
+    );
+    expect(screen.getByText('Importing 3 keys')).toBeInTheDocument();
+    expect(screen.getByText('Refreshing credits 1/3')).toBeInTheDocument();
+    expect(screen.getByText('17%')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '1',
+    );
+
+    act(() =>
+      harness.emit(
+        'keys:import-progress',
+        importProgress({
+          phase: 'claude',
+          completed: 4,
+          phaseCompleted: 1,
+        }),
+      ),
+    );
+    expect(screen.getByText('Testing Claude 1/3')).toBeInTheDocument();
+    expect(screen.getByText('67%')).toBeInTheDocument();
+
+    act(() =>
+      harness.emit(
+        'keys:import-progress',
+        importProgress({
+          phase: 'complete',
+          completed: 6,
+          phaseCompleted: 3,
+        }),
+      ),
+    );
+    expect(
+      screen.queryByTestId('import-progress-indicator'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('ignores a completion event from an older import run', async () => {
+    const { result } = renderHook(() => useKeyImportProgress());
+    await waitFor(() =>
+      expect(harness.listenerCount('keys:import-progress')).toBe(1),
+    );
+
+    act(() =>
+      harness.emit(
+        'keys:import-progress',
+        importProgress({ runId: 'import-new' }),
+      ),
+    );
+    act(() =>
+      harness.emit(
+        'keys:import-progress',
+        importProgress({ runId: 'import-old', phase: 'complete' }),
+      ),
+    );
+
+    expect(result.current?.runId).toBe('import-new');
+  });
+});
+
 describe('useRecentRequests — request:started / request:done pairing', () => {
   let harness: ReturnType<typeof makeControllableIpc>;
 
@@ -111,12 +224,12 @@ describe('useRecentRequests — request:started / request:done pairing', () => {
   });
 
   /**
-   * The regression this whole file exists for. CONTRACT.md §3.3: the three
-   * proxy-origin failures emit `done` with no preceding `started`. An
+   * The regression this whole file exists for. CONTRACT.md §3.3: proxy-origin
+   * failures emit `done` with no preceding `started`. An
    * implementation that only completes already-open rows drops them silently —
    * and they are the failures users most need to see.
    */
-  it.each(['noKeys', 'connectFailed', 'badRequest'] as const)(
+  it.each(['noKeys', 'connectFailed', 'badRequest', 'unauthorized'] as const)(
     'inserts a %s failure that arrives as done with no started',
     async (errorKind) => {
       const { result } = renderHook(() => useRecentRequests());
@@ -129,7 +242,12 @@ describe('useRecentRequests — request:started / request:done pairing', () => {
             origin: 'proxy',
             errorKind,
             statusCode: null,
-            clientStatus: errorKind === 'noKeys' ? 503 : 502,
+            clientStatus:
+              errorKind === 'noKeys'
+                ? 503
+                : errorKind === 'unauthorized'
+                  ? 401
+                  : 502,
             keyId: null,
             keyMasked: null,
             attemptedKeyIds: [],

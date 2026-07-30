@@ -21,7 +21,7 @@
 
 ## 状态
 
-Phase 0–8 完成。**152 个 Rust 测试 + 116 个前端测试。**
+Phase 0–8 完成。**163 个 Rust 测试 + 138 个前端测试。**
 
 已验证（对着真实 OpenRouter，不是 mock）：三条路由、SSE 真流式、鉴权头剥离与注入、
 LRU 轮询、状态码判定、冷却与探活恢复、SQLite 持久化、路由未命中落日志、
@@ -71,15 +71,22 @@ curl -s localhost:3100/health | jq
 ### 接客户端
 
 ```bash
+export KEYPOOL_PROXY_API_KEY="设置页中保存的代理访问密钥"
+
 # Claude Code —— base url 不带 /v1，Claude Code 自己会补 /v1/messages
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100"
-export ANTHROPIC_AUTH_TOKEN="dummy"   # 会被代理剥掉，写什么都行
+export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
 export ANTHROPIC_API_KEY=""           # 必须显式设空，否则会去连 Anthropic 官方
 
 # OpenAI 格式工具
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
-export OPENAI_API_KEY="dummy"
+export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ```
+
+代理访问密钥在「设置」中配置，“安全生成”会创建 `sk-kp-...` 格式的密钥。留空时
+保持免鉴权；客户端若强制要求填写，可使用 `dummy`。配置密钥后，模型接口支持
+`Authorization: Bearer`、`x-api-key` 和 `api-key` 三种常见传法，错误密钥会收到
+`401`。
 
 > 配错 base URL 是这个代理最常见的用户错误（`/api` 和 `/api/v1` 容易混）。
 > 配错的结果是一串 404/405，而**这些请求会照常落进日志**——所以界面显示的是
@@ -90,10 +97,10 @@ export OPENAI_API_KEY="dummy"
 ## 开发
 
 ```bash
-cargo test                      # 152 个
+cargo test                      # 163 个
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-pnpm test                       # 116 个
+pnpm test                       # 138 个
 pnpm typecheck && pnpm build
 ```
 
@@ -111,8 +118,9 @@ open "http://localhost:1420/?misrouted=1"          # base URL 配错的场景
 
 ## 安全
 
-- 只监听 `127.0.0.1`，**无鉴权**——地址本身就是安全边界。
-  改成 `0.0.0.0` 之前必须先加 token。
+- 只监听 `127.0.0.1`，并支持设置可选的代理访问密钥。密钥为空时地址本身仍是安全边界；
+  即使配置了密钥，也不要在没有额外网络边界控制的情况下改成 `0.0.0.0`。
+- `settings.json` 含代理访问密钥时在 macOS/Unix 上以 `0600` 权限保存。
 - 不跟随重定向：跟随会把注入的 `Authorization` 发到一个我们没选择的主机。
 - key 明文只存在于 SQLite 和内存中，**永不跨 IPC 边界**，前端只拿得到 `keyMasked`。
   批量导入的失败行只回传**行号和原因，绝不回传行内容**——一个「差一点就对」的行

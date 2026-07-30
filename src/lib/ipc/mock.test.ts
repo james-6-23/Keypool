@@ -4,6 +4,7 @@ import { allowedMethodFor, isKnownEndpoint } from './types';
 import type {
   ApiKey,
   IpcApi,
+  KeyImportProgress,
   KeyStatus,
   LogsListArgs,
   LogsListResult,
@@ -496,6 +497,37 @@ describe('mock ipc', () => {
     expect(await ipc.keysList()).toHaveLength(14);
   });
 
+  it('streams count-only import progress across credits and Claude stages', async () => {
+    const progress: KeyImportProgress[] = [];
+    const unlisten = await ipc.listen('keys:import-progress', (event) => {
+      progress.push(event);
+    });
+    const a = `sk-or-v1-${'4'.repeat(64)}`;
+    const b = `sk-or-v1-${'5'.repeat(64)}`;
+
+    await ipc.keysAddBulk({ raw: `${a}\n${b}` });
+    unlisten();
+
+    expect(progress.map((event) => event.phase)).toEqual([
+      'credits',
+      'credits',
+      'credits',
+      'claude',
+      'claude',
+      'claude',
+      'complete',
+    ]);
+    expect(progress.map((event) => event.completed)).toEqual([
+      0, 1, 2, 2, 3, 4, 4,
+    ]);
+    expect(progress[0]).toMatchObject({
+      phaseCompleted: 0,
+      phaseTotal: 2,
+      total: 4,
+    });
+    expect(JSON.stringify(progress)).not.toContain('sk-or-v1-');
+  });
+
   it('separates pool duplicates from paste duplicates', async () => {
     const a = `sk-or-v1-${'3'.repeat(64)}`;
     const first = await ipc.keysAddBulk({ raw: a });
@@ -560,6 +592,55 @@ describe('mock ipc', () => {
     ).rejects.toThrow(/no longer exists/i);
   });
 
+  it('refreshes only the requested key credits', async () => {
+    const keys = await ipc.keysList();
+    const target = keys[0] as ApiKey;
+    const before = {
+      status: target.status,
+      cooldownUntil: target.cooldownUntil,
+      consecutiveFailures: target.consecutiveFailures,
+      lastError: target.lastError,
+      claudeUsable: target.claudeUsable,
+      claudeError: target.claudeError,
+      claudeCheckedAt: target.claudeCheckedAt,
+      claudeModel: target.claudeModel,
+    };
+
+    const [updated] = await ipc.keysRefreshCredits({ ids: [target.id] });
+
+    expect(updated).toBeDefined();
+    if (updated === undefined) throw new Error('expected one refreshed key');
+    expect(updated.id).toBe(target.id);
+    expect(updated.creditsTotal).not.toBeNull();
+    expect(updated.creditsUsed).not.toBeNull();
+    expect(updated.creditsRemaining).not.toBeNull();
+    expect(updated.creditsCheckedAt).not.toBeNull();
+    expect(updated.creditsError).toBeNull();
+    expect({
+      status: updated.status,
+      cooldownUntil: updated.cooldownUntil,
+      consecutiveFailures: updated.consecutiveFailures,
+      lastError: updated.lastError,
+      claudeUsable: updated.claudeUsable,
+      claudeError: updated.claudeError,
+      claudeCheckedAt: updated.claudeCheckedAt,
+      claudeModel: updated.claudeModel,
+    }).toEqual(before);
+  });
+
+  it('refreshes selected credits, supports all, and preserves an empty selection', async () => {
+    const keys = await ipc.keysList();
+    const selected = keys.slice(0, 2).map((key) => key.id);
+
+    const selectedResults = await ipc.keysRefreshCredits({ ids: selected });
+    expect(selectedResults.map((key) => key.id)).toEqual(selected);
+
+    const allResults = await ipc.keysRefreshCredits({});
+    expect(allResults).toHaveLength(keys.length);
+
+    await expect(ipc.keysRefreshCredits({ ids: [] })).resolves.toEqual([]);
+  });
+
   it('probes every key when ids is omitted', async () => {
     const results = await ipc.keysProbe({});
     expect(results).toHaveLength(12);
@@ -576,16 +657,22 @@ describe('mock ipc', () => {
     const initial = await ipc.settingsGet();
     expect(initial.port).toBe(3100);
     expect(initial.upstreamBase).toBe('https://openrouter.ai/api');
+    expect(initial.proxyApiKey).toBe('');
     expect(initial.claudeProbeModel).toBe('anthropic/claude-haiku-4.5');
+    expect(initial.hideDockIcon).toBe(false);
 
     const updated = await ipc.settingsUpdate({
       port: 4000,
       retryMax: 5,
+      proxyApiKey: 'sk-kp-0123456789abcdef',
       claudeProbeModel: 'anthropic/claude-sonnet-4',
+      hideDockIcon: true,
     });
     expect(updated.port).toBe(4000);
     expect(updated.retryMax).toBe(5);
+    expect(updated.proxyApiKey).toBe('sk-kp-0123456789abcdef');
     expect(updated.claudeProbeModel).toBe('anthropic/claude-sonnet-4');
+    expect(updated.hideDockIcon).toBe(true);
     // Untouched fields survive a partial update.
     expect(updated.probeIntervalSecs).toBe(60);
 
@@ -593,6 +680,9 @@ describe('mock ipc', () => {
     await expect(
       ipc.settingsUpdate({ claudeProbeModel: 'openai/gpt-4o' }),
     ).rejects.toThrow(/anthropic\/claude-/);
+    await expect(
+      ipc.settingsUpdate({ proxyApiKey: 'too short' }),
+    ).rejects.toThrow(/8–128/);
   });
 
   it('returns the upstream model catalogue without pre-filtering it', async () => {

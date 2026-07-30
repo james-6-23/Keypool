@@ -8,13 +8,17 @@
       "settings": "设置"
     },
     "navAria": "主导航",
+    "collapseSidebar": "收起侧边栏",
+    "expandSidebar": "展开侧边栏",
     "mockBadge": "模拟数据",
     "mockTitle": "未检测到 Tauri 后端 —— 所有数据来自 src/lib/ipc/mock.ts",
     "toLight": "切换到浅色模式",
     "toDark": "切换到深色模式",
     "langAria": "界面语言",
     "langZh": "中文",
-    "langEn": "English"
+    "langEn": "English",
+    "loadingScreen": "正在加载页面…",
+    "keysProbeProgress": "密钥检测中 {{completed}}/{{total}}"
   },
   "keyStatus": {
     "active": {
@@ -66,6 +70,10 @@
       "label": "被拒绝",
       "help": "代理在联系 OpenRouter 之前就拒绝了这个请求 —— 通常是请求体过大。没有花费，也没有动用任何 key。要改的是客户端发出的内容。"
     },
+    "unauthorized": {
+      "label": "代理密钥错误",
+      "help": "客户端没有携带设置页中配置的代理访问密钥，或携带的值不正确。请求在动用池中 key 之前已被拒绝。"
+    },
     "notRouted": {
       "label": "无此路由",
       "help": "代理不服务这个路径，所以请求在动用任何 key 之前就被打回了。几乎总是客户端 base URL 配错：/api 和 /api/v1 搞混，或者客户端往一个已经以 /v1 结尾的地址后面又补了 /v1/...。把这一行的路径和你客户端配的 base URL 对一下。"
@@ -113,6 +121,12 @@
       "duplicatesInPaste": "{{count}} 个粘贴内重复",
       "invalid": "{{count}} 个无效"
     },
+    "progress": {
+      "title": "正在导入 {{count}} 个 Key",
+      "credits": "刷新额度 {{completed}}/{{total}}",
+      "claude": "检测 Claude {{completed}}/{{total}}",
+      "aria": "Key 导入进度"
+    },
     "toast": {
       "ok": "导入完成",
       "none": "没有导入任何 key",
@@ -156,7 +170,7 @@
     "clean": "所有修改已保存",
     "toast": {
       "saved": "设置已保存",
-      "savedHint": "Claude 模型会用于下一次导入或手动检测；已有检测结果仍显示当时实际使用的模型。",
+      "savedHint": "代理端口或访问密钥变更时，运行中的服务会自动重启并立即生效。",
       "failed": "保存设置失败"
     },
     "language": {
@@ -166,6 +180,17 @@
     "port": {
       "label": "监听端口",
       "help": "代理在 127.0.0.1 上绑定的本地端口，你的客户端指向它。必须在 1024–65535 之间，更低的端口需要 root 权限。"
+    },
+    "proxyApiKey": {
+      "label": "代理访问密钥",
+      "help": "留空表示仅依赖 127.0.0.1、不启用鉴权。设置后，模型接口必须通过 Authorization: Bearer、x-api-key 或 api-key 携带此值；/health 仍可直接访问。",
+      "placeholder": "例如 sk-kp-xxxxxxxx",
+      "show": "显示访问密钥",
+      "hide": "隐藏访问密钥",
+      "copy": "复制访问密钥",
+      "copied": "访问密钥已复制",
+      "copyFailed": "无法复制访问密钥",
+      "generate": "安全生成"
     },
     "upstream": {
       "label": "上游地址",
@@ -213,6 +238,10 @@
       "label": "启动应用时自动开启代理",
       "help": "打开 Keypool 时自动把代理跑起来，省得每次都点一下启动。"
     },
+    "menuBarOnly": {
+      "label": "关闭窗口后仅在菜单栏显示",
+      "help": "关闭窗口不会停止代理。开启后，窗口隐藏时 Dock 不显示 Keypool，只保留顶部菜单栏图标；重新打开窗口时会恢复 Dock 图标。"
+    },
     "loginItem": {
       "label": "开机自启",
       "help": "把 Keypool 注册为 macOS 登录项，随你的登录会话一起启动。"
@@ -224,6 +253,7 @@
       "portHigh": "端口最大是 65535",
       "upstreamEmpty": "上游地址不能为空",
       "upstreamUrl": "必须是完整的 URL，例如 https://openrouter.ai/api",
+      "proxyApiKey": "留空可关闭鉴权；启用时必须为 8–128 位，只能包含字母、数字和 . _ ~ + / = -",
       "number": "必须是数字",
       "integer": "必须是整数",
       "atLeast1s": "至少 1 秒",
@@ -252,11 +282,16 @@
       "toggleFailed": "无法改变服务状态"
     },
     "stat": {
-      "total": "key 总数"
+      "total": "Key 总数",
+      "poolActive": "池状态可用",
+      "claudeAvailable": "Claude 可用",
+      "claudeRoutable": "Claude 可调度"
     },
     "hint": {
-      "inPool": "池中总数",
-      "inRotation": "轮换中",
+      "inPool": "与密钥列表同一快照",
+      "inRotation": "基础探活通过",
+      "claudeModel": "测试模型：{{model}}",
+      "claudeRoutable": "池可用 · 检测通过 · 余额 > $5",
       "benched": "临时停用",
       "needsProbe": "需手动探活",
       "turnedOff": "被你关掉的"
@@ -268,6 +303,10 @@
     "inFlight": "进行中",
     "inFlightTitle": "响应头已到达，响应体还在传输",
     "banner": {
+      "unauthorized": {
+        "title": "客户端使用了错误的代理访问密钥",
+        "detail": "最近有 {{count}} 个请求在动用池中 key 之前收到 401。请把客户端的 API Key 改为设置页中保存的“代理访问密钥”。"
+      },
       "notRouted": {
         "title": "有请求打在了本代理不服务的路径上",
         "detail": "最近 {{total}} 条里有 {{count}} 条在动用任何 key 之前就被打回了 —— {{paths}}。这是客户端 base URL 配错，不是 key 或上游的问题：把客户端指向上面那个 base URL，不要多加路径段 —— Claude Code 和 OpenAI 客户端会自己补。"
@@ -329,6 +368,7 @@
     "outcome": {
       "all": "全部结果",
       "success": "只看成功",
+      "unauthorized": "代理密钥错误",
       "notRouted": "路由未命中",
       "upstreamStatus": "上游错误",
       "noKeys": "无可用 key",
@@ -351,6 +391,8 @@
     "searchAria": "搜索 key",
     "clearSearchAria": "清除搜索",
     "filterAria": "按状态筛选",
+    "claudeFilterAria": "按 Claude 状态筛选",
+    "claudeFilterAll": "全部 Claude 状态",
     "sortAria": "排序",
     "selectAllAria": "全选当前页的 key",
     "allStatuses": "全部状态",
@@ -359,7 +401,16 @@
     "prev": "上一页",
     "next": "下一页",
     "probeAll": "全部探活 + Claude",
+    "probeFiltered": "筛选探活 + Claude（{{count}}）",
     "probe": "探活 + Claude",
+    "probeProgress": "检测中 {{completed}}/{{total}}",
+    "refreshAllCredits": "一键刷新额度",
+    "refreshFilteredCredits": "刷新筛选额度（{{count}}）",
+    "refreshSelectedCredits": "刷新所选额度",
+    "refreshingCredits": "额度刷新中（{{count}}）",
+    "nextRefresh": "下次额度刷新",
+    "nextRefreshAria": "下次定时额度刷新：{{countdown}} 后，{{time}}",
+    "refreshPaused": "定时额度刷新已暂停",
     "delete": "删除",
     "clear": "取消选择",
     "selected": "已选 {{count}} 个",
@@ -371,6 +422,7 @@
     "enableKey": "启用这个 key",
     "disableKey": "停用这个 key",
     "probeThis": "探活并检测 Claude",
+    "refreshCredits": "刷新额度",
     "deleteKey": "删除这个 key",
     "copyKey": "复制完整 key",
     "tokensTitle": "{{formatted}} 个 token",
@@ -381,6 +433,7 @@
       "used-desc": "已用 $ 高→低",
       "total-desc": "总额 $ 高→低",
       "status": "按状态",
+      "claude": "Claude 可用性",
       "fails-desc": "失败次数多→少",
       "lastUsed-desc": "最近使用",
       "label-asc": "备注 A→Z",
@@ -404,14 +457,29 @@
       "available": "可用",
       "unavailable": "不可用",
       "unchecked": "未检测",
+      "checking": "检测中",
+      "stale": "待重测",
       "aria": "Claude：{{status}}",
+      "probeModelAria": "可用状态测试模型：{{model}}",
+      "checkingHelp": "正在使用 {{model}} 检测 Claude 可用性",
       "checkedHelp": "{{model}}\n检测时间：{{time}}",
+      "staleHelp": "上次使用 {{checkedModel}} 检测于 {{time}}。\n当前测试模型是 {{currentModel}}，请重新探活以更新结果。",
+      "unknownModel": "未知模型",
       "uncheckedHelp": "尚未检测；导入或手动探活时会使用设置中选择的模型测试。"
+    },
+    "credits": {
+      "refreshFailed": "额度更新失败：{{error}}\n尝试时间：{{attempted}}。",
+      "refreshFailedWithSnapshot": "额度更新失败：{{error}}\n尝试时间：{{attempted}}。\n当前显示 {{checked}} 的最近成功结果。"
     },
     "toast": {
       "probed": "已检测 {{count}} 个 key",
       "probedHint": "全局可用 {{active}} 个 · Claude 可用 {{claude}} 个。",
       "probeFailed": "探活失败",
+      "creditsRefreshed": "额度已更新",
+      "creditsBatchRefreshed": "已更新 {{count}} 个 key 的额度",
+      "creditsBatchPartial": "部分额度刷新失败",
+      "creditsBatchPartialHint": "成功 {{success}} 个 · 失败 {{failed}} 个。",
+      "creditsRefreshFailed": "额度刷新失败",
       "deleted": "已删除 {{count}} 个 key",
       "deleteFailed": "删除失败",
       "toggleFailed": "无法修改这个 key",

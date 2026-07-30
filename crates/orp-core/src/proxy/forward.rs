@@ -40,6 +40,7 @@
 //! `compressed_bodies_are_relayed_without_re_encoding` in `tests/forwarding.rs`
 //! fails with "content-encoding was dropped — reqwest decompressed the body".
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -47,13 +48,14 @@ use axum::extract::Request;
 use axum::response::Response;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use http::header::CONTENT_TYPE;
+use http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::proxy::headers;
-use crate::proxy::keysource::KeyLease;
+use crate::proxy::keysource::{KeyLease, KeySelection};
 use crate::proxy::policy;
 use crate::proxy::server::AppState;
 use crate::types::{ErrorKind, RequestLog, RequestOrigin, RequestStarted};
@@ -62,6 +64,43 @@ use crate::types::{ErrorKind, RequestLog, RequestOrigin, RequestStarted};
 /// whole body so a retry can re-send it; buffering without a cap is a one-line
 /// OOM. 64 MiB is orders of magnitude above any real chat payload.
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const CLAUDE_MODEL_PREFIX: &str = "anthropic/claude-";
+
+#[derive(Deserialize)]
+struct ModelHint<'a> {
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+}
+
+/// Read only the top-level model hint from a JSON body. The original `Bytes`
+/// are still relayed verbatim; this is metadata for scheduling and logs, never
+/// a body transformation.
+fn model_hint_from_body(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<ModelHint<'_>>(body)
+        .ok()?
+        .model
+        .map(Cow::into_owned)
+}
+
+fn key_selection_for_model(model: Option<&str>) -> KeySelection {
+    let Some(model) = model else {
+        return KeySelection::General;
+    };
+    let claude_prefix = model
+        .get(..CLAUDE_MODEL_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CLAUDE_MODEL_PREFIX));
+    if claude_prefix && model.len() > CLAUDE_MODEL_PREFIX.len() {
+        KeySelection::Claude
+    } else {
+        KeySelection::General
+    }
+}
+
+#[cfg(test)]
+fn key_selection_for_body(body: &[u8]) -> KeySelection {
+    let model = model_hint_from_body(body);
+    key_selection_for_model(model.as_deref())
+}
 
 /// Forward one client request upstream and relay the response back.
 ///
@@ -82,6 +121,31 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     // Accumulates the §3.1 record as we go. Every exit path below finishes it,
     // which is why it is built here rather than at each `return`.
     let mut rec = Recorder::new(&parts, started);
+
+    // Authenticate before buffering the body or touching the key pool. The
+    // client's credential is still stripped later and can never reach the
+    // upstream; this check only decides whether the local caller may proceed.
+    if !headers::client_is_authorized(&parts.headers, &state.config.proxy_api_key) {
+        let message =
+            "client authentication failed: use the proxy access key configured in Keypool Settings";
+        rec.finish_proxy(
+            &state,
+            StatusCode::UNAUTHORIZED,
+            Some(ErrorKind::Unauthorized),
+            message,
+        );
+        let mut response = error_response(
+            StatusCode::UNAUTHORIZED,
+            dialect,
+            AUTHENTICATION_ERROR,
+            message,
+        );
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"Keypool\""),
+        );
+        return response;
+    }
 
     // CONTRACT.md §2.1, first line of the pseudocode: buffer the body up front.
     // There is no retry yet, but doing it now is the whole point — an axum
@@ -105,6 +169,9 @@ pub async fn forward(state: AppState, req: Request) -> Response {
             return error_response(StatusCode::PAYLOAD_TOO_LARGE, dialect, INVALID_REQUEST, msg);
         }
     };
+    let model = model_hint_from_body(&body);
+    rec.set_model(model.clone());
+    let key_selection = key_selection_for_model(model.as_deref());
 
     let url = upstream_url(
         &state.config.upstream_base,
@@ -140,7 +207,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let mut held: Option<reqwest::Response> = None;
 
     let upstream = loop {
-        let Some(lease) = state.keys.next(&tried) else {
+        let Some(lease) = state.keys.next_for(&tried, key_selection) else {
             // Reached only when we hold no usable response: either the pool was
             // empty to begin with, or every attempt failed at the transport
             // layer. A retryable *status* never lands here — that path relays
@@ -169,11 +236,19 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                     format!("every available key failed after {attempts} attempt(s)"),
                 )
             } else {
+                let message = match key_selection {
+                    KeySelection::General => {
+                        "no usable API key: import one, or wait for a cooling key to recover"
+                    }
+                    KeySelection::Claude => {
+                        "no usable Claude key: run the Claude availability check and refresh \
+                         credits; Claude routing requires more than $5 remaining"
+                    }
+                };
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     ErrorKind::NoKeys,
-                    "no usable API key: import one, or wait for a cooling key to recover"
-                        .to_string(),
+                    message.to_string(),
                 )
             };
             rec.finish_proxy(&state, status, Some(kind), &msg);
@@ -221,7 +296,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                 // earlier version synthesised a 502 when the pool ran dry and
                 // relayed when the attempt count ran out, which is the same
                 // situation with two different answers.
-                let out_of_keys = state.keys.next(&tried).is_none();
+                let out_of_keys = state.keys.next_for(&tried, key_selection).is_none();
                 if attempts_spent || budget_spent || out_of_keys {
                     tracing::warn!(
                         attempts,
@@ -380,6 +455,7 @@ struct Recorder {
     ts: DateTime<Utc>,
     endpoint: String,
     method: String,
+    model: Option<String>,
     started: Instant,
     attempted_key_ids: Vec<String>,
     last_key: Option<KeyLease>,
@@ -392,10 +468,17 @@ impl Recorder {
             ts: Utc::now(),
             endpoint: parts.uri.path().to_string(),
             method: parts.method.to_string(),
+            model: None,
             started,
             attempted_key_ids: Vec::new(),
             last_key: None,
         }
+    }
+
+    /// The request body is buffered for retrying anyway. Retain only its
+    /// top-level model identifier for request telemetry, never the body itself.
+    fn set_model(&mut self, model: Option<String>) {
+        self.model = model;
     }
 
     /// Call once per upstream attempt, before the attempt is made.
@@ -441,7 +524,7 @@ impl Recorder {
             ts: self.ts,
             endpoint: self.endpoint.clone(),
             method: self.method.clone(),
-            model: None,
+            model: self.model.clone(),
             key_id: self.last_key.as_ref().and_then(|k| k.id.clone()),
             key_masked: self.last_key.as_ref().map(|k| k.masked()),
             streamed,
@@ -487,9 +570,7 @@ impl Recorder {
             ts: self.ts,
             endpoint: self.endpoint,
             method: self.method,
-            // Phase 10 reads this off the request body; leaving it null is
-            // better than half-parsing a body we promise not to touch.
-            model: None,
+            model: self.model,
             key_id: self.last_key.as_ref().and_then(|k| k.id.clone()),
             key_masked: self.last_key.as_ref().map(|k| k.masked()),
             attempted_key_ids: self.attempted_key_ids,
@@ -662,6 +743,13 @@ const INVALID_REQUEST: ErrorTypeNames = ErrorTypeNames {
     anthropic: "invalid_request_error",
 };
 
+/// Missing or invalid local proxy credential. Both API families understand
+/// this discriminator, and the HTTP 401 remains the primary contract.
+const AUTHENTICATION_ERROR: ErrorTypeNames = ErrorTypeNames {
+    openai: "authentication_error",
+    anthropic: "authentication_error",
+};
+
 fn error_response(
     status: StatusCode,
     dialect: ErrorDialect,
@@ -726,6 +814,23 @@ mod tests {
             ErrorDialect::OpenAi
         );
         assert_eq!(ErrorDialect::for_path("/v1/models"), ErrorDialect::OpenAi);
+    }
+
+    #[test]
+    fn selects_the_claude_pool_only_for_claude_model_ids() {
+        assert_eq!(
+            key_selection_for_body(br#"{"model":"anthropic/claude-sonnet-4"}"#),
+            KeySelection::Claude
+        );
+        assert_eq!(
+            key_selection_for_body(br#"{"model":"ANTHROPIC/CLAUDE-HAIKU-4.5"}"#),
+            KeySelection::Claude
+        );
+        assert_eq!(
+            key_selection_for_body(br#"{"model":"openai/gpt-4o"}"#),
+            KeySelection::General
+        );
+        assert_eq!(key_selection_for_body(b"not-json"), KeySelection::General);
     }
 
     #[test]

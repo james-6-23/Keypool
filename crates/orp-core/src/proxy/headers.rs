@@ -40,6 +40,54 @@ fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name) || name.starts_with("proxy-")
 }
 
+/// Validate the optional credential clients use to access this local proxy.
+///
+/// OpenAI clients normally send `Authorization: Bearer ...`; Anthropic and
+/// Azure-compatible clients commonly use `x-api-key` or `api-key`. Supporting
+/// all three makes the setting work with the same clients whose credentials we
+/// already strip before forwarding.
+pub(crate) fn client_is_authorized(headers: &HeaderMap, configured: &str) -> bool {
+    if configured.is_empty() {
+        return true;
+    }
+    let expected = configured.as_bytes();
+
+    let bearer_matches = headers.get_all(AUTHORIZATION).iter().any(|value| {
+        let Ok(raw) = value.to_str() else {
+            return false;
+        };
+        let Some((scheme, token)) = raw.trim().split_once(' ') else {
+            return false;
+        };
+        scheme.eq_ignore_ascii_case("bearer") && constant_time_eq(token.trim().as_bytes(), expected)
+    });
+    if bearer_matches {
+        return true;
+    }
+
+    ["x-api-key", "api-key"].iter().any(|name| {
+        headers.get_all(*name).iter().any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|raw| constant_time_eq(raw.trim().as_bytes(), expected))
+        })
+    })
+}
+
+/// Avoid making a valid credential distinguishable byte-by-byte. This proxy is
+/// loopback-only, but the comparison is cheap and keeps authentication safe if
+/// the bind policy ever becomes configurable.
+fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
+    let mut difference = candidate.len() ^ expected.len();
+    let width = candidate.len().max(expected.len());
+    for index in 0..width {
+        let candidate_byte = candidate.get(index).copied().unwrap_or(0);
+        let expected_byte = expected.get(index).copied().unwrap_or(0);
+        difference |= usize::from(candidate_byte ^ expected_byte);
+    }
+    difference == 0
+}
+
 /// `Connection: close, x-internal-thing` marks `x-internal-thing` as
 /// hop-by-hop for this hop too (RFC 9110 §7.6.1). Rare in practice, but a
 /// proxy that ignores it forwards headers the sender explicitly scoped to the
@@ -144,6 +192,32 @@ mod tests {
         assert_eq!(out.get(AUTHORIZATION).unwrap(), "Bearer sk-or-v1-real");
         assert!(out.get("x-api-key").is_none());
         assert!(out.get("api-key").is_none());
+    }
+
+    #[test]
+    fn optional_client_auth_accepts_all_supported_header_shapes() {
+        assert!(client_is_authorized(&hm(&[]), ""));
+
+        for headers in [
+            hm(&[("authorization", "Bearer sk-kp-0123456789abcdef")]),
+            hm(&[("authorization", "bearer sk-kp-0123456789abcdef")]),
+            hm(&[("x-api-key", "sk-kp-0123456789abcdef")]),
+            hm(&[("api-key", "sk-kp-0123456789abcdef")]),
+        ] {
+            assert!(client_is_authorized(&headers, "sk-kp-0123456789abcdef"));
+        }
+    }
+
+    #[test]
+    fn client_auth_rejects_missing_wrong_and_non_bearer_credentials() {
+        for headers in [
+            hm(&[]),
+            hm(&[("authorization", "Bearer wrong-key")]),
+            hm(&[("authorization", "Basic sk-kp-0123456789abcdef")]),
+            hm(&[("x-api-key", "sk-kp-0123456789abcdeg")]),
+        ] {
+            assert!(!client_is_authorized(&headers, "sk-kp-0123456789abcdef"));
+        }
     }
 
     #[test]

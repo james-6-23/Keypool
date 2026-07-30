@@ -75,6 +75,77 @@ async fn a_429_rotates_to_the_next_key_and_succeeds() {
 }
 
 #[tokio::test]
+async fn claude_requests_rotate_only_through_verified_keys_above_five_credits() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        json(429),
+        json(429),
+        Behavior::Json {
+            status: 200,
+            body: r#"{"should":"not be reached"}"#.into(),
+        },
+    ]))
+    .await;
+
+    let secrets = [
+        "sk-or-v1-general-high",
+        "sk-or-v1-claude-five",
+        "sk-or-v1-claude-six",
+        "sk-or-v1-claude-seven",
+    ];
+    let store = Store::open(temp_db()).unwrap();
+    let ids = store.keys_add_bulk(&secrets.join("\n")).unwrap().added;
+    let model = "anthropic/claude-sonnet-4";
+
+    store.keys_set_credits(&ids[0], 100.0, 0.0, 100.0).unwrap();
+    store
+        .keys_set_claude_status(&ids[0], model, false, Some("denied"))
+        .unwrap();
+    store.keys_set_credits(&ids[1], 10.0, 5.0, 5.0).unwrap();
+    store
+        .keys_set_claude_status(&ids[1], model, true, None)
+        .unwrap();
+    store.keys_set_credits(&ids[2], 10.0, 4.0, 6.0).unwrap();
+    store
+        .keys_set_claude_status(&ids[2], model, true, None)
+        .unwrap();
+    store.keys_set_credits(&ids[3], 10.0, 3.0, 7.0).unwrap();
+    store
+        .keys_set_claude_status(&ids[3], model, true, None)
+        .unwrap();
+
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body(format!(r#"{{"model":"{model}","messages":[]}}"#))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        429,
+        "the real response from the last eligible Claude key must be relayed"
+    );
+    let requests = mock.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "low-credit and Claude-unavailable keys must not become fallbacks"
+    );
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {}", secrets[2]).as_str())
+    );
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some(format!("Bearer {}", secrets[3]).as_str())
+    );
+
+    let log = &logs(&store)[0];
+    assert_eq!(log.attempted_key_ids, vec![ids[2].clone(), ids[3].clone()]);
+}
+
+#[tokio::test]
 async fn a_401_kills_only_the_key_that_produced_it() {
     let mock = MockUpstream::start(Behavior::Sequence(vec![
         json(401),

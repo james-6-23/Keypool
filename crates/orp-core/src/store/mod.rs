@@ -111,6 +111,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE keys ADD COLUMN claude_model TEXT;
     "#,
+    // v6 — remember failed credits refreshes without erasing the last good
+    // balance. `credits_checked_at` remains success-only; attempted_at tells
+    // the UI when the failure happened.
+    r#"
+    ALTER TABLE keys ADD COLUMN credits_error TEXT;
+    ALTER TABLE keys ADD COLUMN credits_attempted_at TEXT;
+    "#,
 ];
 
 #[derive(Clone)]

@@ -5,7 +5,7 @@ pub mod observer;
 pub mod policy;
 pub mod server;
 
-pub use keysource::{EnvKeySource, KeyLease, KeySource, StaticKeySource};
+pub use keysource::{EnvKeySource, KeyLease, KeySelection, KeySource, StaticKeySource};
 pub use observer::{
     KeyObserver, RecordingKeyObserver, RecordingObserver, RequestObserver, TracingKeyObserver,
     TracingObserver,

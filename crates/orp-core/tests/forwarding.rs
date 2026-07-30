@@ -12,11 +12,37 @@ use orp_core::proxy::StaticKeySource;
 use orp_core::types::{ErrorKind, RequestOrigin};
 use serde_json::Value;
 use support::{
-    client, start_proxy, start_proxy_observed, Behavior, CountingKeySource, MockUpstream, TEST_KEY,
+    client, start_proxy, start_proxy_observed, start_proxy_observed_with_config, Behavior,
+    CountingKeySource, MockUpstream, TEST_KEY,
 };
 
 fn keys() -> Arc<StaticKeySource> {
     Arc::new(StaticKeySource::new(TEST_KEY))
+}
+
+#[tokio::test]
+async fn request_model_is_recorded_without_rewriting_the_body() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+    let model = "anthropic/claude-haiku-4.5";
+    let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
+
+    let response = client()
+        .post(format!("{proxy}/v1/messages"))
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(mock.only_request().body.as_ref(), body.as_bytes());
+
+    let log = logs.only();
+    assert_eq!(log.model.as_deref(), Some(model));
+    let started = logs.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].model.as_deref(), Some(model));
 }
 
 // ── Phase 1: header rules ────────────────────────────────────────────────────
@@ -58,6 +84,111 @@ async fn client_credentials_never_reach_the_upstream() {
         !raw.contains("should-not-leak"),
         "a client credential leaked: {raw}"
     );
+}
+
+#[tokio::test]
+async fn configured_proxy_key_guards_model_routes_without_leaking_upstream() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let proxy_key = "sk-kp-0123456789abcdef";
+    let config = orp_core::Config {
+        proxy_api_key: proxy_key.into(),
+        ..orp_core::Config::default()
+    };
+    let (proxy, logs) = start_proxy_observed_with_config(&mock.base, keys(), config).await;
+
+    // Health remains available to local supervisors without a credential.
+    assert_eq!(
+        client()
+            .get(format!("{proxy}/health"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let missing = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    assert_eq!(
+        missing.headers()["www-authenticate"],
+        "Bearer realm=\"Keypool\""
+    );
+    let openai_error: Value = missing.json().await.unwrap();
+    assert_eq!(openai_error["error"]["type"], "authentication_error");
+
+    let wrong = client()
+        .post(format!("{proxy}/v1/messages"))
+        .header("x-api-key", "sk-kp-wrong00000000")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+    let anthropic_error: Value = wrong.json().await.unwrap();
+    assert_eq!(anthropic_error["type"], "error");
+    assert_eq!(anthropic_error["error"]["type"], "authentication_error");
+
+    assert_eq!(
+        client()
+            .get(format!("{proxy}/v1/models"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(
+        mock.requests().is_empty(),
+        "unauthorized traffic touched the upstream"
+    );
+
+    for (name, value) in [
+        ("authorization", format!("Bearer {proxy_key}")),
+        ("x-api-key", proxy_key.to_string()),
+        ("api-key", proxy_key.to_string()),
+    ] {
+        let response = client()
+            .post(format!("{proxy}/v1/chat/completions"))
+            .header(name, value)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{name} was not accepted");
+    }
+
+    let upstream_requests = mock.requests();
+    assert_eq!(upstream_requests.len(), 3);
+    for request in upstream_requests {
+        assert_eq!(
+            request.header("authorization"),
+            Some(&format!("Bearer {TEST_KEY}")[..])
+        );
+        assert!(!request.has_header("x-api-key"));
+        assert!(!request.has_header("api-key"));
+        assert!(!request.headers.values().any(|value| value
+            .as_bytes()
+            .windows(proxy_key.len())
+            .any(|w| w == proxy_key.as_bytes())));
+    }
+
+    let unauthorized = logs
+        .logs()
+        .into_iter()
+        .filter(|log| log.error_kind == Some(ErrorKind::Unauthorized))
+        .collect::<Vec<_>>();
+    assert_eq!(unauthorized.len(), 3);
+    assert!(unauthorized.iter().all(|log| {
+        log.origin == RequestOrigin::Proxy
+            && log.client_status == 401
+            && log.status_code.is_none()
+            && log.attempted_key_ids.is_empty()
+    }));
 }
 
 #[tokio::test]

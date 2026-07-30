@@ -40,6 +40,7 @@ const ENDPOINT_VALUES: ReadonlyArray<string> = ['all', ...KNOWN_ENDPOINTS];
 const ERROR_KIND_VALUES: ReadonlyArray<string> = [
   'all',
   'success',
+  'unauthorized',
   'notRouted',
   'upstreamStatus',
   'noKeys',

@@ -1,0 +1,62 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { App } from './App';
+import { __setIpcForTests, createMockIpc } from '@/lib/ipc';
+import { setLanguage } from '@/lib/i18n';
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'keypool:sidebar-collapsed';
+
+function renderApp() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <App />
+    </QueryClientProvider>,
+  );
+}
+
+describe('App sidebar', () => {
+  beforeEach(async () => {
+    localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+    setLanguage('en');
+
+    const ipc = createMockIpc({ latency: 0, liveEvents: false });
+    await ipc.settingsUpdate({ language: 'en' });
+    __setIpcForTests(ipc);
+  });
+
+  afterEach(() => {
+    localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+    __setIpcForTests(null);
+  });
+
+  it('collapses and restores the sidebar with a persisted preference', async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Collapse sidebar' }),
+    );
+
+    await waitFor(() => {
+      expect(localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('true');
+    });
+    expect(
+      await screen.findByRole('button', { name: 'Expand sidebar' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Dashboard' }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+
+    await waitFor(() => {
+      expect(localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('false');
+    });
+  });
+});

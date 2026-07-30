@@ -22,7 +22,8 @@
 
 ## 1. HTTP 代理接口（后端对外，客户端使用）
 
-监听 `127.0.0.1:{port}`，默认端口 **3100**。无鉴权（仅本机）。
+监听 `127.0.0.1:{port}`，默认端口 **3100**。支持可选的单密钥客户端鉴权；
+`Settings.proxyApiKey` 为空时保持仅本机免鉴权。
 
 | 方法 | 路径 | 转发到 | 客户端 |
 |---|---|---|---|
@@ -33,25 +34,34 @@
 
 ### 转发规则（两条路径共用一套逻辑）
 
-1. **剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
-2. **注入** `Authorization: Bearer {池中选出的 key}`
-3. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
+1. 若 `Settings.proxyApiKey` 非空，客户端必须通过以下任一形式携带完全相同的值：
+   `Authorization: Bearer ...`、`x-api-key: ...`、`api-key: ...`。缺失或不匹配返回
+   `401`，且不得读取请求体、选择池中 key 或请求上游。`/health` 始终免鉴权
+2. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
+3. **注入** `Authorization: Bearer {池中选出的 key}`
+4. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
    `transfer-encoding`、`upgrade`、`keep-alive`、`proxy-*`、`te`、`trailer`
-4. **请求体原样透传**，不解析、不改写
-5. 可选注入 OpenRouter 排行榜头：`HTTP-Referer: http://localhost`、`X-Title: Keypool`
+5. **请求体原样透传**，不解析、不改写
+6. 可选注入 OpenRouter 排行榜头：`HTTP-Referer: http://localhost`、`X-Title: Keypool`
 
 ### 客户端配置示例
 
 ```bash
+export KEYPOOL_PROXY_API_KEY="设置页中保存的代理访问密钥"
+
 # Claude Code —— 注意 base url 不带 /v1，Claude Code 自己会补 /v1/messages
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100"
-export ANTHROPIC_AUTH_TOKEN="dummy"   # 会被代理剥掉，写什么都行
+export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
 export ANTHROPIC_API_KEY=""           # 必须显式设空，否则 Claude Code 会去连官方
 
 # OpenAI 格式工具
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
-export OPENAI_API_KEY="dummy"
+export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ```
+
+> 设置页的“安全生成”会创建 `sk-kp-...` 格式的代理访问密钥。密钥为空时不校验客户端
+> 鉴权；若客户端强制要求非空 API Key，可继续填 `dummy`。无论是否启用鉴权，客户端
+> 凭据验证后都会被剥离，绝不会转发到 OpenRouter。
 
 ### 代理自身产生的错误（不是上游返回的）
 
@@ -65,6 +75,7 @@ export OPENAI_API_KEY="dummy"
 | **一个 key 都没拿到**（池空/全部冷却/未配置） | `503` | `noKeys` |
 | 试了多次，但**没有任何一次拿到响应头** | `502` | `retriesExhausted` |
 | 请求本身被代理拒绝（体积超限等） | `413` 等 | `badRequest` |
+| 客户端代理访问密钥缺失或错误 | `401` | `unauthorized` |
 | **路径不是我们服务的路由** | `404` | `notRouted` |
 | **路径对但方法不对**（如 `POST /v1/models`） | `405` | `notRouted` |
 
@@ -139,6 +150,17 @@ export OPENAI_API_KEY="dummy"
        └─ HEAD 状态码 其他 4xx      → 直接把错误返回客户端，不重试（是客户端的锅）
   └─ 一旦开始向客户端写 body，**永不重试**。流中途的上游错误只记录，不补救。
 ```
+
+**Claude 模型请求有额外的硬性调度门槛。** 当请求 JSON 的 `model` 匹配
+`^anthropic/claude-`（大小写不敏感）时，只能选择同时满足以下条件的 key：
+
+1. 全局池状态可调度（active，或冷却期已到）；
+2. `claudeUsable === true`；
+3. `creditsRemaining > 5`。
+
+`creditsRemaining === null`、恰好等于 5、Claude 未检测或检测不可用的 key 都不得作为
+回退。符合条件的 key 内部仍按原来的 LRU 顺序轮转；全部耗尽就按既有 `noKeys`/
+真实上游响应规则结束。非 Claude 模型不受这两个额外字段影响，继续使用全局池。
 
 ### 2.2 状态码 → 动作
 
@@ -231,6 +253,8 @@ export interface ApiKey {
   creditsUsed: number | null;
   creditsRemaining: number | null;
   creditsCheckedAt: string | null; // ISO8601，最近一次成功拉到额度的时间
+  creditsError: string | null;     // 最近一次额度刷新失败原因；成功后清空
+  creditsAttemptedAt: string | null; // ISO8601，最近一次额度刷新尝试时间
   /** 配置模型最小请求的独立结果。null = 未检测；true = 可用；false = 不可用。 */
   claudeUsable: boolean | null;
   claudeError: string | null;       // 最近一次 Claude 检测失败原因
@@ -243,6 +267,8 @@ export interface ServerStatus {
   running: boolean;
   port: number;
   uptimeSecs: number;
+  /** 下一次后台额度刷新；代理停止时为 null。 */
+  nextRefreshAt: string | null;
   totalKeys: number;
   activeKeys: number;
   lastError: string | null;
@@ -260,6 +286,8 @@ export type Language = 'zh-CN' | 'en';
 export interface Settings {
   port: number;                  // 默认 3100
   upstreamBase: string;          // 默认 "https://openrouter.ai/api"
+  /** 留空关闭客户端鉴权；非空时模型接口必须携带此值。 */
+  proxyApiKey: string;
   rotation: RotationStrategy;
   retryMax: number;              // 默认 3 —— 总尝试次数，不是额外重试次数
   retryBudgetSecs: number;       // 默认 20 —— 重试的墙上时钟上限
@@ -274,6 +302,8 @@ export interface Settings {
   /** Claude 最小请求使用的模型 ID，默认 `anthropic/claude-haiku-4.5`。 */
   claudeProbeModel: string;
   autostartServer: boolean;      // app 启动时自动起代理，默认 true
+  /** macOS：窗口隐藏时隐藏 Dock 图标，仅保留顶部菜单栏入口。默认 false。 */
+  hideDockIcon: boolean;
   launchAtLogin: boolean;        // 开机自启，默认 false
   language: Language;            // 默认 'zh-CN'
 }
@@ -292,6 +322,7 @@ export type ErrorKind =
   | 'connectFailed'    // 连不上上游（DNS/TLS/超时）      → 客户端收 502
   | 'upstreamStatus'   // 上游明确返回错误码，已原样透传
   | 'badRequest'       // 请求本身被代理拒绝（体积超限等），未到上游
+  | 'unauthorized'     // 客户端代理访问密钥缺失/错误 → 401，未动用池中 key
   | 'streamTruncated'  // 响应头是 200，但流中途断了 —— 见下
   | 'notRouted'        // 路径/方法压根不是我们服务的路由 —— 见下
   | null;              // 成功
@@ -322,6 +353,7 @@ export interface RequestLog {
    */
   endpoint: string;
   method: string;                // GET / POST 等，405 的排查需要它
+  /** 请求 JSON 顶层的 model；缺失或非 JSON 请求时为 null。 */
   model: string | null;
   keyId: string | null;          // 最终（或最后一次尝试）使用的 key
   keyMasked: string | null;
@@ -371,6 +403,8 @@ export interface UsageSummary {
 | `keys_delete` | `{ ids: string[] }` | `void` |
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
+| `keys_copy` | `{ id: string }` | `void`；明文只写入系统剪贴板，不返回前端 |
+| `keys_refresh_credits` | `{ ids?: string[] }`；**省略**=全部，**`[]`**=空操作；只请求 `/v1/credits`，不改变存活或 Claude 状态 | `ApiKey[]` |
 | `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活、额度与 Claude 检测 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `models_list` | —；后端请求 `{upstreamBase}/v1/models`，不携带池中 key | `OpenRouterModel[]` |
@@ -382,7 +416,7 @@ export interface UsageSummary {
 > 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
 > payload 的**键映射到命令的参数名**，所以一个裸 partial 会要求 Rust 侧
 > 每个设置项各有一个参数——而 partial 的键在编译期是未知的，做不到。
-> 其余 14 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
+> 其余 15 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。
@@ -508,6 +542,7 @@ mock 是 JS，区分在那里是真实存在的。
 |---|---|---|
 | `server:status` | `ServerStatus` | 启停、端口变更、key 数量变化 |
 | `key:updated` | `ApiKey` | 单个 key 状态变化（冷却/恢复/拉黑） |
+| `keys:import-progress` | `{ runId, phase, completed, total, phaseCompleted, phaseTotal }` | 导入后的额度刷新与 Claude 检测逐 key 进度；只含计数，不含 key |
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
 | `request:done` | `RequestLog` | 响应体传完（或失败）时发 |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
@@ -537,11 +572,11 @@ export interface RequestStarted {
 > `request:started` 只在**上游响应头到达时**才发——因为 `keyId`、`keyMasked`、`streamed`
 > 在那之前根本不可知，提前发就只能填假值。
 >
-> 所以三种 proxy-origin 失败（`noKeys`、`connectFailed`、`badRequest`）**只会发
+> 所以 proxy-origin 失败（如 `noKeys`、`connectFailed`、`badRequest`、`unauthorized`）**只会发
 > `request:done`，没有前导的 `started`**。
 >
 > **前端必须实现「收到 done 但没有对应的进行中行」这条路径**，直接插入一行已完成记录。
-> 如果只写了「started 插入 → done 补全」，这三种失败会被静默丢弃——而它们恰恰是
+> 如果只写了「started 插入 → done 补全」，这些失败会被静默丢弃——而它们恰恰是
 > 「你的 key 全废了」「连不上 OpenRouter」这类用户最需要看见的失败。
 
 > **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**

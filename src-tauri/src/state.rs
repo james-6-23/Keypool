@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use chrono::{DateTime, Duration, Utc};
 use orp_core::proxy::ServerHandle;
 use orp_core::store::Store;
 use orp_core::types::ServerStatus;
@@ -26,6 +27,25 @@ pub struct Shared {
 pub struct Running {
     pub handle: ServerHandle,
     pub since: Instant,
+    /// Captured when this server instance starts. The running prober owns an
+    /// immutable Config, so status must describe that actual period rather
+    /// than a subsequently saved setting that has not been applied yet.
+    pub refresh_interval_secs: u64,
+}
+
+fn seconds_until_next_refresh(elapsed_secs: u64, interval_secs: u64) -> u64 {
+    let interval_secs = interval_secs.max(1);
+    interval_secs - elapsed_secs % interval_secs
+}
+
+fn next_refresh_at(
+    elapsed_secs: u64,
+    interval_secs: u64,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let remaining = seconds_until_next_refresh(elapsed_secs, interval_secs);
+    let remaining = i64::try_from(remaining).ok()?;
+    now.checked_add_signed(Duration::seconds(remaining))
 }
 
 impl Shared {
@@ -56,9 +76,17 @@ impl Shared {
     pub async fn status(&self) -> ServerStatus {
         let settings = self.settings();
         let guard = self.server.lock().await;
-        let (running, port, uptime_secs) = match guard.as_ref() {
-            Some(r) => (true, r.handle.port, r.since.elapsed().as_secs()),
-            None => (false, settings.port, 0),
+        let (running, port, uptime_secs, next_refresh_at) = match guard.as_ref() {
+            Some(r) => {
+                let uptime_secs = r.since.elapsed().as_secs();
+                (
+                    true,
+                    r.handle.port,
+                    uptime_secs,
+                    next_refresh_at(uptime_secs, r.refresh_interval_secs, Utc::now()),
+                )
+            }
+            None => (false, settings.port, 0, None),
         };
 
         let (total_keys, active_keys) = self
@@ -78,9 +106,23 @@ impl Shared {
             running,
             port,
             uptime_secs,
+            next_refresh_at,
             total_keys,
             active_keys,
             last_error: self.last_error.lock().unwrap().clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds_until_next_refresh;
+
+    #[test]
+    fn next_refresh_countdown_wraps_at_the_running_interval() {
+        assert_eq!(seconds_until_next_refresh(0, 300), 300);
+        assert_eq!(seconds_until_next_refresh(299, 300), 1);
+        assert_eq!(seconds_until_next_refresh(300, 300), 300);
+        assert_eq!(seconds_until_next_refresh(123, 0), 1);
     }
 }

@@ -13,6 +13,7 @@ import {
   CLAUDE_MODEL_ID_RE,
   DEFAULT_CLAUDE_PROBE_MODEL,
 } from '@/lib/openRouterModels';
+import { PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
 import { ALLOWED_METHOD } from './types';
 import type {
   ApiKey,
@@ -24,6 +25,7 @@ import type {
   KeysAddBulkArgs,
   KeysDeleteArgs,
   KeysProbeArgs,
+  KeysRefreshCreditsArgs,
   KeysSetEnabledArgs,
   KeysSetLabelArgs,
   KeyStatus,
@@ -402,7 +404,12 @@ function seedCredits(
   status: KeyStatus,
 ): Pick<
   ApiKey,
-  'creditsTotal' | 'creditsUsed' | 'creditsRemaining' | 'creditsCheckedAt'
+  | 'creditsTotal'
+  | 'creditsUsed'
+  | 'creditsRemaining'
+  | 'creditsCheckedAt'
+  | 'creditsError'
+  | 'creditsAttemptedAt'
 > {
   // A few rows stay null so the UI's "not yet probed" state is visible.
   if (rng() < 0.12) {
@@ -411,6 +418,8 @@ function seedCredits(
       creditsUsed: null,
       creditsRemaining: null,
       creditsCheckedAt: null,
+      creditsError: null,
+      creditsAttemptedAt: null,
     };
   }
   const total = randomInt(rng, 10, 200);
@@ -423,13 +432,16 @@ function seedCredits(
     used = randomInt(rng, 0, Math.floor(total * 0.85));
   }
   const remaining = Math.round((total - used) * 100) / 100;
+  const checkedAt = new Date(
+    now - randomInt(rng, 1, 48) * 3_600_000,
+  ).toISOString();
   return {
     creditsTotal: total,
     creditsUsed: used,
     creditsRemaining: remaining,
-    creditsCheckedAt: new Date(
-      now - randomInt(rng, 1, 48) * 3_600_000,
-    ).toISOString(),
+    creditsCheckedAt: checkedAt,
+    creditsError: null,
+    creditsAttemptedAt: checkedAt,
   };
 }
 
@@ -720,6 +732,7 @@ function buildSeedLogs(
 const DEFAULT_SETTINGS: Settings = {
   port: 3100,
   upstreamBase: 'https://openrouter.ai/api',
+  proxyApiKey: '',
   rotation: 'roundRobin',
   retryMax: 3,
   retryBudgetSecs: 20,
@@ -729,6 +742,7 @@ const DEFAULT_SETTINGS: Settings = {
   creditsConcurrency: 10,
   claudeProbeModel: DEFAULT_CLAUDE_PROBE_MODEL,
   autostartServer: true,
+  hideDockIcon: false,
   launchAtLogin: false,
   language: 'zh-CN',
 };
@@ -800,6 +814,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   let running = true;
   let startedAt = now - 4 * 3600 * 1000;
   let serverLastError: string | null = null;
+  let nextImportRunId = 0;
 
   const listeners = new Map<IpcEventName, Set<Handler>>();
 
@@ -821,10 +836,19 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   }
 
   function status(): ServerStatus {
+    const uptimeSecs = running
+      ? Math.floor((Date.now() - startedAt) / 1000)
+      : 0;
+    const refreshIntervalSecs = Math.max(1, settings.probeIntervalSecs);
+    const secondsUntilRefresh =
+      refreshIntervalSecs - (uptimeSecs % refreshIntervalSecs);
     return {
       running,
       port: settings.port,
-      uptimeSecs: running ? Math.floor((Date.now() - startedAt) / 1000) : 0,
+      uptimeSecs,
+      nextRefreshAt: running
+        ? new Date(Date.now() + secondsUntilRefresh * 1000).toISOString()
+        : null,
       totalKeys: keys.length,
       activeKeys: countActive(),
       lastError: serverLastError,
@@ -1197,12 +1221,6 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           continue;
         }
         existingMasks.add(masked);
-        // Import path mirrors the real backend: new keys get a credits
-        // snapshot immediately (no separate "probe all" step required).
-        const total = randomInt(rng, 10, 150);
-        const used = randomInt(rng, 0, Math.floor(total * 0.7));
-        const remaining = Math.round((total - used) * 100) / 100;
-        const claudeUsable = rng() > 0.15;
         const id = uuid(rng);
         secrets.set(id, plaintext);
         const key: ApiKey = {
@@ -1216,24 +1234,103 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           lastUsedAt: null,
           totalRequests: 0,
           totalTokens: 0,
-          creditsTotal: total,
-          creditsUsed: used,
-          creditsRemaining: remaining,
-          creditsCheckedAt: new Date().toISOString(),
-          claudeUsable,
-          claudeError: claudeUsable
-            ? null
-            : claudeError(settings.claudeProbeModel),
-          claudeCheckedAt: new Date().toISOString(),
-          claudeModel: settings.claudeProbeModel,
+          creditsTotal: null,
+          creditsUsed: null,
+          creditsRemaining: null,
+          creditsCheckedAt: null,
+          creditsError: null,
+          creditsAttemptedAt: null,
+          claudeUsable: null,
+          claudeError: null,
+          claudeCheckedAt: null,
+          claudeModel: null,
           createdAt: new Date().toISOString(),
         };
         keys = [...keys, key];
         added.push(key.id);
-        emit('key:updated', key);
       }
 
       emit('server:status', status());
+      if (added.length > 0) {
+        const runId = `mock-import-${++nextImportRunId}`;
+        const phaseTotal = added.length;
+        const total = phaseTotal * 2;
+
+        emit('keys:import-progress', {
+          runId,
+          phase: 'credits',
+          completed: 0,
+          total,
+          phaseCompleted: 0,
+          phaseTotal,
+        });
+        for (const [index, id] of added.entries()) {
+          await lag();
+          const target = keys.find((key) => key.id === id);
+          if (!target) continue;
+          const creditsTotal = randomInt(rng, 10, 150);
+          const creditsUsed = randomInt(rng, 0, Math.floor(creditsTotal * 0.7));
+          const attemptedAt = new Date().toISOString();
+          replaceKey({
+            ...target,
+            creditsTotal,
+            creditsUsed,
+            creditsRemaining:
+              Math.round((creditsTotal - creditsUsed) * 100) / 100,
+            creditsCheckedAt: attemptedAt,
+            creditsAttemptedAt: attemptedAt,
+          });
+          emit('keys:import-progress', {
+            runId,
+            phase: 'credits',
+            completed: index + 1,
+            total,
+            phaseCompleted: index + 1,
+            phaseTotal,
+          });
+        }
+
+        emit('keys:import-progress', {
+          runId,
+          phase: 'claude',
+          completed: phaseTotal,
+          total,
+          phaseCompleted: 0,
+          phaseTotal,
+        });
+        for (const [index, id] of added.entries()) {
+          await lag();
+          const target = keys.find((key) => key.id === id);
+          if (!target) continue;
+          const claudeUsable = rng() > 0.15;
+          replaceKey({
+            ...target,
+            claudeUsable,
+            claudeError: claudeUsable
+              ? null
+              : claudeError(settings.claudeProbeModel),
+            claudeCheckedAt: new Date().toISOString(),
+            claudeModel: settings.claudeProbeModel,
+          });
+          emit('keys:import-progress', {
+            runId,
+            phase: 'claude',
+            completed: phaseTotal + index + 1,
+            total,
+            phaseCompleted: index + 1,
+            phaseTotal,
+          });
+        }
+        emit('keys:import-progress', {
+          runId,
+          phase: 'complete',
+          completed: total,
+          total,
+          phaseCompleted: phaseTotal,
+          phaseTotal,
+        });
+      }
+
       return {
         added,
         duplicatesInPaste: parsed.duplicatesInPaste,
@@ -1285,6 +1382,39 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const next: ApiKey = { ...target, label: args.label };
       replaceKey(next);
       return next;
+    },
+
+    async keysRefreshCredits(args: KeysRefreshCreditsArgs) {
+      const targetIds =
+        args.ids === undefined
+          ? keys.map((key) => key.id)
+          : [...new Set(args.ids)].filter((id) =>
+              keys.some((key) => key.id === id),
+            );
+      const updated: ApiKey[] = [];
+
+      for (const id of targetIds) {
+        await lag();
+        const target = keys.find((key) => key.id === id);
+        if (!target) continue;
+
+        const total = target.creditsTotal ?? randomInt(rng, 10, 150);
+        const used = randomInt(rng, 0, Math.floor(total * 0.9));
+        const attemptedAt = new Date().toISOString();
+        const next: ApiKey = {
+          ...target,
+          creditsTotal: total,
+          creditsUsed: used,
+          creditsRemaining: Math.round((total - used) * 100) / 100,
+          creditsCheckedAt: attemptedAt,
+          creditsError: null,
+          creditsAttemptedAt: attemptedAt,
+        };
+        replaceKey(next);
+        updated.push(next);
+      }
+
+      return updated;
     },
 
     async keysProbe(args: KeysProbeArgs) {
@@ -1342,6 +1472,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           creditsUsed: used,
           creditsRemaining: remaining,
           creditsCheckedAt: new Date().toISOString(),
+          creditsError: null,
+          creditsAttemptedAt: new Date().toISOString(),
           claudeUsable,
           claudeError: claudeUsable
             ? null
@@ -1381,6 +1513,14 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       ) {
         throw new Error(
           'Claude probe model must start with anthropic/claude-.',
+        );
+      }
+      if (
+        patch.proxyApiKey !== undefined &&
+        !PROXY_API_KEY_RE.test(patch.proxyApiKey)
+      ) {
+        throw new Error(
+          'Proxy access key must be empty or contain 8–128 header-safe characters.',
         );
       }
       settings = { ...settings, ...patch };

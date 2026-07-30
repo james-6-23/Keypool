@@ -34,10 +34,11 @@ async fn a_successful_request_is_persisted_and_charged_to_its_key() {
     let store = Store::open(temp_db()).unwrap();
     let key_id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
     let proxy = start_proxy_with_store(&mock.base, store.clone()).await;
+    let model = "openai/gpt-4o";
 
     let resp = client()
         .post(format!("{proxy}/v1/chat/completions"))
-        .body("{}")
+        .body(format!(r#"{{"model":"{model}"}}"#))
         .send()
         .await
         .unwrap();
@@ -47,6 +48,7 @@ async fn a_successful_request_is_persisted_and_charged_to_its_key() {
     assert_eq!(logs.len(), 1);
     let log = &logs[0];
     assert_eq!(log.endpoint, "/v1/chat/completions");
+    assert_eq!(log.model.as_deref(), Some(model));
     assert_eq!(log.origin, RequestOrigin::Upstream);
     assert_eq!(log.error_kind, None);
     assert_eq!(log.status_code, Some(200));

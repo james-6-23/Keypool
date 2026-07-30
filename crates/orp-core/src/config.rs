@@ -11,6 +11,13 @@ pub struct Config {
     /// `{upstream_base}/v1/messages`, the OpenAI one at
     /// `{upstream_base}/v1/chat/completions`.
     pub upstream_base: String,
+    /// Optional credential required from local proxy clients. An empty value
+    /// preserves the original loopback-only, no-auth behaviour.
+    ///
+    /// `serde(default)` is the upgrade path for settings files written before
+    /// client authentication existed.
+    #[serde(default)]
+    pub proxy_api_key: String,
     pub rotation: RotationStrategy,
     /// Total attempts against the upstream, not extra retries: 3 means at most
     /// three requests (one initial + two retries). CONTRACT.md §1.
@@ -33,6 +40,14 @@ pub struct Config {
     #[serde(default = "default_claude_probe_model")]
     pub claude_probe_model: String,
     pub autostart_server: bool,
+    /// On macOS, keep the running app in the menu bar without a Dock icon.
+    ///
+    /// The Tauri shell owns the platform side effect, but this lives in the
+    /// shared settings shape so it persists and crosses IPC with the rest of
+    /// the desktop preferences. Missing values preserve the old Dock-visible
+    /// behaviour for existing settings files.
+    #[serde(default)]
+    pub hide_dock_icon: bool,
     pub launch_at_login: bool,
     /// UI language. Lives here rather than only in the GUI because
     /// CONTRACT.md §3.2.0 makes the *backend's* error sentences follow it too —
@@ -87,6 +102,7 @@ impl Default for Config {
         Self {
             port: 3100,
             upstream_base: "https://openrouter.ai/api".to_string(),
+            proxy_api_key: String::new(),
             rotation: RotationStrategy::RoundRobin,
             retry_max: 3,
             retry_budget_secs: 20,
@@ -96,6 +112,7 @@ impl Default for Config {
             credits_concurrency: default_credits_concurrency(),
             claude_probe_model: default_claude_probe_model(),
             autostart_server: true,
+            hide_dock_icon: false,
             launch_at_login: false,
             language: Language::ZhCn,
         }

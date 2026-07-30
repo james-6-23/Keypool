@@ -93,6 +93,7 @@ fn error_kind_to_str(k: ErrorKind) -> &'static str {
         ErrorKind::ConnectFailed => "connectFailed",
         ErrorKind::UpstreamStatus => "upstreamStatus",
         ErrorKind::BadRequest => "badRequest",
+        ErrorKind::Unauthorized => "unauthorized",
         ErrorKind::StreamTruncated => "streamTruncated",
         ErrorKind::NotRouted => "notRouted",
     }
@@ -105,6 +106,7 @@ fn error_kind_from_str(s: &str) -> Result<ErrorKind> {
         "connectFailed" => ErrorKind::ConnectFailed,
         "upstreamStatus" => ErrorKind::UpstreamStatus,
         "badRequest" => ErrorKind::BadRequest,
+        "unauthorized" => ErrorKind::Unauthorized,
         "streamTruncated" => ErrorKind::StreamTruncated,
         "notRouted" => ErrorKind::NotRouted,
         other => return Err(Error::Config(format!("unknown error kind {other:?}"))),
@@ -312,9 +314,11 @@ impl Store {
     ///
     /// Rows with no `key_id` are excluded from `by_key` rather than bucketed
     /// under a placeholder: a `noKeys` failure never had a key, so attributing
-    /// it to one would be a fiction. Same for `model` on a request that never
-    /// reached the upstream. Both still count towards `error_rate`, which is
-    /// why the totals do not equal the sum of either breakdown.
+    /// it to one would be a fiction. Requests with an absent or non-JSON model
+    /// hint are likewise omitted from `by_model`; proxy-origin rows can still
+    /// have a model when their body was successfully read. Both exclusions
+    /// still count towards `error_rate`, which is why the totals do not equal
+    /// the sum of either breakdown.
     pub fn usage_summary(
         &self,
         from: chrono::DateTime<chrono::Utc>,
@@ -481,6 +485,7 @@ mod tests {
             ErrorKind::ConnectFailed,
             ErrorKind::UpstreamStatus,
             ErrorKind::BadRequest,
+            ErrorKind::Unauthorized,
             ErrorKind::StreamTruncated,
         ]
         .into_iter()
@@ -495,7 +500,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(page.items.len(), 6);
+        assert_eq!(page.items.len(), 7);
     }
 
     #[test]
@@ -887,6 +892,7 @@ mod tests {
             ErrorKind::ConnectFailed,
             ErrorKind::UpstreamStatus,
             ErrorKind::BadRequest,
+            ErrorKind::Unauthorized,
             ErrorKind::StreamTruncated,
             ErrorKind::NotRouted,
         ];
