@@ -101,13 +101,26 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Keypool failed to start")
         .run(|app, event| {
-            // Every exit route has to stop the proxy gracefully, not just the
-            // tray's Quit item. Cmd-Q is the way a Mac user actually quits, and
-            // without this it kills the process outright — cutting whatever
-            // stream is in flight, which the user has already been billed for.
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let shared = app.state::<Arc<Shared>>().inner().clone();
-                tauri::async_runtime::block_on(commands::stop(&shared));
+            match event {
+                // Finder, Spotlight and Dock reopen an existing macOS process
+                // instead of launching a second instance. When every window is
+                // hidden, restore the control window ourselves.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } if should_restore_main_window(has_visible_windows) => {
+                    show_main_window(app);
+                }
+                // Every exit route has to stop the proxy gracefully, not just
+                // the tray's Quit item. Cmd-Q is the way a Mac user actually
+                // quits, and without this it kills whatever stream is in
+                // flight, which the user has already been billed for.
+                tauri::RunEvent::ExitRequested { .. } => {
+                    let shared = app.state::<Arc<Shared>>().inner().clone();
+                    tauri::async_runtime::block_on(commands::stop(&shared));
+                }
+                _ => {}
             }
         });
 }
@@ -183,6 +196,12 @@ pub fn sync_dock_visibility(app: &tauri::AppHandle) {
 /// Using the release avoids triggering on a press the user drags away from.
 fn is_primary_tray_click(button: MouseButton, button_state: MouseButtonState) -> bool {
     button == MouseButton::Left && button_state == MouseButtonState::Up
+}
+
+/// macOS only asks us to restore a window when its normal activation found no
+/// visible Keypool windows. A visible window already receives system focus.
+fn should_restore_main_window(has_visible_windows: bool) -> bool {
+    !has_visible_windows
 }
 
 /// Loads the transparent, single-colour menu-bar mark rather than reusing the
@@ -287,7 +306,9 @@ fn hide_main_window(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dock_should_be_visible, is_primary_tray_click, menu_bar_icon};
+    use super::{
+        dock_should_be_visible, is_primary_tray_click, menu_bar_icon, should_restore_main_window,
+    };
     use tauri::tray::{MouseButton, MouseButtonState};
 
     #[test]
@@ -335,5 +356,11 @@ mod tests {
             MouseButton::Right,
             MouseButtonState::Up,
         ));
+    }
+
+    #[test]
+    fn a_macos_reopen_restores_only_when_every_window_is_hidden() {
+        assert!(should_restore_main_window(false));
+        assert!(!should_restore_main_window(true));
     }
 }
