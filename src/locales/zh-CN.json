@@ -275,6 +275,58 @@
     "copied": "已复制",
     "copyFailed": "无法写入剪贴板",
     "copyAria": "复制 base URL",
+    "metric": {
+      "open": "查看{{label}}"
+    },
+    "connection": {
+      "title": "连接客户端",
+      "subtitle": "复制与你使用的客户端匹配的配置；访问密钥会写入剪贴板，不会显示在页面上。",
+      "settings": "管理访问密钥",
+      "copy": "复制配置",
+      "proxyRunning": "代理正在运行",
+      "proxyStopped": "请先启动代理",
+      "localOnly": "仅本机访问，未启用代理访问密钥",
+      "proxyKey": "已启用访问密钥 {{key}}",
+      "claude": {
+        "title": "Claude Code",
+        "help": "Base URL 不带 /v1；Claude Code 会自行补上 /v1/messages。",
+        "copied": "Claude Code 配置已复制"
+      },
+      "openai": {
+        "title": "OpenAI 兼容客户端",
+        "help": "使用以 /v1 结尾的 Base URL，适用于 OpenAI 格式工具。",
+        "copied": "OpenAI 客户端配置已复制"
+      }
+    },
+    "attention": {
+      "title": "需要处理",
+      "subtitle": "优先处理会影响代理可用性的项目。",
+      "proxyStopped": {
+        "title": "代理未运行",
+        "detail": "客户端暂时无法使用 Keypool。",
+        "action": "启动代理"
+      },
+      "noKeys": {
+        "title": "还没有可用 Key",
+        "detail": "导入 OpenRouter Key 后，代理才能转发模型请求。",
+        "action": "前往导入"
+      },
+      "credits": {
+        "title": "{{count}} 个 Key 刷新额度失败",
+        "detail": "保留了上一次成功的额度；查看失败项后可单独重试。",
+        "action": "查看失败项"
+      },
+      "dead": {
+        "title": "{{count}} 个 Key 已失效",
+        "detail": "这些 Key 不会自动恢复，需要手动探活确认。",
+        "action": "查看失效 Key"
+      },
+      "claude": {
+        "title": "没有已验证可用的 Claude Key",
+        "detail": "检查尚未检测、待重测或不可用的 Key，确认当前测试模型。",
+        "action": "检查 Claude 状态"
+      }
+    },
     "toast": {
       "started": "代理已启动",
       "stopped": "代理已停止",
@@ -393,6 +445,12 @@
     "filterAria": "按状态筛选",
     "claudeFilterAria": "按 Claude 状态筛选",
     "claudeFilterAll": "全部 Claude 状态",
+    "quickView": {
+      "claudeRoutable": "Claude 可调度",
+      "claudeNeedsCheck": "Claude 需要处理",
+      "creditsRefreshFailed": "额度刷新失败",
+      "clear": "清除“{{view}}”视图"
+    },
     "sortAria": "排序",
     "selectAllAria": "全选当前页的 key",
     "allStatuses": "全部状态",

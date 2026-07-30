@@ -3,6 +3,7 @@ import { Claude } from '@lobehub/icons';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
+  ChevronRight,
   Play,
   Square,
   Copy,
@@ -20,6 +21,8 @@ import {
 import { completedOnly, useRecentRequests } from '@/hooks/useIpcEvents';
 import { cn, formatClock, formatCompact, formatUptime } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
+import { isClaudeRoutable, persistedClaudeProbeState } from '@/lib/keyHealth';
+import type { KeyListView } from '@/lib/keyListView';
 import type { ApiKey, ErrorKind, KeyStatus } from '@/lib/ipc';
 
 function Metric({
@@ -29,6 +32,8 @@ function Metric({
   hint,
   tone,
   icon,
+  onClick,
+  actionLabel,
 }: {
   testId: string;
   label: string;
@@ -36,12 +41,11 @@ function Metric({
   hint?: string;
   tone?: 'active' | 'cooling' | 'dead' | 'disabled' | 'primary';
   icon?: React.ReactNode;
+  onClick?: () => void;
+  actionLabel?: string;
 }) {
-  return (
-    <div
-      data-testid={testId}
-      className="flex min-w-[8.75rem] flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5"
-    >
+  const content = (
+    <>
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
         {icon}
         {label}
@@ -66,6 +70,38 @@ function Metric({
           {hint}
         </div>
       )}
+      {onClick !== undefined && actionLabel !== undefined && (
+        <span className="mt-auto flex items-center gap-0.5 pt-0.5 text-2xs font-medium text-primary">
+          {actionLabel}
+          <ChevronRight className="h-3 w-3" aria-hidden />
+        </span>
+      )}
+    </>
+  );
+
+  const className = cn(
+    'flex min-w-[8.75rem] flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5',
+    onClick !== undefined &&
+      'text-left transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+  );
+
+  if (onClick !== undefined) {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        className={className}
+        onClick={onClick}
+        aria-label={actionLabel}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <div data-testid={testId} className={className}>
+      {content}
     </div>
   );
 }
@@ -103,17 +139,11 @@ function countKeys(
   for (const key of keys) {
     counts[key.status] += 1;
     const claudeAvailable =
-      key.claudeUsable === true &&
-      key.claudeCheckedAt !== null &&
-      key.claudeModel === claudeProbeModel;
+      persistedClaudeProbeState(key, claudeProbeModel) === 'available';
     if (!claudeAvailable) continue;
 
     counts.claudeAvailable += 1;
-    if (
-      key.status === 'active' &&
-      key.creditsRemaining !== null &&
-      key.creditsRemaining > 5
-    ) {
+    if (isClaudeRoutable(key, claudeProbeModel)) {
       counts.claudeRoutable += 1;
     }
   }
@@ -121,7 +151,37 @@ function countKeys(
   return counts;
 }
 
-export function DashboardScreen() {
+interface DashboardScreenProps {
+  /** Open the Key table with an operation-specific view applied. */
+  onOpenKeys?: (view: KeyListView) => void;
+  /** Open the Key table directly into its bulk-import editor. */
+  onOpenImport?: () => void;
+  /** Settings owns proxy credentials, so the guide links there rather than duplicating an editor. */
+  onOpenSettings?: () => void;
+}
+
+type AttentionItem = {
+  id: string;
+  title: string;
+  detail: string;
+  tone: 'warning' | 'danger' | 'primary';
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
+};
+
+function maskProxyApiKey(value: string): string {
+  if (value.length === 0) return '';
+  if (value.length <= 10) return '••••••••';
+  return `${value.slice(0, 5)}••••${value.slice(-4)}`;
+}
+
+export function DashboardScreen({
+  onOpenKeys,
+  onOpenImport,
+  onOpenSettings,
+}: DashboardScreenProps = {}) {
   const { t } = useTranslation();
   const status = useServerStatus();
   const keys = useKeys();
@@ -258,6 +318,117 @@ export function DashboardScreen() {
     });
   };
 
+  const proxyApiKey = settings.data?.proxyApiKey.trim() ?? '';
+  const clientApiKey = proxyApiKey === '' ? 'dummy' : proxyApiKey;
+  const claudeCodeConfig = [
+    `export ANTHROPIC_BASE_URL="${baseUrl}"`,
+    `export ANTHROPIC_AUTH_TOKEN="${clientApiKey}"`,
+    'export ANTHROPIC_API_KEY=""',
+  ].join('\n');
+  const openAiConfig = [
+    `export OPENAI_BASE_URL="${baseUrl}/v1"`,
+    `export OPENAI_API_KEY="${clientApiKey}"`,
+  ].join('\n');
+
+  const copyClientConfig = (client: 'claude' | 'openai') => {
+    const value = client === 'claude' ? claudeCodeConfig : openAiConfig;
+    void navigator.clipboard.writeText(value).then(
+      () => toast.success(t(`dashboard.connection.${client}.copied`)),
+      () => toast.error(t('dashboard.copyFailed')),
+    );
+  };
+
+  const attentionItems = useMemo((): AttentionItem[] => {
+    if (keys.data === undefined || counts === null) return [];
+
+    const items: AttentionItem[] = [];
+    const keyAction = (view: KeyListView, label: string) =>
+      onOpenKeys === undefined
+        ? undefined
+        : { label, onClick: () => onOpenKeys(view) };
+
+    if (!running) {
+      items.push({
+        id: 'proxy-stopped',
+        title: t('dashboard.attention.proxyStopped.title'),
+        detail: t('dashboard.attention.proxyStopped.detail'),
+        tone: 'primary',
+        action: {
+          label: t('dashboard.attention.proxyStopped.action'),
+          onClick: onToggle,
+        },
+      });
+    }
+
+    if (counts.total === 0) {
+      items.push({
+        id: 'no-keys',
+        title: t('dashboard.attention.noKeys.title'),
+        detail: t('dashboard.attention.noKeys.detail'),
+        tone: 'warning',
+        action:
+          onOpenImport === undefined
+            ? keyAction('all', t('dashboard.attention.noKeys.action'))
+            : {
+                label: t('dashboard.attention.noKeys.action'),
+                onClick: onOpenImport,
+              },
+      });
+      return items;
+    }
+
+    const creditRefreshFailures = keys.data.filter(
+      (key) => key.creditsError !== null,
+    ).length;
+    if (creditRefreshFailures > 0) {
+      items.push({
+        id: 'credits-refresh-failed',
+        title: t('dashboard.attention.credits.title', {
+          count: creditRefreshFailures,
+        }),
+        detail: t('dashboard.attention.credits.detail'),
+        tone: 'warning',
+        action: keyAction(
+          'creditsRefreshFailed',
+          t('dashboard.attention.credits.action'),
+        ),
+      });
+    }
+
+    if (counts.dead > 0) {
+      items.push({
+        id: 'dead-keys',
+        title: t('dashboard.attention.dead.title', { count: counts.dead }),
+        detail: t('dashboard.attention.dead.detail'),
+        tone: 'danger',
+        action: keyAction('dead', t('dashboard.attention.dead.action')),
+      });
+    }
+
+    if (counts.active > 0 && counts.claudeAvailable === 0) {
+      items.push({
+        id: 'claude-needs-check',
+        title: t('dashboard.attention.claude.title'),
+        detail: t('dashboard.attention.claude.detail'),
+        tone: 'warning',
+        action: keyAction(
+          'claudeNeedsCheck',
+          t('dashboard.attention.claude.action'),
+        ),
+      });
+    }
+
+    return items.slice(0, 3);
+  }, [counts, keys.data, onOpenImport, onOpenKeys, onToggle, running, t]);
+
+  const keyMetricAction = (view: KeyListView, label: string) => {
+    if (onOpenKeys === undefined) return {};
+    return {
+      onClick: () => onOpenKeys(view),
+      actionLabel: t('dashboard.metric.open', { label }),
+    };
+  };
+
   return (
     <div className="page-shell">
       <div className="page-inner">
@@ -385,6 +556,167 @@ export function DashboardScreen() {
           </div>
         )}
 
+        {settings.data !== undefined && (
+          <section
+            className="inset-group overflow-hidden"
+            data-testid="client-connection-guide"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/45 px-5 py-3.5">
+              <div>
+                <h2 className="text-[13px] font-semibold tracking-tight">
+                  {t('dashboard.connection.title')}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  {t('dashboard.connection.subtitle')}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenSettings}
+                disabled={onOpenSettings === undefined}
+              >
+                {t('dashboard.connection.settings')}
+              </Button>
+            </div>
+
+            <div className="grid divide-y divide-border/45 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+              <div className="px-5 py-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[13px] font-medium">
+                    {t('dashboard.connection.claude.title')}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => copyClientConfig('claude')}
+                  >
+                    <Copy className="h-3 w-3" />
+                    {t('dashboard.connection.copy')}
+                  </Button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {t('dashboard.connection.claude.help')}
+                </p>
+                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
+                  {baseUrl}
+                </code>
+              </div>
+
+              <div className="px-5 py-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[13px] font-medium">
+                    {t('dashboard.connection.openai.title')}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => copyClientConfig('openai')}
+                  >
+                    <Copy className="h-3 w-3" />
+                    {t('dashboard.connection.copy')}
+                  </Button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {t('dashboard.connection.openai.help')}
+                </p>
+                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
+                  {baseUrl}/v1
+                </code>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/45 bg-muted/[0.18] px-5 py-2.5 text-2xs text-muted-foreground">
+              <span
+                className={cn(
+                  'flex items-center gap-1.5 font-medium',
+                  running ? 'text-status-active' : 'text-status-cooling',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    running ? 'bg-status-active' : 'bg-status-cooling',
+                  )}
+                />
+                {running
+                  ? t('dashboard.connection.proxyRunning')
+                  : t('dashboard.connection.proxyStopped')}
+              </span>
+              <span className="hidden text-border sm:inline" aria-hidden>
+                ·
+              </span>
+              <span>
+                {proxyApiKey === ''
+                  ? t('dashboard.connection.localOnly')
+                  : t('dashboard.connection.proxyKey', {
+                      key: maskProxyApiKey(proxyApiKey),
+                    })}
+              </span>
+            </div>
+          </section>
+        )}
+
+        {attentionItems.length > 0 && (
+          <section
+            className="inset-group overflow-hidden"
+            data-testid="dashboard-attention"
+          >
+            <div className="flex items-center justify-between border-b border-border/45 px-5 py-3">
+              <div>
+                <h2 className="text-[13px] font-semibold tracking-tight">
+                  {t('dashboard.attention.title')}
+                </h2>
+                <p className="mt-0.5 text-2xs text-muted-foreground">
+                  {t('dashboard.attention.subtitle')}
+                </p>
+              </div>
+              <span className="tabular rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+                {attentionItems.length}
+              </span>
+            </div>
+            <div>
+              {attentionItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/40 px-5 py-3 last:border-0"
+                >
+                  <span
+                    className={cn(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      item.tone === 'danger' && 'bg-status-dead',
+                      item.tone === 'warning' && 'bg-status-cooling',
+                      item.tone === 'primary' && 'bg-primary',
+                    )}
+                    aria-hidden
+                  />
+                  <div className="min-w-[12rem] flex-1">
+                    <div className="text-xs font-medium">{item.title}</div>
+                    <div className="mt-0.5 text-2xs leading-relaxed text-muted-foreground">
+                      {item.detail}
+                    </div>
+                  </div>
+                  {item.action !== undefined && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="ml-auto"
+                      onClick={item.action.onClick}
+                    >
+                      {item.action.label}
+                      <ChevronRight className="h-3 w-3" aria-hidden />
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Metrics strip — one group, hairline dividers */}
         <section className="inset-group">
           <div className="flex divide-x divide-border/50 overflow-x-auto">
@@ -393,6 +725,7 @@ export function DashboardScreen() {
               label={t('dashboard.stat.total')}
               value={countValue(counts?.total)}
               hint={t('dashboard.hint.inPool')}
+              {...keyMetricAction('all', t('dashboard.stat.total'))}
             />
             <Metric
               testId="dashboard-metric-active"
@@ -400,6 +733,7 @@ export function DashboardScreen() {
               value={countValue(counts?.active)}
               tone="active"
               hint={t('dashboard.hint.inRotation')}
+              {...keyMetricAction('active', t('dashboard.stat.poolActive'))}
             />
             <Metric
               testId="dashboard-metric-claude-available"
@@ -414,6 +748,10 @@ export function DashboardScreen() {
                       model: settings.data.claudeProbeModel,
                     })
               }
+              {...keyMetricAction(
+                'claudeAvailable',
+                t('dashboard.stat.claudeAvailable'),
+              )}
             />
             <Metric
               testId="dashboard-metric-claude-routable"
@@ -422,6 +760,10 @@ export function DashboardScreen() {
               tone="primary"
               icon={<Claude.Color size={12} aria-hidden />}
               hint={t('dashboard.hint.claudeRoutable')}
+              {...keyMetricAction(
+                'claudeRoutable',
+                t('dashboard.stat.claudeRoutable'),
+              )}
             />
             <Metric
               testId="dashboard-metric-cooling"
@@ -429,6 +771,7 @@ export function DashboardScreen() {
               value={countValue(counts?.cooling)}
               tone="cooling"
               hint={t('dashboard.hint.benched')}
+              {...keyMetricAction('cooling', t('keyStatus.cooling.label'))}
             />
             <Metric
               testId="dashboard-metric-dead"
@@ -436,6 +779,7 @@ export function DashboardScreen() {
               value={countValue(counts?.dead)}
               tone="dead"
               hint={t('dashboard.hint.needsProbe')}
+              {...keyMetricAction('dead', t('keyStatus.dead.label'))}
             />
             <Metric
               testId="dashboard-metric-disabled"
@@ -443,6 +787,7 @@ export function DashboardScreen() {
               value={countValue(counts?.disabled)}
               tone="disabled"
               hint={t('dashboard.hint.turnedOff')}
+              {...keyMetricAction('disabled', t('keyStatus.disabled.label'))}
             />
           </div>
         </section>

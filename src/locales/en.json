@@ -276,6 +276,58 @@
     "copied": "Copied",
     "copyFailed": "Could not copy to clipboard",
     "copyAria": "Copy base URL",
+    "metric": {
+      "open": "View {{label}}"
+    },
+    "connection": {
+      "title": "Connect a client",
+      "subtitle": "Copy the configuration for your client. The access key goes to the clipboard and is never shown here.",
+      "settings": "Manage access key",
+      "copy": "Copy config",
+      "proxyRunning": "Proxy is running",
+      "proxyStopped": "Start the proxy first",
+      "localOnly": "Local-only access; no proxy access key is set",
+      "proxyKey": "Proxy access key enabled: {{key}}",
+      "claude": {
+        "title": "Claude Code",
+        "help": "The base URL has no /v1; Claude Code appends /v1/messages itself.",
+        "copied": "Claude Code configuration copied"
+      },
+      "openai": {
+        "title": "OpenAI-compatible clients",
+        "help": "Use the Base URL ending in /v1 for OpenAI-format tools.",
+        "copied": "OpenAI client configuration copied"
+      }
+    },
+    "attention": {
+      "title": "Needs attention",
+      "subtitle": "Resolve the items that can affect proxy availability first.",
+      "proxyStopped": {
+        "title": "Proxy is not running",
+        "detail": "Clients cannot use Keypool until it starts.",
+        "action": "Start proxy"
+      },
+      "noKeys": {
+        "title": "No usable keys yet",
+        "detail": "Import OpenRouter keys before the proxy can forward model requests.",
+        "action": "Go to import"
+      },
+      "credits": {
+        "title": "Credit refresh failed for {{count}} key(s)",
+        "detail": "The last successful balance is preserved; inspect these keys and retry individually.",
+        "action": "View failures"
+      },
+      "dead": {
+        "title": "{{count}} key(s) are dead",
+        "detail": "These keys never recover automatically; probe them manually to confirm.",
+        "action": "View dead keys"
+      },
+      "claude": {
+        "title": "No verified Claude key is available",
+        "detail": "Review unchecked, stale, or unavailable keys against the current test model.",
+        "action": "Review Claude status"
+      }
+    },
     "toast": {
       "started": "Proxy started",
       "stopped": "Proxy stopped",
@@ -394,6 +446,12 @@
     "filterAria": "Filter by status",
     "claudeFilterAria": "Filter by Claude status",
     "claudeFilterAll": "All Claude states",
+    "quickView": {
+      "claudeRoutable": "Claude routable",
+      "claudeNeedsCheck": "Claude needs attention",
+      "creditsRefreshFailed": "Credit refresh failed",
+      "clear": "Clear {{view}} view"
+    },
     "sortAria": "Sort by",
     "selectAllAria": "Select all keys on this page",
     "allStatuses": "All statuses",

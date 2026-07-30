@@ -1,19 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { __setIpcForTests, createMockIpc, type ApiKey } from '@/lib/ipc';
 import { setLanguage } from '@/lib/i18n';
 import { DashboardScreen } from './DashboardScreen';
 
-function renderScreen() {
+function renderScreen(
+  props: React.ComponentProps<typeof DashboardScreen> = {},
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <DashboardScreen />
+        <DashboardScreen {...props} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -129,5 +132,45 @@ describe('DashboardScreen key metrics', () => {
     });
 
     expect(screen.queryByText('999')).not.toBeInTheDocument();
+  });
+
+  it('turns metrics and the client guide into actionable navigation', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    __setIpcForTests(ipc);
+    const onOpenKeys = vi.fn();
+    const onOpenSettings = vi.fn();
+    const user = userEvent.setup();
+
+    renderScreen({ onOpenKeys, onOpenSettings });
+
+    await user.click(
+      await screen.findByRole('button', { name: 'View Pool active' }),
+    );
+    expect(onOpenKeys).toHaveBeenCalledWith('active');
+
+    await user.click(screen.getByRole('button', { name: 'Manage access key' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('client-connection-guide')).toHaveTextContent(
+      'Claude Code',
+    );
+  });
+
+  it('opens the import flow directly when the pool is empty', async () => {
+    const ipc = createMockIpc({
+      keyCount: 1,
+      logCount: 0,
+      liveEvents: false,
+      latency: 0,
+    });
+    __setIpcForTests({ ...ipc, keysList: async () => [] });
+    const onOpenImport = vi.fn();
+    const user = userEvent.setup();
+
+    renderScreen({ onOpenImport });
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Go to import' }),
+    );
+    expect(onOpenImport).toHaveBeenCalledTimes(1);
   });
 });

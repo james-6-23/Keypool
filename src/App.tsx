@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Toaster } from 'sonner';
 import {
   Tooltip,
@@ -29,6 +29,7 @@ import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
+import type { KeyListView, KeyListViewIntent } from '@/lib/keyListView';
 import type { Language } from '@/lib/ipc/types';
 import appLogo from '../src-tauri/icons/128x128.png';
 const DashboardScreen = lazy(() =>
@@ -118,6 +119,12 @@ function SidebarToggle({
 function AppShell() {
   const { t, i18n } = useTranslation();
   const [screen, setScreen] = useState<ScreenId>('dashboard');
+  const [keyViewIntent, setKeyViewIntent] = useState<KeyListViewIntent | null>(
+    null,
+  );
+  const [importIntent, setImportIntent] = useState<number | null>(null);
+  const nextKeyViewIntentId = useRef(0);
+  const nextImportIntentId = useRef(0);
   const [sidebarCollapsed, setSidebarCollapsed] =
     useState(loadSidebarCollapsed);
   const [theme, toggleTheme] = useTheme();
@@ -155,6 +162,17 @@ function AppShell() {
     sidebarCollapsed ? 'app.expandSidebar' : 'app.collapseSidebar',
   );
   const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
+  const openKeyView = (view: KeyListView) => {
+    nextKeyViewIntentId.current += 1;
+    setKeyViewIntent({ id: nextKeyViewIntentId.current, view });
+    setScreen('keys');
+  };
+  const openKeyImport = () => {
+    nextImportIntentId.current += 1;
+    setKeyViewIntent({ id: ++nextKeyViewIntentId.current, view: 'all' });
+    setImportIntent(nextImportIntentId.current);
+    setScreen('keys');
+  };
 
   return (
     <>
@@ -363,8 +381,24 @@ function AppShell() {
               </div>
             }
           >
-            {screen === 'dashboard' && <DashboardScreen />}
-            {screen === 'keys' && <KeysScreen />}
+            {screen === 'dashboard' && (
+              <DashboardScreen
+                onOpenKeys={openKeyView}
+                onOpenImport={openKeyImport}
+                onOpenSettings={() => setScreen('settings')}
+              />
+            )}
+            {screen === 'keys' && (
+              <KeysScreen
+                viewIntent={keyViewIntent}
+                importIntent={importIntent}
+                onImportIntentHandled={(id) => {
+                  setImportIntent((current) =>
+                    current === id ? null : current,
+                  );
+                }}
+              />
+            )}
             {screen === 'logs' && <LogsScreen />}
             {screen === 'usage' && <UsageScreen />}
             {screen === 'settings' && (

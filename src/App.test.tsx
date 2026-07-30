@@ -59,4 +59,17 @@ describe('App sidebar', () => {
       expect(localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('false');
     });
   });
+
+  it('opens the Keys screen when a Dashboard metric is selected', async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await user.click(
+      await screen.findByRole('button', { name: 'View Pool active' }),
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Keys' }),
+    ).toBeInTheDocument();
+  });
 });

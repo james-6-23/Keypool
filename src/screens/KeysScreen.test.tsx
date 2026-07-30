@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,7 +18,7 @@ function IpcEventBridge() {
   return null;
 }
 
-function renderScreen() {
+function renderScreen(props: ComponentProps<typeof KeysScreen> = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -27,7 +27,7 @@ function renderScreen() {
       <TooltipProvider>
         <IpcEventBridge />
         <KeyProbeTaskProvider>
-          <KeysScreen />
+          <KeysScreen {...props} />
         </KeyProbeTaskProvider>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -128,6 +128,30 @@ describe('KeysScreen', () => {
     expect(badge).toHaveTextContent('anthropic/claude-haiku-4.5');
   });
 
+  it('applies a Dashboard Claude-routable view as a visible key-table filter', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0, keyCount: 3 });
+    const seeded = await ipc.keysList();
+    const checkedAt = '2026-07-30T08:00:00.000Z';
+    const probeModel = 'anthropic/claude-haiku-4.5';
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () =>
+        seeded.map((key, index) => ({
+          ...key,
+          status: 'active',
+          claudeUsable: true,
+          claudeCheckedAt: checkedAt,
+          claudeModel: probeModel,
+          creditsRemaining: index === 0 ? 6 : 5,
+        })),
+    });
+
+    renderScreen({ viewIntent: { id: 1, view: 'claudeRoutable' } });
+
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(screen.getByText('Claude routable')).toBeInTheDocument();
+  });
+
   it('shows the next scheduled credit refresh with a countdown and time', async () => {
     renderScreen();
 
@@ -178,6 +202,15 @@ describe('KeysScreen', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Bulk import' })).toBeEnabled(),
     );
+  });
+
+  it('opens the bulk-import editor when requested by the Dashboard', async () => {
+    renderScreen({ importIntent: 1 });
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(
+      screen.getByRole('textbox', { name: 'Keys to import' }),
+    ).toBeInTheDocument();
   });
 
   it('renders masked keys, never plaintext', async () => {

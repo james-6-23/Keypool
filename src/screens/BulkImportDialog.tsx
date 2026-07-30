@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { AlertTriangle, Loader2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -17,14 +17,27 @@ import { useTranslation } from '@/lib/i18n';
 
 export function BulkImportDialog({
   onImported,
+  openRequest = null,
+  onOpenRequestHandled,
 }: {
   /** Receives the ids of newly added keys so the table can highlight them. */
   onImported?: (addedIds: string[]) => void;
+  /** Lets another screen open the editor without exposing its internal state. */
+  openRequest?: number | null;
+  onOpenRequestHandled?: (requestId: number) => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [raw, setRaw] = useState('');
   const addKeys = useAddKeys();
+  const lastOpenRequest = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (openRequest === null || lastOpenRequest.current === openRequest) return;
+    lastOpenRequest.current = openRequest;
+    setOpen(true);
+    onOpenRequestHandled?.(openRequest);
+  }, [onOpenRequestHandled, openRequest]);
 
   const parsed = useMemo(() => parseKeys(raw), [raw]);
   const canSubmit = parsed.valid.length > 0 && !addKeys.isPending;

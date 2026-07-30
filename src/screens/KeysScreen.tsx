@@ -46,6 +46,12 @@ import {
   secondsUntil,
 } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
+import {
+  isClaudeRoutable,
+  persistedClaudeProbeState,
+  type PersistedClaudeProbeState,
+} from '@/lib/keyHealth';
+import type { KeyListViewIntent } from '@/lib/keyListView';
 import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
 
@@ -87,12 +93,13 @@ const SORT_OPTIONS = [
 type SortOption = (typeof SORT_OPTIONS)[number];
 type ClaudeProbeState =
   'checking' | 'available' | 'unavailable' | 'stale' | 'unchecked';
-type PersistedClaudeProbeState = Exclude<ClaudeProbeState, 'checking'>;
 type CreditsRefreshSource = 'all' | 'selection' | 'row';
 type CreditsRefreshBatch = {
   source: Exclude<CreditsRefreshSource, 'row'>;
   total: number;
 };
+type KeyQuickView =
+  'all' | 'claudeRoutable' | 'claudeNeedsCheck' | 'creditsRefreshFailed';
 
 /** Presentation-only: sort preference lives in localStorage, not Settings. */
 const SORT_STORAGE_KEY = 'keypool:keys-sort';
@@ -133,15 +140,21 @@ const CLAUDE_STATUS_RANK: Record<PersistedClaudeProbeState, number> = {
   unavailable: 3,
 };
 
-function persistedClaudeProbeState(
-  apiKey: ApiKey,
-  probeModel: string,
-): PersistedClaudeProbeState {
-  const hasResult =
-    apiKey.claudeUsable !== null && apiKey.claudeCheckedAt !== null;
-  if (!hasResult) return 'unchecked';
-  if (apiKey.claudeModel !== probeModel) return 'stale';
-  return apiKey.claudeUsable ? 'available' : 'unavailable';
+function matchesQuickView(
+  key: ApiKey,
+  view: KeyQuickView,
+  claudeProbeModel: string,
+): boolean {
+  switch (view) {
+    case 'claudeRoutable':
+      return isClaudeRoutable(key, claudeProbeModel);
+    case 'claudeNeedsCheck':
+      return persistedClaudeProbeState(key, claudeProbeModel) !== 'available';
+    case 'creditsRefreshFailed':
+      return key.creditsError !== null;
+    case 'all':
+      return true;
+  }
 }
 
 /** Column widths shared by the header and the virtualized rows. */
@@ -269,7 +282,17 @@ function RefreshSchedule({
   );
 }
 
-export function KeysScreen() {
+export function KeysScreen({
+  viewIntent = null,
+  importIntent = null,
+  onImportIntentHandled,
+}: {
+  /** A one-shot Dashboard view request; user-owned filters remain local state. */
+  viewIntent?: KeyListViewIntent | null;
+  /** A one-shot request to open the bulk-import editor from another screen. */
+  importIntent?: number | null;
+  onImportIntentHandled?: (requestId: number) => void;
+} = {}) {
   const { t } = useTranslation();
   const keys = useKeys();
   const serverStatus = useServerStatus();
@@ -298,6 +321,7 @@ export function KeysScreen() {
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [claudeFilter, setClaudeFilter] = useState<ClaudeFilter>('all');
+  const [quickView, setQuickView] = useState<KeyQuickView>('all');
   const [sort, setSort] = useState<SortOption>(() => loadSavedSort());
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState('');
@@ -308,6 +332,7 @@ export function KeysScreen() {
   const [stableDisplayOrder, setStableDisplayOrder] = useState<string[] | null>(
     null,
   );
+  const lastViewIntentId = useRef<number | null>(null);
 
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -321,6 +346,7 @@ export function KeysScreen() {
       ) {
         return false;
       }
+      if (!matchesQuickView(key, quickView, claudeProbeModel)) return false;
       if (needle === '') return true;
       return (
         key.keyMasked.toLowerCase().includes(needle) ||
@@ -328,7 +354,61 @@ export function KeysScreen() {
       );
     });
     return sortKeys(base, sort, claudeProbeModel);
-  }, [keys.data, statusFilter, claudeFilter, search, sort, claudeProbeModel]);
+  }, [
+    keys.data,
+    statusFilter,
+    claudeFilter,
+    quickView,
+    search,
+    sort,
+    claudeProbeModel,
+  ]);
+
+  useEffect(() => {
+    if (viewIntent === null || lastViewIntentId.current === viewIntent.id) {
+      return;
+    }
+    lastViewIntentId.current = viewIntent.id;
+    setSearch('');
+    setSelected(new Set());
+    setPage(0);
+
+    switch (viewIntent.view) {
+      case 'active':
+      case 'cooling':
+      case 'dead':
+      case 'disabled':
+        setStatusFilter(viewIntent.view);
+        setClaudeFilter('all');
+        setQuickView('all');
+        break;
+      case 'claudeAvailable':
+        setStatusFilter('all');
+        setClaudeFilter('available');
+        setQuickView('all');
+        break;
+      case 'claudeRoutable':
+        setStatusFilter('all');
+        setClaudeFilter('all');
+        setQuickView('claudeRoutable');
+        break;
+      case 'claudeNeedsCheck':
+        setStatusFilter('all');
+        setClaudeFilter('all');
+        setQuickView('claudeNeedsCheck');
+        break;
+      case 'creditsRefreshFailed':
+        setStatusFilter('all');
+        setClaudeFilter('all');
+        setQuickView('creditsRefreshFailed');
+        break;
+      case 'all':
+        setStatusFilter('all');
+        setClaudeFilter('all');
+        setQuickView('all');
+        break;
+    }
+  }, [viewIntent]);
 
   // Keep rows in place while probe or balance updates stream in. Without this,
   // a sorted or Claude-filtered view can move (or remove) the row the user is
@@ -546,7 +626,10 @@ export function KeysScreen() {
   const hasActiveFilter =
     statusFilter !== 'all' ||
     claudeFilter !== 'all' ||
+    quickView !== 'all' ||
     search.trim().length > 0;
+  const quickViewLabel =
+    quickView === 'all' ? null : t(`keys.quickView.${quickView}`);
   const claudeProbeModelLabel = t('keys.claude.probeModelAria', {
     model: claudeProbeModel,
   });
@@ -663,6 +746,19 @@ export function KeysScreen() {
           </SelectContent>
         </Select>
 
+        {quickViewLabel !== null && (
+          <button
+            type="button"
+            onClick={() => setQuickView('all')}
+            disabled={isProbeBusy}
+            aria-label={t('keys.quickView.clear', { view: quickViewLabel })}
+            className="flex h-8 items-center gap-1 rounded-full border border-primary/20 bg-primary/8 px-2.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          >
+            {quickViewLabel}
+            <X className="h-3 w-3" aria-hidden />
+          </button>
+        )}
+
         <Select
           value={sort}
           disabled={isProbeBusy}
@@ -732,6 +828,8 @@ export function KeysScreen() {
           </Button>
           <BulkImportDialog
             onImported={(ids) => setJustImported(new Set(ids))}
+            openRequest={importIntent}
+            onOpenRequestHandled={onImportIntentHandled}
           />
         </div>
       </div>
