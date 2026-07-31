@@ -53,7 +53,7 @@ pub struct LogQuery {
     pub endpoint: Option<String>,
     /// Exact-match on the failure kind. CONTRACT.md §3.2: this is the correct
     /// dimension for "show me only the 404s", because `endpoint` is exact-match
-    /// and cannot express "a path that is **not** one of our three routes" —
+    /// and cannot express "a path that is **not** one of our known routes" —
     /// which is the only thing `notRouted`'s target user wants to see.
     ///
     /// Applied to the whole table rather than to a fetched page: filtering

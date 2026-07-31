@@ -11,8 +11,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useAddKeys } from '@/hooks/useIpc';
 import { INVALID_REASON_KEY, invalidLines, parseKeys } from '@/lib/keyParser';
+import type { KeyProvider } from '@/lib/ipc';
 import { useTranslation } from '@/lib/i18n';
 
 export function BulkImportDialog({
@@ -29,6 +37,7 @@ export function BulkImportDialog({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [raw, setRaw] = useState('');
+  const [provider, setProvider] = useState<KeyProvider>('openRouter');
   const addKeys = useAddKeys();
   const lastOpenRequest = useRef<number | null>(null);
 
@@ -39,7 +48,7 @@ export function BulkImportDialog({
     onOpenRequestHandled?.(openRequest);
   }, [onOpenRequestHandled, openRequest]);
 
-  const parsed = useMemo(() => parseKeys(raw), [raw]);
+  const parsed = useMemo(() => parseKeys(raw, provider), [provider, raw]);
   const canSubmit = parsed.valid.length > 0 && !addKeys.isPending;
 
   const badLines = useMemo(
@@ -56,13 +65,17 @@ export function BulkImportDialog({
     const map = new Map<number, Set<string>>();
     for (const entry of parsed.invalid) {
       const set = map.get(entry.line) ?? new Set<string>();
-      set.add(t(INVALID_REASON_KEY[entry.reason]));
+      const reasonKey =
+        entry.reason === 'badPrefix' && provider === 'deepSeek'
+          ? 'import.reason.badPrefixDeepSeek'
+          : INVALID_REASON_KEY[entry.reason];
+      set.add(t(reasonKey));
       map.set(entry.line, set);
     }
     return [...map.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([line, reasons]) => [line, [...reasons]] as const);
-  }, [parsed.invalid, t]);
+  }, [parsed.invalid, provider, t]);
 
   const reset = () => {
     setRaw('');
@@ -71,52 +84,56 @@ export function BulkImportDialog({
 
   const submit = () => {
     const submittedRaw = raw;
-    // The backend continues the credit and Claude stages after the database
-    // insert. Close the editor immediately; app-level progress remains visible
-    // while this mounted mutation finishes in the background.
+    // The backend continues provider-specific balance checks (and OpenRouter's
+    // Claude check) after insertion. App-level progress remains visible.
     setOpen(false);
-    addKeys.mutate(submittedRaw, {
-      onSuccess: (result) => {
-        const bits = [t('import.result.added', { count: result.added.length })];
-        // The two duplicate kinds mean different things: one is a slip, the
-        // other is the normal cost of re-importing your key file.
-        if (result.duplicatesExisting > 0) {
-          bits.push(
-            t('import.result.duplicatesExisting', {
-              count: result.duplicatesExisting,
-            }),
-          );
-        }
-        if (result.duplicatesInPaste > 0) {
-          bits.push(
-            t('import.result.duplicatesInPaste', {
-              count: result.duplicatesInPaste,
-            }),
-          );
-        }
-        if (result.invalid.length > 0) {
-          bits.push(
-            t('import.result.invalid', { count: result.invalid.length }),
-          );
-        }
-        if (result.added.length > 0) {
-          toast.success(t('import.toast.ok'), {
-            description: bits.join(' · '),
-          });
-          onImported?.(result.added);
-        } else {
-          toast.warning(t('import.toast.none'), {
-            description: bits.join(' · '),
-          });
-        }
-        reset();
+    addKeys.mutate(
+      { raw: submittedRaw, provider },
+      {
+        onSuccess: (result) => {
+          const bits = [
+            t('import.result.added', { count: result.added.length }),
+          ];
+          // The two duplicate kinds mean different things: one is a slip, the
+          // other is the normal cost of re-importing your key file.
+          if (result.duplicatesExisting > 0) {
+            bits.push(
+              t('import.result.duplicatesExisting', {
+                count: result.duplicatesExisting,
+              }),
+            );
+          }
+          if (result.duplicatesInPaste > 0) {
+            bits.push(
+              t('import.result.duplicatesInPaste', {
+                count: result.duplicatesInPaste,
+              }),
+            );
+          }
+          if (result.invalid.length > 0) {
+            bits.push(
+              t('import.result.invalid', { count: result.invalid.length }),
+            );
+          }
+          if (result.added.length > 0) {
+            toast.success(t('import.toast.ok'), {
+              description: bits.join(' · '),
+            });
+            onImported?.(result.added);
+          } else {
+            toast.warning(t('import.toast.none'), {
+              description: bits.join(' · '),
+            });
+          }
+          reset();
+        },
+        onError: (error: Error) => {
+          // Keep `raw` in component state so reopening the dialog does not make
+          // the user paste a large key list again after a failed command.
+          toast.error(t('import.toast.failed'), { description: error.message });
+        },
       },
-      onError: (error: Error) => {
-        // Keep `raw` in component state so reopening the dialog does not make
-        // the user paste a large key list again after a failed command.
-        toast.error(t('import.toast.failed'), { description: error.message });
-      },
-    });
+    );
   };
 
   return (
@@ -141,8 +158,33 @@ export function BulkImportDialog({
       <DialogContent className="max-w-[46rem]">
         <DialogHeader>
           <DialogTitle>{t('import.title')}</DialogTitle>
-          <DialogDescription>{t('import.description')}</DialogDescription>
+          <DialogDescription>
+            {t(`import.descriptionByProvider.${provider}`)}
+          </DialogDescription>
         </DialogHeader>
+
+        <div className="flex items-center gap-3">
+          <span className="text-xs font-medium text-muted-foreground">
+            {t('import.provider')}
+          </span>
+          <Select
+            value={provider}
+            onValueChange={(value) => setProvider(value as KeyProvider)}
+            disabled={addKeys.isPending}
+          >
+            <SelectTrigger className="w-44" aria-label={t('import.provider')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="openRouter">
+                {t('providers.openRouter')}
+              </SelectItem>
+              <SelectItem value="deepSeek">
+                {t('providers.deepSeek')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
 
         <textarea
           value={raw}
@@ -152,7 +194,11 @@ export function BulkImportDialog({
           autoComplete="off"
           wrap="off"
           aria-label={t('import.textareaAria')}
-          placeholder={'sk-or-v1-...\nsk-or-v1-...'}
+          placeholder={
+            provider === 'openRouter'
+              ? 'sk-or-v1-...\nsk-or-v1-...'
+              : 'sk-...\nsk-...'
+          }
           className="min-h-[16rem] w-full resize-y overflow-x-auto whitespace-pre rounded-xl border border-input bg-transparent p-3 font-mono text-[12px] leading-6 shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
 

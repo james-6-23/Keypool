@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Claude, OpenRouter } from '@lobehub/icons';
+import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import { toast } from 'sonner';
 import {
   Activity,
@@ -54,7 +54,7 @@ import {
   persistedClaudeProbeState,
   type PersistedClaudeProbeState,
 } from '@/lib/keyHealth';
-import type { KeyListViewIntent } from '@/lib/keyListView';
+import type { KeyListViewIntent, KeyProviderFilter } from '@/lib/keyListView';
 import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
 
@@ -94,6 +94,16 @@ const SORT_OPTIONS = [
   'key-asc',
 ] as const;
 type SortOption = (typeof SORT_OPTIONS)[number];
+const DEEPSEEK_SORT_OPTIONS: readonly SortOption[] = [
+  'default',
+  'remaining-desc',
+  'remaining-asc',
+  'status',
+  'fails-desc',
+  'lastUsed-desc',
+  'label-asc',
+  'key-asc',
+];
 type ClaudeProbeState =
   'checking' | 'available' | 'unavailable' | 'stale' | 'unchecked';
 type KeyQuickView =
@@ -145,9 +155,14 @@ function matchesQuickView(
 ): boolean {
   switch (view) {
     case 'claudeRoutable':
-      return isClaudeRoutable(key, claudeProbeModel);
+      return (
+        key.provider === 'openRouter' && isClaudeRoutable(key, claudeProbeModel)
+      );
     case 'claudeNeedsCheck':
-      return persistedClaudeProbeState(key, claudeProbeModel) !== 'available';
+      return (
+        key.provider === 'openRouter' &&
+        persistedClaudeProbeState(key, claudeProbeModel) !== 'available'
+      );
     case 'creditsRefreshFailed':
       return key.creditsError !== null;
     case 'all':
@@ -156,8 +171,10 @@ function matchesQuickView(
 }
 
 /** Column widths shared by the header and the virtualized rows. */
-const COLS =
+const COLS_WITH_CLAUDE =
   'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_4.25rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
+const DEEPSEEK_COLS =
+  'grid grid-cols-[2rem_minmax(11rem,1.3fr)_7rem_6rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
 
 function compareNullableNumber(
   a: number | null,
@@ -171,10 +188,47 @@ function compareNullableNumber(
   return (a - b) * dir;
 }
 
+function currencyBalances(key: ApiKey): Map<string, number> {
+  const balances = new Map<string, number>();
+  for (const [rawCurrency, value] of Object.entries(key.creditsByCurrency)) {
+    const currency = rawCurrency.trim().toUpperCase();
+    if (currency !== '' && Number.isFinite(value)) {
+      balances.set(currency, value);
+    }
+  }
+  const legacyCurrency = key.creditsCurrency?.trim().toUpperCase();
+  if (
+    legacyCurrency &&
+    key.creditsRemaining !== null &&
+    Number.isFinite(key.creditsRemaining) &&
+    !balances.has(legacyCurrency)
+  ) {
+    balances.set(legacyCurrency, key.creditsRemaining);
+  }
+  return balances;
+}
+
+function displayedBalance(
+  key: ApiKey,
+  selectedCurrency: string,
+): { value: number | null; currency: string | null } {
+  if (selectedCurrency === 'all') {
+    return {
+      value: key.creditsRemaining,
+      currency: key.creditsCurrency,
+    };
+  }
+  return {
+    value: currencyBalances(key).get(selectedCurrency) ?? null,
+    currency: selectedCurrency,
+  };
+}
+
 function sortKeys(
   list: ApiKey[],
   sort: SortOption,
   claudeProbeModel: string,
+  selectedCurrency: string,
 ): ApiKey[] {
   if (sort === 'default') return list;
   const out = [...list];
@@ -182,12 +236,16 @@ function sortKeys(
     switch (sort) {
       case 'remaining-desc':
         return compareNullableNumber(
-          a.creditsRemaining,
-          b.creditsRemaining,
+          displayedBalance(a, selectedCurrency).value,
+          displayedBalance(b, selectedCurrency).value,
           -1,
         );
       case 'remaining-asc':
-        return compareNullableNumber(a.creditsRemaining, b.creditsRemaining, 1);
+        return compareNullableNumber(
+          displayedBalance(a, selectedCurrency).value,
+          displayedBalance(b, selectedCurrency).value,
+          1,
+        );
       case 'used-desc':
         return compareNullableNumber(a.creditsUsed, b.creditsUsed, -1);
       case 'total-desc':
@@ -282,11 +340,14 @@ function RefreshSchedule({
 
 export function KeysScreen({
   viewIntent = null,
+  providerFilter = 'all',
   importIntent = null,
   onImportIntentHandled,
 }: {
-  /** A one-shot Dashboard view request; user-owned filters remain local state. */
+  /** A one-shot Dashboard view request; toolbar filters remain local state. */
   viewIntent?: KeyListViewIntent | null;
+  /** Provider pool selected by the application sidebar. */
+  providerFilter?: KeyProviderFilter;
   /** A one-shot request to open the bulk-import editor from another screen. */
   importIntent?: number | null;
   onImportIntentHandled?: (requestId: number) => void;
@@ -317,6 +378,7 @@ export function KeysScreen({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [claudeFilter, setClaudeFilter] = useState<ClaudeFilter>('all');
+  const [currencyFilter, setCurrencyFilter] = useState('all');
   const [quickView, setQuickView] = useState<KeyQuickView>('all');
   const [sort, setSort] = useState<SortOption>(() => loadSavedSort());
   const [page, setPage] = useState(0);
@@ -329,36 +391,86 @@ export function KeysScreen({
     null,
   );
   const lastViewIntentId = useRef<number | null>(null);
+  const isDeepSeekView = providerFilter === 'deepSeek';
+  const sortOptions = isDeepSeekView ? DEEPSEEK_SORT_OPTIONS : SORT_OPTIONS;
+  const effectiveSort =
+    isDeepSeekView && !DEEPSEEK_SORT_OPTIONS.includes(sort) ? 'default' : sort;
+  const effectiveQuickView =
+    isDeepSeekView &&
+    (quickView === 'claudeRoutable' || quickView === 'claudeNeedsCheck')
+      ? 'all'
+      : quickView;
 
   const parentRef = useRef<HTMLDivElement>(null);
+
+  const deepSeekCurrencies = useMemo(
+    () =>
+      [
+        ...new Set(
+          (keys.data ?? [])
+            .filter((key) => key.provider === 'deepSeek')
+            .flatMap((key) => [...currencyBalances(key).keys()]),
+        ),
+      ].sort(),
+    [keys.data],
+  );
 
   const liveFiltered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const base = (keys.data ?? []).filter((key) => {
-      if (statusFilter !== 'all' && key.status !== statusFilter) return false;
+      if (providerFilter !== 'all' && key.provider !== providerFilter) {
+        return false;
+      }
       if (
-        claudeFilter !== 'all' &&
-        persistedClaudeProbeState(key, claudeProbeModel) !== claudeFilter
+        isDeepSeekView &&
+        currencyFilter !== 'all' &&
+        !currencyBalances(key).has(currencyFilter)
       ) {
         return false;
       }
-      if (!matchesQuickView(key, quickView, claudeProbeModel)) return false;
+      if (statusFilter !== 'all' && key.status !== statusFilter) return false;
+      if (
+        !isDeepSeekView &&
+        claudeFilter !== 'all' &&
+        (key.provider !== 'openRouter' ||
+          persistedClaudeProbeState(key, claudeProbeModel) !== claudeFilter)
+      ) {
+        return false;
+      }
+      if (!matchesQuickView(key, effectiveQuickView, claudeProbeModel)) {
+        return false;
+      }
       if (needle === '') return true;
       return (
         key.keyMasked.toLowerCase().includes(needle) ||
-        key.label.toLowerCase().includes(needle)
+        key.label.toLowerCase().includes(needle) ||
+        key.provider.toLowerCase().includes(needle)
       );
     });
-    return sortKeys(base, sort, claudeProbeModel);
+    return sortKeys(
+      base,
+      effectiveSort,
+      claudeProbeModel,
+      isDeepSeekView ? currencyFilter : 'all',
+    );
   }, [
     keys.data,
+    providerFilter,
+    currencyFilter,
     statusFilter,
     claudeFilter,
-    quickView,
+    effectiveQuickView,
     search,
-    sort,
+    effectiveSort,
+    isDeepSeekView,
     claudeProbeModel,
   ]);
+
+  const providerPoolCount = useMemo(() => {
+    if (providerFilter === 'all') return keys.data?.length ?? 0;
+    return (keys.data ?? []).filter((key) => key.provider === providerFilter)
+      .length;
+  }, [keys.data, providerFilter]);
 
   useEffect(() => {
     if (viewIntent === null || lastViewIntentId.current === viewIntent.id) {
@@ -406,6 +518,25 @@ export function KeysScreen({
     }
   }, [viewIntent]);
 
+  useEffect(() => {
+    if (!isDeepSeekView) return;
+    setClaudeFilter('all');
+    setQuickView((current) =>
+      current === 'claudeRoutable' || current === 'claudeNeedsCheck'
+        ? 'all'
+        : current,
+    );
+  }, [isDeepSeekView]);
+
+  useEffect(() => {
+    if (
+      currencyFilter !== 'all' &&
+      !deepSeekCurrencies.includes(currencyFilter)
+    ) {
+      setCurrencyFilter('all');
+    }
+  }, [currencyFilter, deepSeekCurrencies]);
+
   // Keep rows in place while probe or balance updates stream in. Without this,
   // a sorted or Claude-filtered view can move (or remove) the row the user is
   // watching before the operation's final state becomes visible.
@@ -438,7 +569,14 @@ export function KeysScreen({
   // Reset to first page when the filtered set changes shape.
   useEffect(() => {
     setPage(0);
-  }, [statusFilter, claudeFilter, search, sort]);
+  }, [
+    statusFilter,
+    providerFilter,
+    currencyFilter,
+    claudeFilter,
+    search,
+    sort,
+  ]);
 
   useEffect(() => {
     if (page > pageCount - 1) setPage(Math.max(0, pageCount - 1));
@@ -565,14 +703,18 @@ export function KeysScreen({
         });
   const hasActiveFilter =
     statusFilter !== 'all' ||
-    claudeFilter !== 'all' ||
-    quickView !== 'all' ||
+    (isDeepSeekView && currencyFilter !== 'all') ||
+    (!isDeepSeekView && claudeFilter !== 'all') ||
+    effectiveQuickView !== 'all' ||
     search.trim().length > 0;
   const quickViewLabel =
-    quickView === 'all' ? null : t(`keys.quickView.${quickView}`);
+    effectiveQuickView === 'all'
+      ? null
+      : t(`keys.quickView.${effectiveQuickView}`);
   const claudeProbeModelLabel = t('keys.claude.probeModelAria', {
     model: claudeProbeModel,
   });
+  const tableColumns = isDeepSeekView ? DEEPSEEK_COLS : COLS_WITH_CLAUDE;
 
   return (
     <div className="flex h-full flex-col">
@@ -581,33 +723,41 @@ export function KeysScreen({
           <div className="min-w-0">
             <h1 className="page-title flex items-center gap-2">
               <span
-                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#6566F1]/10 text-[#6566F1]"
+                className={cn(
+                  'flex h-7 items-center justify-center gap-0.5 rounded-lg bg-[#6566F1]/10 text-[#6566F1]',
+                  providerFilter === 'all' ? 'w-10' : 'w-7',
+                )}
                 aria-hidden
               >
-                <OpenRouter size={17} />
+                {providerFilter !== 'deepSeek' && <OpenRouter size={17} />}
+                {providerFilter !== 'openRouter' && (
+                  <DeepSeek.Color size={15} />
+                )}
               </span>
               {t('app.nav.keys')}
             </h1>
             <p className="page-subtitle">
               {t('keys.countOf', {
                 shown: filtered.length,
-                total: keys.data?.length ?? 0,
+                total: providerPoolCount,
               })}
             </p>
           </div>
 
           <div className="mb-0.5 flex min-w-0 shrink-0 items-center gap-2">
             <RefreshSchedule nextRefreshAt={serverStatus.data?.nextRefreshAt} />
-            <span
-              className="flex max-w-[24rem] shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 shadow-soft"
-              aria-label={claudeProbeModelLabel}
-              title={claudeProbeModelLabel}
-            >
-              <Claude.Color size={14} aria-hidden />
-              <span className="truncate font-mono text-2xs font-medium text-foreground/75">
-                {claudeProbeModel}
+            {!isDeepSeekView && (
+              <span
+                className="flex max-w-[24rem] shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 shadow-soft"
+                aria-label={claudeProbeModelLabel}
+                title={claudeProbeModelLabel}
+              >
+                <Claude.Color size={14} aria-hidden />
+                <span className="truncate font-mono text-2xs font-medium text-foreground/75">
+                  {claudeProbeModel}
+                </span>
               </span>
-            </span>
+            )}
           </div>
         </div>
       </div>
@@ -664,27 +814,52 @@ export function KeysScreen({
           </SelectContent>
         </Select>
 
-        <Select
-          value={claudeFilter}
-          onValueChange={(value) => setClaudeFilter(value as ClaudeFilter)}
-          disabled={isProbeBusy}
-        >
-          <SelectTrigger
-            className="w-36 rounded-full border-border/60 bg-card shadow-none"
-            aria-label={t('keys.claudeFilterAria')}
+        {isDeepSeekView && (
+          <Select
+            value={currencyFilter}
+            onValueChange={setCurrencyFilter}
+            disabled={isProbeBusy}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {CLAUDE_FILTERS.map((value) => (
-              <SelectItem key={value} value={value}>
-                {value === 'all'
-                  ? t('keys.claudeFilterAll')
-                  : t(`keys.claude.${value}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              className="w-32 rounded-full border-border/60 bg-card shadow-none"
+              aria-label={t('keys.currencyFilterAria')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('keys.allCurrencies')}</SelectItem>
+              {deepSeekCurrencies.map((currency) => (
+                <SelectItem key={currency} value={currency}>
+                  {currency}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
+        {!isDeepSeekView && (
+          <Select
+            value={claudeFilter}
+            onValueChange={(value) => setClaudeFilter(value as ClaudeFilter)}
+            disabled={isProbeBusy}
+          >
+            <SelectTrigger
+              className="w-36 rounded-full border-border/60 bg-card shadow-none"
+              aria-label={t('keys.claudeFilterAria')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {CLAUDE_FILTERS.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value === 'all'
+                    ? t('keys.claudeFilterAll')
+                    : t(`keys.claude.${value}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
 
         {quickViewLabel !== null && (
           <button
@@ -700,7 +875,7 @@ export function KeysScreen({
         )}
 
         <Select
-          value={sort}
+          value={effectiveSort}
           disabled={isProbeBusy}
           onValueChange={(v) => {
             const next = v as SortOption;
@@ -715,7 +890,7 @@ export function KeysScreen({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {SORT_OPTIONS.map((value) => (
+            {sortOptions.map((value) => (
               <SelectItem key={value} value={value}>
                 {t(`keys.sort.${value}`)}
               </SelectItem>
@@ -847,7 +1022,7 @@ export function KeysScreen({
       {/* Header row */}
       <div
         className={cn(
-          COLS,
+          tableColumns,
           'table-head shrink-0 border-b border-border/50 bg-muted/25 py-2',
         )}
       >
@@ -861,16 +1036,22 @@ export function KeysScreen({
         <span>Key</span>
         <span>{t('keys.col.label')}</span>
         <span>{t('keys.col.status')}</span>
-        <span
-          className="flex items-center gap-1"
-          aria-label={t('keys.col.claude')}
-        >
-          <Claude.Color size={13} aria-hidden />
-          <span>{t('keys.col.claude')}</span>
-        </span>
+        {!isDeepSeekView && (
+          <span
+            className="flex items-center gap-1"
+            aria-label={t('keys.col.claude')}
+          >
+            <Claude.Color size={13} aria-hidden />
+            <span>{t('keys.col.claude')}</span>
+          </span>
+        )}
         <span className="text-right">{t('keys.col.remaining')}</span>
-        <span className="text-right">{t('keys.col.used')}</span>
-        <span className="text-right">{t('keys.col.total')}</span>
+        {!isDeepSeekView && (
+          <>
+            <span className="text-right">{t('keys.col.used')}</span>
+            <span className="text-right">{t('keys.col.total')}</span>
+          </>
+        )}
         <span className="text-right">{t('keys.col.fails')}</span>
         <span>{t('keys.col.lastError')}</span>
         <span>{t('keys.col.lastUsed')}</span>
@@ -890,7 +1071,7 @@ export function KeysScreen({
           </div>
         ) : pageItems.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
-            {(keys.data?.length ?? 0) === 0
+            {providerPoolCount === 0
               ? t('keys.emptyPool')
               : t('keys.emptyFilter')}
           </div>
@@ -908,11 +1089,15 @@ export function KeysScreen({
               const isProbing = probeRun?.pendingIds.has(key.id) ?? false;
               const isRefreshingCredits = refreshingCreditIds.has(key.id);
               const isNew = justImported.has(key.id);
+              const balance = displayedBalance(
+                key,
+                isDeepSeekView ? currencyFilter : 'all',
+              );
               return (
                 <div
                   key={key.id}
                   className={cn(
-                    COLS,
+                    tableColumns,
                     'absolute left-0 top-0 w-full border-b border-border/40 text-xs hover:bg-black/[0.02] dark:hover:bg-white/[0.03]',
                     isSelected && 'bg-primary/[0.06]',
                     isNew && 'bg-status-active/10',
@@ -931,6 +1116,17 @@ export function KeysScreen({
                   />
 
                   <span className="flex min-w-0 items-center gap-1">
+                    <span
+                      className="shrink-0"
+                      title={t(`providers.${key.provider}`)}
+                      aria-label={t(`providers.${key.provider}`)}
+                    >
+                      {key.provider === 'openRouter' ? (
+                        <OpenRouter size={12} />
+                      ) : (
+                        <DeepSeek.Color size={12} />
+                      )}
+                    </span>
                     <span
                       className="min-w-0 truncate font-mono text-2xs"
                       title={key.keyMasked}
@@ -1000,21 +1196,35 @@ export function KeysScreen({
                     />
                   </span>
 
-                  <ClaudeStatusCell
-                    apiKey={key}
-                    isProbing={isProbing}
-                    probeModel={claudeProbeModel}
-                  />
+                  {!isDeepSeekView && (
+                    <ClaudeStatusCell
+                      apiKey={key}
+                      isProbing={isProbing}
+                      probeModel={claudeProbeModel}
+                    />
+                  )}
 
                   <CreditsCell
-                    value={key.creditsRemaining}
+                    value={balance.value}
                     emphasize
+                    lowThreshold={key.provider === 'openRouter'}
+                    currency={balance.currency}
                     checkedAt={key.creditsCheckedAt}
                     error={key.creditsError}
                     attemptedAt={key.creditsAttemptedAt}
                   />
-                  <CreditsCell value={key.creditsUsed} />
-                  <CreditsCell value={key.creditsTotal} />
+                  {!isDeepSeekView && (
+                    <>
+                      <CreditsCell
+                        value={key.creditsUsed}
+                        currency={key.creditsCurrency}
+                      />
+                      <CreditsCell
+                        value={key.creditsTotal}
+                        currency={key.creditsCurrency}
+                      />
+                    </>
+                  )}
 
                   <span
                     className={cn(
@@ -1153,6 +1363,16 @@ function ClaudeStatusCell({
   probeModel: string;
 }) {
   const { t } = useTranslation();
+  if (apiKey.provider === 'deepSeek') {
+    return (
+      <span
+        className="text-muted-foreground"
+        title={t('keys.claude.notApplicableHelp')}
+      >
+        {t('keys.claude.notApplicable')}
+      </span>
+    );
+  }
   const state: ClaudeProbeState = isProbing
     ? 'checking'
     : persistedClaudeProbeState(apiKey, probeModel);
@@ -1215,16 +1435,20 @@ function ClaudeStatusCell({
   );
 }
 
-/** OpenRouter USD balance cell — null until the key has been probed. */
+/** Provider balance cell — null until the key has been probed. */
 function CreditsCell({
   value,
   emphasize = false,
+  lowThreshold = false,
+  currency = null,
   checkedAt = null,
   error = null,
   attemptedAt = null,
 }: {
   value: number | null;
   emphasize?: boolean;
+  lowThreshold?: boolean;
+  currency?: string | null;
   checkedAt?: string | null;
   error?: string | null;
   attemptedAt?: string | null;
@@ -1254,10 +1478,21 @@ function CreditsCell({
     return <span className="text-right text-muted-foreground">—</span>;
   }
 
-  const low = emphasize && value !== null && value > 0 && value < 5;
+  const low =
+    emphasize && lowThreshold && value !== null && value > 0 && value < 5;
   const empty = emphasize && value !== null && value <= 0;
   const title =
     failureHelp ?? (checkedAt !== null ? formatDateTime(checkedAt) : undefined);
+  const formattedValue =
+    value === null
+      ? '—'
+      : currency === 'USD'
+        ? `$${value.toFixed(2)}`
+        : currency === 'CNY'
+          ? `¥${value.toFixed(2)}`
+          : currency
+            ? `${value.toFixed(2)} ${currency}`
+            : value.toFixed(2);
 
   return (
     <span
@@ -1276,7 +1511,7 @@ function CreditsCell({
       )}
       title={title}
     >
-      {value === null ? '—' : value.toFixed(2)}
+      {formattedValue}
       {failureHelp !== null && (
         <CircleAlert className="h-3 w-3 shrink-0" aria-hidden />
       )}

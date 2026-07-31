@@ -134,6 +134,42 @@ describe('DashboardScreen key metrics', () => {
     expect(screen.queryByText('999')).not.toBeInTheDocument();
   });
 
+  it('does not ask a DeepSeek-only pool to run the OpenRouter Claude check', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 1,
+      logCount: 0,
+    });
+    const [seeded] = await ipc.keysList();
+    if (seeded === undefined) throw new Error('missing mock key');
+    const deepSeekKey: ApiKey = {
+      ...seeded,
+      provider: 'deepSeek',
+      status: 'active',
+      creditsError: null,
+      claudeUsable: null,
+      claudeError: null,
+      claudeCheckedAt: null,
+      claudeModel: null,
+    };
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () => [deepSeekKey],
+    });
+
+    renderScreen();
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('dashboard-metric-total')).getByText('1'),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText('No verified Claude key is available'),
+    ).not.toBeInTheDocument();
+  });
+
   it('turns metrics and the client guide into actionable navigation', async () => {
     const ipc = createMockIpc({ liveEvents: false, latency: 0 });
     __setIpcForTests(ipc);

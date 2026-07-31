@@ -1,3 +1,5 @@
+import type { KeyProvider } from '@/lib/ipc/types';
+
 /**
  * A short-lived navigation request from an operational summary to the key
  * table.  These values describe a user-facing view, rather than a backend
@@ -16,6 +18,7 @@ export const KEY_LIST_VIEWS = [
 ] as const;
 
 export type KeyListView = (typeof KEY_LIST_VIEWS)[number];
+export type KeyProviderFilter = 'all' | KeyProvider;
 
 /**
  * `id` distinguishes two clicks on the same dashboard metric.  The Keys view

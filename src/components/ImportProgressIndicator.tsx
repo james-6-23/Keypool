@@ -1,4 +1,4 @@
-import { Claude, OpenRouter } from '@lobehub/icons';
+import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
 import { useTranslation } from '@/lib/i18n';
 
@@ -31,6 +31,8 @@ export function ImportProgressIndicator() {
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10">
           {isClaude ? (
             <Claude.Color size={19} aria-hidden />
+          ) : progress.provider === 'deepSeek' ? (
+            <DeepSeek.Color size={19} aria-hidden />
           ) : (
             <OpenRouter size={19} aria-hidden />
           )}
@@ -38,7 +40,10 @@ export function ImportProgressIndicator() {
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-3">
             <p className="truncate text-xs font-semibold text-foreground">
-              {t('import.progress.title', { count: progress.phaseTotal })}
+              {t('import.progress.title', {
+                count: progress.phaseTotal,
+                provider: t(`providers.${progress.provider}`),
+              })}
             </p>
             <span className="tabular text-2xs font-semibold text-primary">
               {percent}%

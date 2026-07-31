@@ -1,18 +1,27 @@
 # Keypool
 
-一个跑在 macOS 上的 **OpenRouter key 池路由器**。把一堆 `sk-or-v1-...` 丢进去，
-本地起一个 `127.0.0.1:3100`，轮询用 key、失败自动跳过、限流自动冷却、到期自动探活恢复，
-并按探活间隔定时刷新可用 key 的 OpenRouter 额度。Key 列表还会独立显示
-所选 Claude 模型是否可用；设置页直接拉取 OpenRouter 模型目录，用正则筛出 Claude
-模型供选择，导入和手动检测时用一条 `hi`、最多 1 token 的最小请求验证。每条结果都会
-记录当时实际测试的模型，因此切换设置不会把旧结果误标成新模型。
+一个跑在 macOS 上的 **OpenRouter + DeepSeek 双 Key 池路由器**。把
+`sk-or-v1-...` 或 DeepSeek `sk-...` Key 导入各自的池，本地起一个
+`127.0.0.1:3100`，轮询用 Key、失败自动跳过、限流自动冷却、到期自动探活恢复。
+两个池按明确的 URL 前缀隔离，不会根据模型名猜供应商，也不会跨池借 Key。
 
-同时服务两种客户端，**不做协议转换**（OpenRouter 自带 Anthropic 兼容端点）：
+Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余额；DeepSeek 官方接口
+只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
+OpenRouter Key 还会独立显示所选 Claude 模型是否可用；DeepSeek 直连 Key 不执行这项
+付费探测。
 
-| 客户端 | 代理路径 |
-|---|---|
-| OpenAI 格式工具 | `POST /v1/chat/completions` |
-| Claude Code | `POST /v1/messages` |
+同时服务 OpenAI 与 Anthropic 两种客户端，**不做协议转换**：
+
+| Key 池 | 客户端 | 代理路径 |
+|---|---|---|
+| OpenRouter | OpenAI 格式工具 | `POST /v1/chat/completions` |
+| OpenRouter | OpenAI Responses / OpenResponses 格式工具 | `POST /v1/responses` |
+| OpenRouter | Claude Code | `POST /v1/messages` |
+| OpenRouter | 模型列表 | `GET /v1/models` |
+| DeepSeek | OpenAI 格式工具 | `POST /deepseek/v1/chat/completions` |
+| DeepSeek | OpenAI Responses 格式工具 | `POST /deepseek/v1/responses` |
+| DeepSeek | Claude Code / Anthropic 格式 | `POST /deepseek/v1/messages` |
+| DeepSeek | 模型列表 | `GET /deepseek/v1/models` |
 
 技术栈：**Tauri 2 + React + TypeScript + Rust (axum)**，模型品牌图标使用
 **LobeHub Icons**。
@@ -21,11 +30,18 @@
 
 ## 状态
 
-Phase 0–8 完成。**163 个 Rust 测试 + 138 个前端测试。**
+Phase 0–8 完成，并已加入 Provider 隔离的 DeepSeek Key 池。
 
-已验证（对着真实 OpenRouter，不是 mock）：三条路由、SSE 真流式、鉴权头剥离与注入、
-LRU 轮询、状态码判定、冷却与探活恢复、SQLite 持久化、路由未命中落日志、
-桌面壳自动拉起代理。
+已验证（对着真实 OpenRouter，不是 mock）：原有 OpenRouter Chat Completions、Messages、
+Models 三条路由、SSE 真流式、鉴权头剥离与注入、LRU 轮询、状态码判定、冷却与探活恢复、
+SQLite 持久化、路由未命中落日志、桌面壳自动拉起代理。
+
+`/v1/responses` 已按 OpenRouter 官方 Beta 文档实现，并通过本地模拟上游验证非流式转发、
+SSE 真流式、鉴权注入和日志；本次未使用真实 Key 发起可能计费的线上调用。
+
+DeepSeek 四条路由、池隔离、Bearer / `x-api-key` 注入、探活及余额解析已用本地模拟上游
+做集成测试。其中 `/deepseek/v1/responses` 会透明映射到官方 `/responses`，当前仅支持
+`deepseek-v4-flash`；仓库不含真实 DeepSeek 凭据，因此未声称做过真实账号调用。
 
 未做，按既有裁决推迟：
 
@@ -61,25 +77,37 @@ pnpm app:build    # 产出 .app / .dmg
 所以整个代理可以用 `cargo run` + `curl` 在几秒内验证一次改动。
 
 ```bash
-cargo run -p orp-cli -- --db ~/orp.sqlite --import-keys ~/keys.txt   # 批量导入
+cargo run -p orp-cli -- --db ~/orp.sqlite --import-keys ~/openrouter-keys.txt
+cargo run -p orp-cli -- --db ~/orp.sqlite --provider deepseek \
+  --import-keys ~/deepseek-keys.txt
 cargo run -p orp-cli -- --db ~/orp.sqlite                           # 起服务
 curl -s localhost:3100/health | jq
 ```
 
-环境变量：`ORP_PORT`、`ORP_UPSTREAM_BASE`、`ORP_DB`、`ORP_LOG`（如 `ORP_LOG=debug`）。
+环境变量：`ORP_PORT`、`ORP_UPSTREAM_BASE`、`ORP_DEEPSEEK_UPSTREAM_BASE`、`ORP_DB`、
+`ORP_LOG`（如 `ORP_LOG=debug`）。
 
 ### 接客户端
 
 ```bash
 export KEYPOOL_PROXY_API_KEY="设置页中保存的代理访问密钥"
 
-# Claude Code —— base url 不带 /v1，Claude Code 自己会补 /v1/messages
+# OpenRouter · Claude Code
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100"
 export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
 export ANTHROPIC_API_KEY=""           # 必须显式设空，否则会去连 Anthropic 官方
 
-# OpenAI 格式工具
+# OpenRouter · OpenAI 格式工具
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
+export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
+
+# DeepSeek · Claude Code
+export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/deepseek"
+export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
+export ANTHROPIC_API_KEY=""
+
+# DeepSeek · OpenAI 格式工具
+export OPENAI_BASE_URL="http://127.0.0.1:3100/deepseek/v1"
 export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ```
 
@@ -97,10 +125,10 @@ export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ## 开发
 
 ```bash
-cargo test                      # 163 个
+cargo test --workspace
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-pnpm test                       # 138 个
+pnpm test
 pnpm typecheck && pnpm build
 ```
 

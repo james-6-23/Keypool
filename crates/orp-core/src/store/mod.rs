@@ -118,6 +118,22 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE keys ADD COLUMN credits_error TEXT;
     ALTER TABLE keys ADD COLUMN credits_attempted_at TEXT;
     "#,
+    // v7 — provider-isolated OpenRouter and DeepSeek pools. Existing rows are
+    // OpenRouter by definition. DeepSeek's balance endpoint reports only the
+    // currently available amount, so retain its currency without inventing
+    // total/used values.
+    r#"
+    ALTER TABLE keys ADD COLUMN provider TEXT NOT NULL DEFAULT 'openRouter';
+    ALTER TABLE keys ADD COLUMN credits_currency TEXT;
+    UPDATE keys SET credits_currency = 'USD' WHERE credits_remaining IS NOT NULL;
+    CREATE INDEX idx_keys_provider_status ON keys (provider, status);
+    "#,
+    // v8 — retain every currency in a provider balance response. The legacy
+    // scalar fields remain the default display/routing snapshot. Row mapping
+    // reconstructs this map for pre-v8 rows from those scalar fields.
+    r#"
+    ALTER TABLE keys ADD COLUMN credits_by_currency TEXT NOT NULL DEFAULT '{}';
+    "#,
 ];
 
 #[derive(Clone)]
@@ -206,6 +222,41 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn v6_databases_upgrade_existing_keys_to_openrouter_with_usd_balances() {
+        let dir = tempdir();
+        let path = dir.join("orp-v6.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        for (index, sql) in MIGRATIONS[..6].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", (index + 1) as i64)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO keys (
+                id, secret, label, status, consecutive_failures,
+                total_requests, total_tokens, created_at,
+                credits_total, credits_used, credits_remaining
+             ) VALUES (?1, ?2, '', 'active', 0, 0, 0, ?3, 20, 5, 15)",
+            rusqlite::params!["legacy", "sk-or-v1-legacy1234", encode_ts(Utc::now())],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+        let key = store.key_by_id("legacy").unwrap();
+        assert_eq!(key.provider, crate::types::KeyProvider::OpenRouter);
+        assert_eq!(key.credits_currency.as_deref(), Some("USD"));
+        assert_eq!(key.credits_remaining, Some(15.0));
+        assert_eq!(key.credits_by_currency.get("USD"), Some(&15.0));
+        assert_eq!(
+            store
+                .keys_count_for(crate::types::KeyProvider::DeepSeek)
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

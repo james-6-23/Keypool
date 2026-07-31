@@ -116,6 +116,18 @@ const OPENROUTER_MODELS: readonly OpenRouterModel[] = [
 
 const ENDPOINTS: readonly KnownEndpoint[] = [
   '/v1/chat/completions',
+  '/v1/responses',
+  '/v1/messages',
+  '/v1/models',
+];
+
+/**
+ * Keep the original three-route draw schedule for deterministic seed data.
+ * Responses periodically replaces another POST route below, so adding it does
+ * not shift every later RNG branch (and accidentally erase rare 404/405 rows).
+ */
+const SEEDED_ENDPOINTS: readonly KnownEndpoint[] = [
+  '/v1/chat/completions',
   '/v1/messages',
   '/v1/models',
 ];
@@ -344,6 +356,7 @@ function buildSeedKeys(
     if (spec !== undefined) {
       keys.push({
         id,
+        provider: 'openRouter',
         label: spec.label,
         keyMasked: maskKey(plaintext),
         status: spec.status,
@@ -365,6 +378,7 @@ function buildSeedKeys(
     const status = pick(rng, STATUS_CYCLE);
     keys.push({
       id,
+      provider: 'openRouter',
       label: rng() > 0.6 ? `pool-${String(index).padStart(3, '0')}` : '',
       keyMasked: maskKey(plaintext),
       status,
@@ -407,6 +421,8 @@ function seedCredits(
   | 'creditsTotal'
   | 'creditsUsed'
   | 'creditsRemaining'
+  | 'creditsCurrency'
+  | 'creditsByCurrency'
   | 'creditsCheckedAt'
   | 'creditsError'
   | 'creditsAttemptedAt'
@@ -417,6 +433,8 @@ function seedCredits(
       creditsTotal: null,
       creditsUsed: null,
       creditsRemaining: null,
+      creditsCurrency: null,
+      creditsByCurrency: {},
       creditsCheckedAt: null,
       creditsError: null,
       creditsAttemptedAt: null,
@@ -439,9 +457,24 @@ function seedCredits(
     creditsTotal: total,
     creditsUsed: used,
     creditsRemaining: remaining,
+    creditsCurrency: 'USD',
+    creditsByCurrency: { USD: remaining },
     creditsCheckedAt: checkedAt,
     creditsError: null,
     creditsAttemptedAt: checkedAt,
+  };
+}
+
+function mockDeepSeekBalance(
+  rng: () => number,
+  exhausted = false,
+): Pick<ApiKey, 'creditsRemaining' | 'creditsCurrency' | 'creditsByCurrency'> {
+  const cny = exhausted ? 0 : randomInt(rng, 1, 500) / 10;
+  const usd = Math.round((cny / 7.2) * 100) / 100;
+  return {
+    creditsRemaining: usd,
+    creditsCurrency: 'USD',
+    creditsByCurrency: { CNY: cny, USD: usd },
   };
 }
 
@@ -568,7 +601,11 @@ function buildSeedLogs(
   let lastTs = new Date(now).toISOString();
   for (let i = 0; i < count; i += 1) {
     const key = pick(rng, keys);
-    const canonical = pick(rng, ENDPOINTS);
+    const seededEndpoint = pick(rng, SEEDED_ENDPOINTS);
+    const canonical =
+      i % 11 === 0 && seededEndpoint !== '/v1/models'
+        ? '/v1/responses'
+        : seededEndpoint;
     const isModels = canonical === '/v1/models';
     const roll = rng();
     // Occasionally reuse the previous timestamp. Two requests landing in the
@@ -732,6 +769,7 @@ function buildSeedLogs(
 const DEFAULT_SETTINGS: Settings = {
   port: 3100,
   upstreamBase: 'https://openrouter.ai/api',
+  deepseekUpstreamBase: 'https://api.deepseek.com',
   proxyApiKey: '',
   rotation: 'roundRobin',
   retryMax: 3,
@@ -1200,12 +1238,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
     async keysList() {
       await lag();
-      return keys.map((k) => ({ ...k }));
+      return keys.map((key) => ({
+        ...key,
+        creditsByCurrency: { ...key.creditsByCurrency },
+      }));
     },
 
     async keysAddBulk(args: KeysAddBulkArgs): Promise<BulkImportResult> {
       await lag();
-      const parsed = parseKeys(args.raw);
+      const provider = args.provider ?? 'openRouter';
+      const parsed = parseKeys(args.raw, provider);
 
       // The real backend dedupes against plaintext it holds. The mock has no
       // plaintext for seeded keys, so it dedupes on the derived mask instead —
@@ -1225,6 +1267,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         secrets.set(id, plaintext);
         const key: ApiKey = {
           id,
+          provider,
           label: '',
           keyMasked: masked,
           status: 'active',
@@ -1237,6 +1280,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           creditsTotal: null,
           creditsUsed: null,
           creditsRemaining: null,
+          creditsCurrency: null,
+          creditsByCurrency: {},
           creditsCheckedAt: null,
           creditsError: null,
           creditsAttemptedAt: null,
@@ -1254,10 +1299,12 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       if (added.length > 0) {
         const runId = `mock-import-${++nextImportRunId}`;
         const phaseTotal = added.length;
-        const total = phaseTotal * 2;
+        const includeClaude = provider === 'openRouter';
+        const total = phaseTotal * (includeClaude ? 2 : 1);
 
         emit('keys:import-progress', {
           runId,
+          provider,
           phase: 'credits',
           completed: 0,
           total,
@@ -1268,20 +1315,39 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           await lag();
           const target = keys.find((key) => key.id === id);
           if (!target) continue;
-          const creditsTotal = randomInt(rng, 10, 150);
-          const creditsUsed = randomInt(rng, 0, Math.floor(creditsTotal * 0.7));
           const attemptedAt = new Date().toISOString();
-          replaceKey({
-            ...target,
-            creditsTotal,
-            creditsUsed,
-            creditsRemaining:
-              Math.round((creditsTotal - creditsUsed) * 100) / 100,
-            creditsCheckedAt: attemptedAt,
-            creditsAttemptedAt: attemptedAt,
-          });
+          if (provider === 'openRouter') {
+            const creditsTotal = randomInt(rng, 10, 150);
+            const creditsUsed = randomInt(
+              rng,
+              0,
+              Math.floor(creditsTotal * 0.7),
+            );
+            const creditsRemaining =
+              Math.round((creditsTotal - creditsUsed) * 100) / 100;
+            replaceKey({
+              ...target,
+              creditsTotal,
+              creditsUsed,
+              creditsRemaining,
+              creditsCurrency: 'USD',
+              creditsByCurrency: { USD: creditsRemaining },
+              creditsCheckedAt: attemptedAt,
+              creditsAttemptedAt: attemptedAt,
+            });
+          } else {
+            replaceKey({
+              ...target,
+              creditsTotal: null,
+              creditsUsed: null,
+              ...mockDeepSeekBalance(rng),
+              creditsCheckedAt: attemptedAt,
+              creditsAttemptedAt: attemptedAt,
+            });
+          }
           emit('keys:import-progress', {
             runId,
+            provider,
             phase: 'credits',
             completed: index + 1,
             total,
@@ -1290,39 +1356,44 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           });
         }
 
-        emit('keys:import-progress', {
-          runId,
-          phase: 'claude',
-          completed: phaseTotal,
-          total,
-          phaseCompleted: 0,
-          phaseTotal,
-        });
-        for (const [index, id] of added.entries()) {
-          await lag();
-          const target = keys.find((key) => key.id === id);
-          if (!target) continue;
-          const claudeUsable = rng() > 0.15;
-          replaceKey({
-            ...target,
-            claudeUsable,
-            claudeError: claudeUsable
-              ? null
-              : claudeError(settings.claudeProbeModel),
-            claudeCheckedAt: new Date().toISOString(),
-            claudeModel: settings.claudeProbeModel,
-          });
+        if (includeClaude) {
           emit('keys:import-progress', {
             runId,
+            provider,
             phase: 'claude',
-            completed: phaseTotal + index + 1,
+            completed: phaseTotal,
             total,
-            phaseCompleted: index + 1,
+            phaseCompleted: 0,
             phaseTotal,
           });
+          for (const [index, id] of added.entries()) {
+            await lag();
+            const target = keys.find((key) => key.id === id);
+            if (!target) continue;
+            const claudeUsable = rng() > 0.15;
+            replaceKey({
+              ...target,
+              claudeUsable,
+              claudeError: claudeUsable
+                ? null
+                : claudeError(settings.claudeProbeModel),
+              claudeCheckedAt: new Date().toISOString(),
+              claudeModel: settings.claudeProbeModel,
+            });
+            emit('keys:import-progress', {
+              runId,
+              provider,
+              phase: 'claude',
+              completed: phaseTotal + index + 1,
+              total,
+              phaseCompleted: index + 1,
+              phaseTotal,
+            });
+          }
         }
         emit('keys:import-progress', {
           runId,
+          provider,
           phase: 'complete',
           completed: total,
           total,
@@ -1398,18 +1469,34 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         const target = keys.find((key) => key.id === id);
         if (!target) continue;
 
-        const total = target.creditsTotal ?? randomInt(rng, 10, 150);
-        const used = randomInt(rng, 0, Math.floor(total * 0.9));
         const attemptedAt = new Date().toISOString();
-        const next: ApiKey = {
-          ...target,
-          creditsTotal: total,
-          creditsUsed: used,
-          creditsRemaining: Math.round((total - used) * 100) / 100,
-          creditsCheckedAt: attemptedAt,
-          creditsError: null,
-          creditsAttemptedAt: attemptedAt,
-        };
+        const next: ApiKey =
+          target.provider === 'openRouter'
+            ? (() => {
+                const total = target.creditsTotal ?? randomInt(rng, 10, 150);
+                const used = randomInt(rng, 0, Math.floor(total * 0.9));
+                const remaining = Math.round((total - used) * 100) / 100;
+                return {
+                  ...target,
+                  creditsTotal: total,
+                  creditsUsed: used,
+                  creditsRemaining: remaining,
+                  creditsCurrency: 'USD',
+                  creditsByCurrency: { USD: remaining },
+                  creditsCheckedAt: attemptedAt,
+                  creditsError: null,
+                  creditsAttemptedAt: attemptedAt,
+                };
+              })()
+            : {
+                ...target,
+                creditsTotal: null,
+                creditsUsed: null,
+                ...mockDeepSeekBalance(rng),
+                creditsCheckedAt: attemptedAt,
+                creditsError: null,
+                creditsAttemptedAt: attemptedAt,
+              };
         replaceKey(next);
         updated.push(next);
       }
@@ -1432,9 +1519,6 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         if (!target) continue;
         const roll = rng();
         let next: ApiKey;
-        // Probe refreshes credits the same way the real prober hits /v1/credits.
-        const total = target.creditsTotal ?? randomInt(rng, 10, 150);
-        let used: number;
         let status: KeyStatus;
         let lastError: string | null;
         let cooldownUntil: string | null;
@@ -1444,7 +1528,6 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           lastError = null;
           cooldownUntil = null;
           consecutiveFailures = 0;
-          used = randomInt(rng, 0, Math.floor(total * 0.8));
         } else if (roll > 0.08) {
           status = 'cooling';
           lastError = RATE_LIMIT_ERROR;
@@ -1452,35 +1535,59 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             Date.now() + settings.cooldownRateLimitSecs * 1000,
           ).toISOString();
           consecutiveFailures = target.consecutiveFailures + 1;
-          used = randomInt(rng, Math.floor(total * 0.5), total);
         } else {
           status = 'dead';
           lastError = CREDIT_ERROR;
           cooldownUntil = null;
           consecutiveFailures = target.consecutiveFailures + 1;
-          used = total;
         }
-        const remaining = Math.round((total - used) * 100) / 100;
-        const claudeUsable = rng() > 0.18;
-        next = {
-          ...target,
-          status,
-          cooldownUntil,
-          consecutiveFailures,
-          lastError,
-          creditsTotal: total,
-          creditsUsed: used,
-          creditsRemaining: remaining,
-          creditsCheckedAt: new Date().toISOString(),
-          creditsError: null,
-          creditsAttemptedAt: new Date().toISOString(),
-          claudeUsable,
-          claudeError: claudeUsable
-            ? null
-            : claudeError(settings.claudeProbeModel),
-          claudeCheckedAt: new Date().toISOString(),
-          claudeModel: settings.claudeProbeModel,
-        };
+        const checkedAt = new Date().toISOString();
+        if (target.provider === 'openRouter') {
+          const total = target.creditsTotal ?? randomInt(rng, 10, 150);
+          const used =
+            status === 'dead'
+              ? total
+              : status === 'cooling'
+                ? randomInt(rng, Math.floor(total * 0.5), total)
+                : randomInt(rng, 0, Math.floor(total * 0.8));
+          const claudeUsable = rng() > 0.18;
+          const remaining = Math.round((total - used) * 100) / 100;
+          next = {
+            ...target,
+            status,
+            cooldownUntil,
+            consecutiveFailures,
+            lastError,
+            creditsTotal: total,
+            creditsUsed: used,
+            creditsRemaining: remaining,
+            creditsCurrency: 'USD',
+            creditsByCurrency: { USD: remaining },
+            creditsCheckedAt: checkedAt,
+            creditsError: null,
+            creditsAttemptedAt: checkedAt,
+            claudeUsable,
+            claudeError: claudeUsable
+              ? null
+              : claudeError(settings.claudeProbeModel),
+            claudeCheckedAt: checkedAt,
+            claudeModel: settings.claudeProbeModel,
+          };
+        } else {
+          next = {
+            ...target,
+            status,
+            cooldownUntil,
+            consecutiveFailures,
+            lastError,
+            creditsTotal: null,
+            creditsUsed: null,
+            ...mockDeepSeekBalance(rng, status === 'dead'),
+            creditsCheckedAt: checkedAt,
+            creditsError: null,
+            creditsAttemptedAt: checkedAt,
+          };
+        }
         replaceKey(next);
         results.push(next);
       }

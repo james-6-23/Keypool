@@ -12,14 +12,16 @@ use crate::types::mask_key;
 
 /// Request-specific pool constraints.
 ///
-/// Sources without capability metadata (environment/static test keys) use the
-/// trait's default implementation and ignore this hint. The SQLite-backed pool
-/// enforces it because it owns persisted Claude and credit probe results.
+/// Sources without capability metadata (environment/static test keys) may
+/// serve OpenRouter requests, but the trait default refuses DeepSeek requests:
+/// an untyped credential must never cross the provider boundary. The
+/// SQLite-backed pool overrides this and enforces every selection explicitly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum KeySelection {
     #[default]
     General,
     Claude,
+    DeepSeek,
 }
 
 /// One key checked out for one upstream attempt.
@@ -65,12 +67,14 @@ pub trait KeySource: Send + Sync {
     /// if it never reached the upstream, or a 502 if it did — CONTRACT.md §1.
     fn next(&self, exclude: &[String]) -> Option<KeyLease>;
 
-    /// Lease for a request whose model may impose an additional capability
-    /// constraint. The default preserves environment/static source behaviour;
-    /// the database pool overrides this to enforce persisted probe results.
+    /// Lease for a request whose provider or model imposes an additional
+    /// constraint. Untyped sources retain their legacy OpenRouter behaviour,
+    /// but never qualify for DeepSeek.
     fn next_for(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
-        let _ = selection;
-        self.next(exclude)
+        match selection {
+            KeySelection::General | KeySelection::Claude => self.next(exclude),
+            KeySelection::DeepSeek => None,
+        }
     }
 
     /// Apply CONTRACT.md §2.2's verdict for one attempt.
@@ -156,6 +160,12 @@ mod tests {
     #[test]
     fn empty_source_yields_nothing() {
         assert!(StaticKeySource::empty().next(&[]).is_none());
+    }
+
+    #[test]
+    fn an_untyped_static_key_never_crosses_into_deepseek() {
+        let source = StaticKeySource::new("sk-or-v1-abc");
+        assert!(source.next_for(&[], KeySelection::DeepSeek).is_none());
     }
 
     #[test]

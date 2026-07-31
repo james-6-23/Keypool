@@ -1,6 +1,6 @@
 //! Key CRUD and bulk import. CONTRACT.md §3.2 / §3.2.1.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use std::time::Duration;
 
@@ -9,9 +9,9 @@ use rusqlite::{params, Row};
 use uuid::Uuid;
 
 use super::{decode_ts, encode_ts, Store};
-use crate::keyparse::parse_bulk;
+use crate::keyparse::parse_bulk_for;
 use crate::proxy::{KeyAction, KeyLease, KeySelection, KeySource};
-use crate::types::{mask_key, ApiKey, BulkImportResult, KeyStatus};
+use crate::types::{mask_key, ApiKey, BulkImportResult, KeyProvider, KeyStatus};
 use crate::{Error, Result};
 
 /// §2.3's ceiling. A key that has been failing for half an hour is not going to
@@ -34,7 +34,8 @@ const SELECT_COLUMNS: &str = "id, label, secret, status, cooldown_until, consecu
                               last_error, last_used_at, total_requests, total_tokens, \
                               credits_total, credits_used, credits_remaining, credits_checked_at, \
                               claude_usable, claude_error, claude_checked_at, claude_model, \
-                              created_at, credits_error, credits_attempted_at";
+                              created_at, credits_error, credits_attempted_at, provider, \
+                              credits_currency, credits_by_currency";
 
 fn status_to_str(s: KeyStatus) -> &'static str {
     match s {
@@ -55,6 +56,21 @@ fn status_from_str(s: &str) -> Result<KeyStatus> {
     })
 }
 
+fn provider_to_str(provider: KeyProvider) -> &'static str {
+    match provider {
+        KeyProvider::OpenRouter => "openRouter",
+        KeyProvider::DeepSeek => "deepSeek",
+    }
+}
+
+fn provider_from_str(provider: &str) -> Result<KeyProvider> {
+    Ok(match provider {
+        "openRouter" => KeyProvider::OpenRouter,
+        "deepSeek" => KeyProvider::DeepSeek,
+        other => return Err(Error::Config(format!("unknown key provider {other:?}"))),
+    })
+}
+
 /// Maps a row to the wire type. Note `secret` is read but only ever masked —
 /// plaintext stops here, per CONTRACT.md §3.1.
 fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
@@ -67,6 +83,24 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
     let claude_checked_at: Option<String> = row.get(16)?;
     let created_at: String = row.get(18)?;
     let credits_attempted_at: Option<String> = row.get(20)?;
+    let provider: String = row.get(21)?;
+    let credits_remaining: Option<f64> = row.get(12)?;
+    let credits_currency: Option<String> = row.get(22)?;
+    let credits_by_currency_raw: String = row.get(23)?;
+    let mut credits_by_currency: BTreeMap<String, f64> =
+        serde_json::from_str(&credits_by_currency_raw).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                23,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+    if credits_by_currency.is_empty() {
+        if let (Some(currency), Some(remaining)) = (credits_currency.as_deref(), credits_remaining)
+        {
+            credits_by_currency.insert(currency.to_string(), remaining);
+        }
+    }
 
     let conv = |e: Error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -74,6 +108,7 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
 
     Ok(ApiKey {
         id: row.get(0)?,
+        provider: provider_from_str(&provider).map_err(conv)?,
         label: row.get(1)?,
         key_masked: mask_key(&secret),
         status: status_from_str(&status).map_err(conv)?,
@@ -91,7 +126,9 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
         total_tokens: row.get(9)?,
         credits_total: row.get(10)?,
         credits_used: row.get(11)?,
-        credits_remaining: row.get(12)?,
+        credits_remaining,
+        credits_currency,
+        credits_by_currency,
         credits_checked_at: credits_checked_at
             .map(|s| decode_ts(&s))
             .transpose()
@@ -129,10 +166,26 @@ impl Store {
         Ok(n as usize)
     }
 
+    pub fn keys_count_for(&self, provider: KeyProvider) -> Result<usize> {
+        let conn = self.lock();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM keys WHERE provider = ?1",
+            params![provider_to_str(provider)],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// CONTRACT.md §3.2.1. Parsing is [`parse_bulk`]; this adds only the last
     /// stage of clause 6, "already in the pool", which needs the database.
     pub fn keys_add_bulk(&self, raw: &str) -> Result<BulkImportResult> {
-        let parsed = parse_bulk(raw);
+        // Kept as the OpenRouter-compatible library default for callers written
+        // before the provider field existed.
+        self.keys_add_bulk_for(raw, KeyProvider::OpenRouter)
+    }
+
+    pub fn keys_add_bulk_for(&self, raw: &str, provider: KeyProvider) -> Result<BulkImportResult> {
+        let parsed = parse_bulk_for(raw, provider);
 
         let mut conn = self.lock();
         // One transaction: a paste of 300 keys is 300 inserts, and committing
@@ -156,10 +209,10 @@ impl Store {
             }
             let id = Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO keys (id, secret, label, status, consecutive_failures, \
+                "INSERT INTO keys (id, secret, provider, label, status, consecutive_failures, \
                  total_requests, total_tokens, created_at) \
-                 VALUES (?1, ?2, '', 'active', 0, 0, 0, ?3)",
-                params![&id, &candidate.secret, &now],
+                 VALUES (?1, ?2, ?3, '', 'active', 0, 0, 0, ?4)",
+                params![&id, &candidate.secret, provider_to_str(provider), &now],
             )?;
             added.push(id);
         }
@@ -230,14 +283,42 @@ impl Store {
         used: f64,
         remaining: f64,
     ) -> Result<ApiKey> {
+        let balances = BTreeMap::from([("USD".to_string(), remaining)]);
+        self.keys_set_balance(id, Some(total), Some(used), remaining, "USD", &balances)
+    }
+
+    /// Persist the provider's balance snapshot and every currency it returned.
+    /// DeepSeek reports only available amounts, so `total` and `used`
+    /// deliberately remain nullable.
+    pub fn keys_set_balance(
+        &self,
+        id: &str,
+        total: Option<f64>,
+        used: Option<f64>,
+        remaining: f64,
+        currency: &str,
+        balances: &BTreeMap<String, f64>,
+    ) -> Result<ApiKey> {
         let checked = encode_ts(Utc::now());
+        let balances_json = serde_json::to_string(balances).map_err(|error| {
+            Error::Config(format!("could not serialize currency balances: {error}"))
+        })?;
         {
             let conn = self.lock();
             let n = conn.execute(
                 "UPDATE keys SET credits_total = ?1, credits_used = ?2, \
                  credits_remaining = ?3, credits_checked_at = ?4, \
-                 credits_error = NULL, credits_attempted_at = ?4 WHERE id = ?5",
-                params![total, used, remaining, &checked, id],
+                 credits_error = NULL, credits_attempted_at = ?4, \
+                 credits_currency = ?5, credits_by_currency = ?6 WHERE id = ?7",
+                params![
+                    total,
+                    used,
+                    remaining,
+                    &checked,
+                    currency,
+                    balances_json,
+                    id
+                ],
             )?;
             if n == 0 {
                 return Err(Error::Config(format!("no key with id {id}")));
@@ -369,39 +450,65 @@ impl Store {
         Ok(())
     }
 
-    /// Cooling keys whose cooldown has elapsed, as `(id, secret)`.
+    /// Cooling keys whose cooldown has elapsed, as `(id, secret, provider)`.
     ///
     /// `dead` is excluded deliberately — §2.3 says a dead key is never probed
     /// automatically, only by an explicit user re-check. `disabled` is excluded
     /// too: the user parked it, and quietly probing it would be the first step
     /// towards quietly un-parking it.
-    pub fn keys_due_for_probe(&self) -> Result<Vec<(String, String)>> {
+    pub fn keys_due_for_probe(&self) -> Result<Vec<(String, String, KeyProvider)>> {
         let now = encode_ts(Utc::now());
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, secret FROM keys \
+            "SELECT id, secret, provider FROM keys \
              WHERE status = 'cooling' AND cooldown_until IS NOT NULL AND cooldown_until <= ?1 \
              ORDER BY cooldown_until",
         )?;
-        let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![now], |r| {
+            let provider: String = r.get(2)?;
+            let provider = provider_from_str(&provider).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok((r.get(0)?, r.get(1)?, provider))
+        })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// `(id, secret)` for an explicit probe. Includes `dead` and `disabled`,
-    /// because a manual re-check is exactly how a user rescues those.
-    pub fn keys_for_manual_probe(&self, ids: Option<&[String]>) -> Result<Vec<(String, String)>> {
+    /// `(id, secret, provider)` for an explicit probe. Includes `dead` and
+    /// `disabled`, because a manual re-check is exactly how a user rescues those.
+    pub fn keys_for_manual_probe(
+        &self,
+        ids: Option<&[String]>,
+    ) -> Result<Vec<(String, String, KeyProvider)>> {
         let conn = self.lock();
+        let map = |r: &Row<'_>| -> rusqlite::Result<(String, String, KeyProvider)> {
+            let provider: String = r.get(2)?;
+            let provider = provider_from_str(&provider).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok((r.get(0)?, r.get(1)?, provider))
+        };
         match ids {
             None => {
-                let mut stmt = conn.prepare("SELECT id, secret FROM keys ORDER BY rowid")?;
-                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let mut stmt =
+                    conn.prepare("SELECT id, secret, provider FROM keys ORDER BY rowid")?;
+                let rows = stmt.query_map([], map)?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             }
             Some(ids) => {
                 let mut out = Vec::new();
-                let mut stmt = conn.prepare("SELECT id, secret FROM keys WHERE id = ?1")?;
+                let mut stmt =
+                    conn.prepare("SELECT id, secret, provider FROM keys WHERE id = ?1")?;
                 for id in ids {
-                    if let Ok(row) = stmt.query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?))) {
+                    if let Ok(row) = stmt.query_row(params![id], map) {
                         out.push(row);
                     }
                 }
@@ -501,9 +608,14 @@ impl DbKeySource {
         let now = encode_ts(Utc::now());
         let conn = self.store.lock();
 
-        let (capability_clause, exclude_param_start) = match selection {
-            KeySelection::General => ("", 2),
-            KeySelection::Claude => ("AND claude_usable = 1 AND credits_remaining > ?2", 3),
+        let (provider, capability_clause, exclude_param_start) = match selection {
+            KeySelection::General => (KeyProvider::OpenRouter, "", 3),
+            KeySelection::Claude => (
+                KeyProvider::OpenRouter,
+                "AND claude_usable = 1 AND credits_remaining > ?3",
+                4,
+            ),
+            KeySelection::DeepSeek => (KeyProvider::DeepSeek, "", 3),
         };
 
         let placeholders = if exclude.is_empty() {
@@ -519,12 +631,14 @@ impl DbKeySource {
         let sql = format!(
             "SELECT id, secret FROM keys \
              WHERE (status = 'active' OR (status = 'cooling' AND cooldown_until <= ?1)) \
+             AND provider = ?2 \
              {capability_clause} {placeholders} \
              ORDER BY last_used_at IS NOT NULL, last_used_at, rowid LIMIT 1"
         );
 
         let minimum_credits = CLAUDE_MIN_REMAINING_CREDITS;
-        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now];
+        let provider = provider_to_str(provider);
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &provider];
         if selection == KeySelection::Claude {
             params.push(&minimum_credits);
         }
@@ -586,6 +700,36 @@ mod tests {
         assert_eq!(keys[0].status, KeyStatus::Active);
         assert_eq!(keys[0].label, "");
         assert_eq!(keys[0].total_requests, 0);
+        assert_eq!(keys[0].provider, KeyProvider::OpenRouter);
+    }
+
+    #[test]
+    fn deepseek_keys_live_in_a_separate_selection_pool() {
+        let s = store();
+        let openrouter = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+        let deepseek = s
+            .keys_add_bulk_for("sk-deepseek1234", KeyProvider::DeepSeek)
+            .unwrap()
+            .added[0]
+            .clone();
+
+        let src = DbKeySource::new(s.clone());
+        assert_eq!(
+            src.next_for(&[], KeySelection::General)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(openrouter.as_str())
+        );
+        assert_eq!(
+            src.next_for(&[], KeySelection::DeepSeek)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(deepseek.as_str())
+        );
+        assert_eq!(s.keys_count_for(KeyProvider::OpenRouter).unwrap(), 1);
+        assert_eq!(s.keys_count_for(KeyProvider::DeepSeek).unwrap(), 1);
     }
 
     #[test]

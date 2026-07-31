@@ -1,8 +1,8 @@
-//! The single forwarding core shared by all three proxy routes.
+//! The single forwarding core shared by every provider route.
 //!
 //! CONTRACT.md §1 says the OpenAI path, the Anthropic path and the models
 //! listing differ only in method and URL suffix, so there is exactly one
-//! function here and the routes are three registrations of the same handler.
+//! function here and the routes are registrations of the same handler.
 //!
 //! The other thing this file owes the project is the retry boundary of
 //! CONTRACT.md §2.1. It is marked in the source below and everything is
@@ -54,7 +54,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::proxy::headers;
+use crate::proxy::headers::{self, UpstreamAuth};
 use crate::proxy::keysource::{KeyLease, KeySelection};
 use crate::proxy::policy;
 use crate::proxy::server::AppState;
@@ -96,6 +96,50 @@ fn key_selection_for_model(model: Option<&str>) -> KeySelection {
     }
 }
 
+/// Resolve the local route to its upstream URL, isolated key pool, and
+/// credential shape. Provider choice comes only from the route prefix; model
+/// names are never allowed to move a request between providers.
+fn upstream_route(
+    config: &crate::Config,
+    client_path: &str,
+    query: Option<&str>,
+    model: Option<&str>,
+) -> (String, KeySelection, UpstreamAuth) {
+    let (base, upstream_path, selection, auth) = match client_path {
+        "/deepseek/v1/chat/completions" => (
+            config.deepseek_upstream_base.as_str(),
+            "/chat/completions",
+            KeySelection::DeepSeek,
+            UpstreamAuth::DeepSeekOpenAi,
+        ),
+        "/deepseek/v1/responses" => (
+            config.deepseek_upstream_base.as_str(),
+            "/responses",
+            KeySelection::DeepSeek,
+            UpstreamAuth::DeepSeekOpenAi,
+        ),
+        "/deepseek/v1/messages" => (
+            config.deepseek_upstream_base.as_str(),
+            "/anthropic/v1/messages",
+            KeySelection::DeepSeek,
+            UpstreamAuth::DeepSeekAnthropic,
+        ),
+        "/deepseek/v1/models" => (
+            config.deepseek_upstream_base.as_str(),
+            "/models",
+            KeySelection::DeepSeek,
+            UpstreamAuth::DeepSeekOpenAi,
+        ),
+        _ => (
+            config.upstream_base.as_str(),
+            client_path,
+            key_selection_for_model(model),
+            UpstreamAuth::OpenRouter,
+        ),
+    };
+    (upstream_url(base, upstream_path, query), selection, auth)
+}
+
 #[cfg(test)]
 fn key_selection_for_body(body: &[u8]) -> KeySelection {
     let model = model_hint_from_body(body);
@@ -104,12 +148,9 @@ fn key_selection_for_body(body: &[u8]) -> KeySelection {
 
 /// Forward one client request upstream and relay the response back.
 ///
-/// **Invariant:** the upstream path is the client's path, verbatim. Every route
-/// in [`crate::proxy::server::router`] is registered at exactly the suffix the
-/// upstream uses (`/v1/chat/completions`, `/v1/messages`, `/v1/models`), so
-/// there is no route→URL mapping table that can drift. Adding a route whose
-/// upstream path differs means giving this function an explicit path argument,
-/// not special-casing it at the call site.
+/// OpenRouter paths are forwarded verbatim. DeepSeek's explicit `/deepseek`
+/// namespace is mapped by [`upstream_route`] to its OpenAI or Anthropic API
+/// path and to the DeepSeek-only key selection.
 pub async fn forward(state: AppState, req: Request) -> Response {
     let started = Instant::now();
     let (parts, body) = req.into_parts();
@@ -171,12 +212,11 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     };
     let model = model_hint_from_body(&body);
     rec.set_model(model.clone());
-    let key_selection = key_selection_for_model(model.as_deref());
-
-    let url = upstream_url(
-        &state.config.upstream_base,
+    let (url, key_selection, upstream_auth) = upstream_route(
+        &state.config,
         parts.uri.path(),
         parts.uri.query(),
+        model.as_deref(),
     );
 
     // ─────────────────────── RETRYABLE REGION — CONTRACT.md §2.1 ───────────────
@@ -244,6 +284,9 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                         "no usable Claude key: run the Claude availability check and refresh \
                          credits; Claude routing requires more than $5 remaining"
                     }
+                    KeySelection::DeepSeek => {
+                        "no usable DeepSeek API key: import one, or wait for a cooling key to recover"
+                    }
                 };
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -267,7 +310,8 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         tried.push(lease.id.clone().unwrap_or_else(|| lease.masked()));
         attempts += 1;
 
-        let out_headers = headers::upstream_request_headers(&parts.headers, &lease.secret);
+        let out_headers =
+            headers::upstream_request_headers(&parts.headers, &lease.secret, upstream_auth);
         // Cloning `Bytes` bumps a refcount; the payload is not copied. This is
         // the whole reason §2.1 insists on buffering the body up front.
         let attempt =
@@ -406,10 +450,12 @@ pub(crate) fn log_not_routed(
     let dialect = ErrorDialect::for_path(&endpoint);
 
     let message = format!(
-        "{method} {endpoint} is not a route this proxy serves. Point your client \
-         at http://127.0.0.1:{}/v1 for OpenAI-format tools, or at \
-         http://127.0.0.1:{} for Claude Code.",
-        state.config.port, state.config.port
+        "{method} {endpoint} is not a route this proxy serves. Use \
+         http://127.0.0.1:{}/v1 for OpenRouter OpenAI clients, \
+         http://127.0.0.1:{} for OpenRouter Claude clients, \
+         http://127.0.0.1:{}/deepseek/v1 for DeepSeek OpenAI clients, or \
+         http://127.0.0.1:{}/deepseek for DeepSeek Anthropic clients.",
+        state.config.port, state.config.port, state.config.port, state.config.port
     );
 
     tracing::warn!(%method, %endpoint, status = client_status.as_u16(), "request not routed");
@@ -707,8 +753,8 @@ enum ErrorDialect {
 impl ErrorDialect {
     fn for_path(path: &str) -> Self {
         match path {
-            "/v1/messages" => Self::Anthropic,
-            // `/v1/chat/completions`, `/v1/models`, and anything added later
+            "/v1/messages" | "/deepseek/v1/messages" => Self::Anthropic,
+            // Chat Completions, Responses, Models, and anything added later
             // that is not the Anthropic skin.
             _ => Self::OpenAi,
         }
@@ -804,6 +850,75 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_routes_are_explicit_and_use_the_deepseek_pool() {
+        let config = crate::Config {
+            upstream_base: "https://openrouter.example".into(),
+            deepseek_upstream_base: "https://deepseek.example".into(),
+            ..crate::Config::default()
+        };
+        assert_eq!(
+            upstream_route(
+                &config,
+                "/deepseek/v1/chat/completions",
+                Some("trace=1"),
+                Some("deepseek-v4-pro"),
+            ),
+            (
+                "https://deepseek.example/chat/completions?trace=1".into(),
+                KeySelection::DeepSeek,
+                UpstreamAuth::DeepSeekOpenAi,
+            )
+        );
+        assert_eq!(
+            upstream_route(
+                &config,
+                "/deepseek/v1/responses",
+                None,
+                Some("deepseek-v4-flash"),
+            ),
+            (
+                "https://deepseek.example/responses".into(),
+                KeySelection::DeepSeek,
+                UpstreamAuth::DeepSeekOpenAi,
+            )
+        );
+        assert_eq!(
+            upstream_route(
+                &config,
+                "/deepseek/v1/messages",
+                None,
+                Some("deepseek-v4-pro"),
+            ),
+            (
+                "https://deepseek.example/anthropic/v1/messages".into(),
+                KeySelection::DeepSeek,
+                UpstreamAuth::DeepSeekAnthropic,
+            )
+        );
+        assert_eq!(
+            upstream_route(&config, "/deepseek/v1/models", None, None),
+            (
+                "https://deepseek.example/models".into(),
+                KeySelection::DeepSeek,
+                UpstreamAuth::DeepSeekOpenAi,
+            )
+        );
+    }
+
+    #[test]
+    fn openrouter_model_names_cannot_select_the_deepseek_pool() {
+        let config = crate::Config::default();
+        let (_, selection, auth) = upstream_route(
+            &config,
+            "/v1/chat/completions",
+            None,
+            Some("deepseek/deepseek-chat"),
+        );
+        assert_eq!(selection, KeySelection::General);
+        assert_eq!(auth, UpstreamAuth::OpenRouter);
+    }
+
+    #[test]
     fn picks_the_error_dialect_from_the_route() {
         assert_eq!(
             ErrorDialect::for_path("/v1/messages"),
@@ -814,6 +929,14 @@ mod tests {
             ErrorDialect::OpenAi
         );
         assert_eq!(ErrorDialect::for_path("/v1/models"), ErrorDialect::OpenAi);
+        assert_eq!(
+            ErrorDialect::for_path("/deepseek/v1/responses"),
+            ErrorDialect::OpenAi
+        );
+        assert_eq!(
+            ErrorDialect::for_path("/deepseek/v1/messages"),
+            ErrorDialect::Anthropic
+        );
     }
 
     #[test]

@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use orp_core::proxy::StaticKeySource;
-use orp_core::types::{ErrorKind, RequestOrigin};
+use orp_core::store::{LogQuery, Store};
+use orp_core::types::{ErrorKind, KeyProvider, RequestOrigin};
 use serde_json::Value;
 use support::{
-    client, start_proxy, start_proxy_observed, start_proxy_observed_with_config, Behavior,
-    CountingKeySource, MockUpstream, TEST_KEY,
+    client, start_proxy, start_proxy_observed, start_proxy_observed_with_config,
+    start_proxy_with_config, temp_db, Behavior, CountingKeySource, MockUpstream, TEST_KEY,
 };
 
 fn keys() -> Arc<StaticKeySource> {
@@ -84,6 +85,132 @@ async fn client_credentials_never_reach_the_upstream() {
         !raw.contains("should-not-leak"),
         "a client credential leaked: {raw}"
     );
+}
+
+#[tokio::test]
+async fn deepseek_routes_use_only_deepseek_keys_and_map_auth_per_protocol() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+    let openrouter_id = store
+        .keys_add_bulk("sk-or-v1-openrouter1234")
+        .unwrap()
+        .added[0]
+        .clone();
+    let deepseek_secret = "sk-deepseek12345678";
+    let deepseek_id = store
+        .keys_add_bulk_for(deepseek_secret, KeyProvider::DeepSeek)
+        .unwrap()
+        .added[0]
+        .clone();
+    let config = orp_core::Config {
+        deepseek_upstream_base: mock.base.clone(),
+        ..orp_core::Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+
+    for (method, path) in [
+        ("POST", "/deepseek/v1/chat/completions"),
+        ("POST", "/deepseek/v1/responses"),
+        ("POST", "/deepseek/v1/messages"),
+        ("GET", "/deepseek/v1/models"),
+    ] {
+        let request = client().request(
+            reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+            format!("{proxy}{path}"),
+        );
+        let response = if method == "POST" {
+            request
+                .body(r#"{"model":"deepseek-v4-flash"}"#)
+                .send()
+                .await
+        } else {
+            request.send().await
+        }
+        .unwrap();
+        assert_eq!(response.status(), 200, "{method} {path}");
+    }
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].path, "/chat/completions");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Bearer sk-deepseek12345678")
+    );
+    assert!(!requests[0].has_header("x-api-key"));
+    assert!(!requests[0].has_header("http-referer"));
+
+    assert_eq!(requests[1].path, "/responses");
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some("Bearer sk-deepseek12345678")
+    );
+    assert!(!requests[1].has_header("x-api-key"));
+    assert!(!requests[1].has_header("http-referer"));
+    assert!(!requests[1].has_header("x-title"));
+
+    assert_eq!(requests[2].path, "/anthropic/v1/messages");
+    assert_eq!(requests[2].header("x-api-key"), Some(deepseek_secret));
+    assert!(!requests[2].has_header("authorization"));
+    assert!(!requests[2].has_header("x-title"));
+
+    assert_eq!(requests[3].path, "/models");
+    assert_eq!(
+        requests[3].header("authorization"),
+        Some("Bearer sk-deepseek12345678")
+    );
+
+    assert_eq!(store.key_by_id(&openrouter_id).unwrap().total_requests, 0);
+    assert_eq!(store.key_by_id(&deepseek_id).unwrap().total_requests, 4);
+}
+
+#[tokio::test]
+async fn a_deepseek_route_never_falls_back_to_an_openrouter_key() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+    store.keys_add_bulk("sk-or-v1-openrouter1234").unwrap();
+    let config = orp_core::Config {
+        deepseek_upstream_base: mock.base.clone(),
+        ..orp_core::Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store, config).await;
+
+    let response = client()
+        .post(format!("{proxy}/deepseek/v1/responses"))
+        .body(r#"{"model":"deepseek-v4-flash","input":"hello"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    let body: Value = response.json().await.unwrap();
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("DeepSeek"));
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn health_reports_provider_pool_availability_independently() {
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk_for("sk-deepseek12345678", KeyProvider::DeepSeek)
+        .unwrap();
+    let proxy =
+        start_proxy_with_config("http://127.0.0.1:1", store, orp_core::Config::default()).await;
+
+    let body: Value = client()
+        .get(format!("{proxy}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["hasKey"], true);
+    assert_eq!(body["hasOpenRouterKey"], false);
+    assert_eq!(body["hasDeepSeekKey"], true);
 }
 
 #[tokio::test]
@@ -670,8 +797,9 @@ async fn client_disconnect_tears_down_the_upstream_request() {
 #[tokio::test]
 async fn each_route_hits_the_matching_upstream_path() {
     // The table from CONTRACT.md §1, asserted end to end.
-    let cases: [(&str, &str); 3] = [
+    let cases: [(&str, &str); 4] = [
         ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/responses"),
         ("POST", "/v1/messages"),
         ("GET", "/v1/models"),
     ];
@@ -720,8 +848,8 @@ async fn query_strings_survive_the_hop() {
 
 #[tokio::test]
 async fn unknown_paths_are_not_proxied() {
-    // The proxy is an allowlist, not an open relay: only the three contract
-    // routes go upstream. `/v1/embeddings` is deliberately a 404 here.
+    // The proxy is an allowlist, not an open relay: only contract routes go
+    // upstream. `/v1/embeddings` is deliberately a 404 here.
     let mock = MockUpstream::start(Behavior::Echo).await;
     let proxy = start_proxy(&mock.base, keys()).await;
 
@@ -787,7 +915,7 @@ async fn proxy_errors_use_the_dialect_of_the_route() {
     let proxy = start_proxy("http://127.0.0.1:1", keys()).await;
 
     // OpenAI family: { "error": { message, type, code } }
-    for path in ["/v1/chat/completions", "/v1/models"] {
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/models"] {
         let url = format!("{proxy}{path}");
         let req = if path.ends_with("models") {
             client().get(&url)
@@ -806,6 +934,29 @@ async fn proxy_errors_use_the_dialect_of_the_route() {
             "{path} must not carry the Anthropic top-level `type`"
         );
     }
+
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk_for("sk-deepseek12345678", KeyProvider::DeepSeek)
+        .unwrap();
+    let config = orp_core::Config {
+        deepseek_upstream_base: "http://127.0.0.1:1".into(),
+        ..orp_core::Config::default()
+    };
+    let deepseek_proxy = start_proxy_with_config("http://127.0.0.1:1", store, config).await;
+    let body: Value = client()
+        .post(format!("{deepseek_proxy}/deepseek/v1/responses"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["error"]["type"], "upstream_error");
+    assert!(body["error"]["message"].is_string());
+    assert!(body["error"]["code"].is_null());
+    assert!(body.get("type").is_none());
 
     // Anthropic family: { "type": "error", "error": { type, message } }
     let body: Value = client()
@@ -974,24 +1125,102 @@ async fn success_records_matching_statuses_and_no_error_kind() {
 #[tokio::test]
 async fn streaming_requests_are_flagged_as_streamed() {
     let mock = MockUpstream::start(Behavior::Sse {
-        frames: vec![r#"{"a":1}"#.into()],
+        frames: vec![r#"{"type":"response.output_text.delta","delta":"hi"}"#.into()],
         gap: Duration::from_millis(10),
     })
     .await;
     let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+    let request_body =
+        r#"{"model":"openai/gpt-5","input":"hello","stream":true,"max_output_tokens":16}"#;
 
     let resp = client()
-        .post(format!("{proxy}/v1/chat/completions"))
-        .body(r#"{"stream":true}"#)
+        .post(format!("{proxy}/v1/responses"))
+        .body(request_body)
         .send()
         .await
         .unwrap();
     let _ = resp.bytes().await.unwrap();
 
+    let upstream = mock.only_request();
+    assert_eq!(upstream.path, "/v1/responses");
+    assert_eq!(upstream.body.as_ref(), request_body.as_bytes());
+    assert_eq!(
+        upstream.header("authorization"),
+        Some(&format!("Bearer {TEST_KEY}")[..])
+    );
+
     let log = logs.only();
     assert!(log.streamed);
+    assert_eq!(log.endpoint, "/v1/responses");
+    assert_eq!(log.model.as_deref(), Some("openai/gpt-5"));
     assert_eq!(log.status_code, Some(200));
     assert_eq!(log.client_status, 200);
+}
+
+#[tokio::test]
+async fn deepseek_responses_stream_verbatim_and_log_the_local_route() {
+    let mock = MockUpstream::start(Behavior::Sse {
+        frames: vec![
+            r#"{"type":"response.output_text.delta","sequence_number":11,"delta":"hi"}"#.into(),
+            r#"{"type":"response.completed","sequence_number":20}"#.into(),
+        ],
+        gap: Duration::from_millis(10),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let openrouter_id = store
+        .keys_add_bulk("sk-or-v1-openrouter1234")
+        .unwrap()
+        .added[0]
+        .clone();
+    let deepseek_secret = "sk-deepseek12345678";
+    let deepseek_id = store
+        .keys_add_bulk_for(deepseek_secret, KeyProvider::DeepSeek)
+        .unwrap()
+        .added[0]
+        .clone();
+    let config = orp_core::Config {
+        deepseek_upstream_base: mock.base.clone(),
+        ..orp_core::Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+    let request_body =
+        r#"{"model":"deepseek-v4-flash","input":"hello","stream":true,"max_output_tokens":16}"#;
+
+    let response = client()
+        .post(format!("{proxy}/deepseek/v1/responses"))
+        .body(request_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+
+    let upstream = mock.only_request();
+    assert_eq!(upstream.path, "/responses");
+    assert_eq!(upstream.body.as_ref(), request_body.as_bytes());
+    assert_eq!(
+        upstream.header("authorization"),
+        Some(&format!("Bearer {deepseek_secret}")[..])
+    );
+    assert!(!upstream.has_header("x-api-key"));
+    assert!(!upstream.has_header("http-referer"));
+    assert!(!upstream.has_header("x-title"));
+
+    let page = store
+        .logs_list(&LogQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    let log = page.items.first().expect("one persisted request log");
+    assert!(log.streamed);
+    assert_eq!(log.endpoint, "/deepseek/v1/responses");
+    assert_eq!(log.model.as_deref(), Some("deepseek-v4-flash"));
+    assert_eq!(log.status_code, Some(200));
+    assert_eq!(log.client_status, 200);
+    assert_eq!(store.key_by_id(&openrouter_id).unwrap().total_requests, 0);
+    assert_eq!(store.key_by_id(&deepseek_id).unwrap().total_requests, 1);
 }
 
 // ── CONTRACT §3.3: request:started / request:done pairing ───────────────────

@@ -14,11 +14,12 @@
 //!   `dead` and `disabled`, because a manual re-check is the only route back
 //!   from `dead`.
 //!
-//! Manual probes and background sweeps also hit `GET /v1/credits` (same
-//! endpoint and arithmetic as the offline balance script) so the Keys table
-//! can show current remaining / used / total USD. Claude availability is a
-//! separate result: a provider/model denial must not change global pool health.
+//! Manual probes and background sweeps also refresh each provider's balance
+//! endpoint so the Keys table can show the most recent available credit.
+//! Claude availability is an OpenRouter-only result: a provider/model denial
+//! must not change global pool health.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use tokio::sync::Semaphore;
 
 use crate::proxy::KeyObserver;
 use crate::store::Store;
-use crate::types::{ApiKey, KeyStatus, OpenRouterModel};
+use crate::types::{ApiKey, KeyProvider, KeyStatus, OpenRouterModel};
 use crate::{Config, Error, Result};
 
 #[derive(Clone)]
@@ -45,12 +46,23 @@ struct ModelsResponse {
     data: Vec<OpenRouterModel>,
 }
 
-/// Parsed OpenRouter credits payload. `remaining = total - used`.
-#[derive(Debug, Clone, Copy)]
+/// Parsed provider balance payload. The scalar fields retain the default
+/// snapshot while `by_currency` preserves every amount the provider returned.
+#[derive(Debug, Clone)]
 struct Credits {
-    total: f64,
-    used: f64,
+    total: Option<f64>,
+    used: Option<f64>,
     remaining: f64,
+    currency: String,
+    by_currency: BTreeMap<String, f64>,
+}
+
+#[derive(Clone)]
+struct ProbeContext {
+    store: Store,
+    observer: Arc<dyn KeyObserver>,
+    http: reqwest::Client,
+    permits: Arc<Semaphore>,
 }
 
 fn parse_f64_field(v: Option<&Value>) -> Option<f64> {
@@ -99,11 +111,16 @@ impl Prober {
     /// The cheapest call that still proves a key works: a models listing costs
     /// no tokens and needs no request body, so probing a large pool is free
     /// apart from the round trips.
-    async fn check(&self, secret: &str) -> std::result::Result<(), String> {
-        let url = format!(
-            "{}/v1/models",
-            self.config.upstream_base.trim_end_matches('/')
-        );
+    async fn check(&self, secret: &str, provider: KeyProvider) -> std::result::Result<(), String> {
+        let base = match provider {
+            KeyProvider::OpenRouter => &self.config.upstream_base,
+            KeyProvider::DeepSeek => &self.config.deepseek_upstream_base,
+        };
+        let path = match provider {
+            KeyProvider::OpenRouter => "/v1/models",
+            KeyProvider::DeepSeek => "/models",
+        };
+        let url = format!("{}{path}", base.trim_end_matches('/'));
         let resp = self
             .http
             .get(&url)
@@ -123,15 +140,20 @@ impl Prober {
         }
     }
 
-    /// `GET /v1/credits` — same source of truth as the balance test script.
-    /// Failure is non-fatal; the UI keeps the previous snapshot (or null) and
-    /// stores this error as the most recent attempt.
+    /// Fetch the provider's balance source of truth. Failure is non-fatal; the
+    /// UI keeps the previous snapshot (or null) and stores this error as the
+    /// most recent attempt.
     async fn fetch_credits(
         http: &reqwest::Client,
         upstream_base: &str,
+        provider: KeyProvider,
         secret: &str,
     ) -> std::result::Result<Credits, String> {
-        let url = format!("{}/v1/credits", upstream_base.trim_end_matches('/'));
+        let path = match provider {
+            KeyProvider::OpenRouter => "/v1/credits",
+            KeyProvider::DeepSeek => "/user/balance",
+        };
+        let url = format!("{}{path}", upstream_base.trim_end_matches('/'));
         let resp = http
             .get(&url)
             .header("authorization", format!("Bearer {secret}"))
@@ -152,20 +174,65 @@ impl Prober {
         }
         let body: Value = serde_json::from_str(&body)
             .map_err(|error| format!("invalid credits response: {error}"))?;
-        // Response shape: { "data": { "total_credits": …, "total_usage": … } }
-        // (or the same fields at the top level — be tolerant either way).
-        let data = body.get("data").unwrap_or(&body);
-        // A 2xx with an unexpected body is not a zero balance. Treat it as a
-        // failed refresh so a previously valid snapshot is not wiped to 0.
-        let total = parse_f64_field(data.get("total_credits"))
-            .ok_or_else(|| "credits response is missing total_credits".to_string())?;
-        let used = parse_f64_field(data.get("total_usage"))
-            .ok_or_else(|| "credits response is missing total_usage".to_string())?;
-        Ok(Credits {
-            total,
-            used,
-            remaining: total - used,
-        })
+        match provider {
+            KeyProvider::OpenRouter => {
+                // Response shape:
+                // { "data": { "total_credits": …, "total_usage": … } }
+                let data = body.get("data").unwrap_or(&body);
+                let total = parse_f64_field(data.get("total_credits"))
+                    .ok_or_else(|| "credits response is missing total_credits".to_string())?;
+                let used = parse_f64_field(data.get("total_usage"))
+                    .ok_or_else(|| "credits response is missing total_usage".to_string())?;
+                let remaining = total - used;
+                Ok(Credits {
+                    total: Some(total),
+                    used: Some(used),
+                    remaining,
+                    currency: "USD".to_string(),
+                    by_currency: BTreeMap::from([("USD".to_string(), remaining)]),
+                })
+            }
+            KeyProvider::DeepSeek => {
+                let balances = body
+                    .get("balance_infos")
+                    .and_then(Value::as_array)
+                    .filter(|items| !items.is_empty())
+                    .ok_or_else(|| "balance response is missing balance_infos".to_string())?;
+                let mut by_currency = BTreeMap::new();
+                let mut first_currency = None;
+                for entry in balances {
+                    let Some(currency) = entry
+                        .get("currency")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    else {
+                        continue;
+                    };
+                    let Some(remaining) = parse_f64_field(entry.get("total_balance")) else {
+                        continue;
+                    };
+                    let currency = currency.to_uppercase();
+                    first_currency.get_or_insert_with(|| currency.clone());
+                    by_currency.insert(currency, remaining);
+                }
+                let currency = if by_currency.contains_key("USD") {
+                    "USD".to_string()
+                } else {
+                    first_currency.ok_or_else(|| {
+                        "balance response contains no valid currency balances".to_string()
+                    })?
+                };
+                let remaining = by_currency[&currency];
+                Ok(Credits {
+                    total: None,
+                    used: None,
+                    remaining,
+                    currency,
+                    by_currency,
+                })
+            }
+        }
     }
 
     /// Make one real, minimal Anthropic Messages request through OpenRouter.
@@ -227,50 +294,57 @@ impl Prober {
     }
 
     async fn refresh_one_credits(
-        store: Store,
-        observer: Arc<dyn KeyObserver>,
-        http: reqwest::Client,
+        context: ProbeContext,
         upstream: String,
+        provider: KeyProvider,
         id: String,
         secret: String,
-        permits: Arc<Semaphore>,
     ) -> Result<ApiKey> {
         let result = {
-            let _permit = permits
+            let _permit = context
+                .permits
+                .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
-            Self::fetch_credits(&http, &upstream, &secret).await
+            Self::fetch_credits(&context.http, &upstream, provider, &secret).await
         };
         let updated = match result {
-            Ok(credits) => {
-                store.keys_set_credits(&id, credits.total, credits.used, credits.remaining)?
-            }
-            Err(error) => store.keys_set_credits_error(&id, &error)?,
+            Ok(credits) => context.store.keys_set_balance(
+                &id,
+                credits.total,
+                credits.used,
+                credits.remaining,
+                &credits.currency,
+                &credits.by_currency,
+            )?,
+            Err(error) => context.store.keys_set_credits_error(&id, &error)?,
         };
-        observer.on_key_updated(updated.clone());
+        context.observer.on_key_updated(updated.clone());
         Ok(updated)
     }
 
     async fn probe_one_claude(
-        store: Store,
-        observer: Arc<dyn KeyObserver>,
-        http: reqwest::Client,
+        context: ProbeContext,
         upstream: String,
         model: String,
         id: String,
         secret: String,
-        permits: Arc<Semaphore>,
     ) -> Result<ApiKey> {
         let (usable, error) = {
-            let _permit = permits
+            let _permit = context
+                .permits
+                .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
-            Self::check_claude(&http, &upstream, &secret, &model).await
+            Self::check_claude(&context.http, &upstream, &secret, &model).await
         };
-        let updated = store.keys_set_claude_status(&id, &model, usable, error.as_deref())?;
-        observer.on_key_updated(updated.clone());
+        let updated =
+            context
+                .store
+                .keys_set_claude_status(&id, &model, usable, error.as_deref())?;
+        context.observer.on_key_updated(updated.clone());
         Ok(updated)
     }
 
@@ -297,8 +371,14 @@ impl Prober {
 
     /// Liveness only — status transitions, no credits. Credits are refreshed
     /// separately with bounded concurrency (`credits_concurrency`).
-    async fn probe_liveness(&self, id: &str, secret: &str, base: Duration) -> Result<ApiKey> {
-        let updated = match self.check(secret).await {
+    async fn probe_liveness(
+        &self,
+        id: &str,
+        secret: &str,
+        provider: KeyProvider,
+        base: Duration,
+    ) -> Result<ApiKey> {
+        let updated = match self.check(secret, provider).await {
             Ok(()) => self.store.mark_probe_success(id)?,
             Err(e) => self.store.mark_probe_failure(id, base, &e)?,
         };
@@ -319,9 +399,9 @@ impl Prober {
         let due = self.store.keys_due_for_probe()?;
         let base = Duration::from_secs(self.config.cooldown_server_error_secs);
         let mut recovered_ids = Vec::new();
-        for (id, secret) in &due {
-            let updated = self.probe_liveness(id, secret, base).await?;
-            if updated.status == KeyStatus::Active {
+        for (id, secret, provider) in &due {
+            let updated = self.probe_liveness(id, secret, *provider, base).await?;
+            if updated.status == KeyStatus::Active && updated.provider == KeyProvider::OpenRouter {
                 recovered_ids.push(id.clone());
             }
         }
@@ -366,13 +446,17 @@ impl Prober {
         }
 
         let base = Duration::from_secs(self.config.cooldown_server_error_secs);
-        let order: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let order: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
         let concurrency = self.config.credits_concurrency.max(1) as usize;
         let permits = Arc::new(Semaphore::new(concurrency));
-        let store = self.store.clone();
-        let observer = self.observer.clone();
-        let http = self.http.clone();
-        let upstream = self.config.upstream_base.clone();
+        let context = ProbeContext {
+            store: self.store.clone(),
+            observer: self.observer.clone(),
+            http: self.http.clone(),
+            permits: permits.clone(),
+        };
+        let openrouter_upstream = self.config.upstream_base.clone();
+        let deepseek_upstream = self.config.deepseek_upstream_base.clone();
         let model = self.config.claude_probe_model.clone();
         let liveness_prober = self.clone();
         let liveness_permits = permits.clone();
@@ -381,7 +465,7 @@ impl Prober {
             // `then` is intentionally sequential: only one liveness request is
             // introduced at a time. `buffer_unordered` below keeps completed
             // keys moving through their credits/Claude work concurrently.
-            .then(move |(id, secret)| {
+            .then(move |(id, secret, provider)| {
                 let permits = liveness_permits.clone();
                 let prober = liveness_prober.clone();
                 async move {
@@ -389,41 +473,35 @@ impl Prober {
                         .acquire_owned()
                         .await
                         .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
-                    prober.probe_liveness(&id, &secret, base).await?;
+                    prober.probe_liveness(&id, &secret, provider, base).await?;
                     drop(permit);
-                    Ok::<(String, String), Error>((id, secret))
+                    Ok::<(String, String, KeyProvider), Error>((id, secret, provider))
                 }
             })
             .map(|ready| {
-                let store = store.clone();
-                let observer = observer.clone();
-                let http = http.clone();
-                let upstream = upstream.clone();
+                let context = context.clone();
+                let openrouter_upstream = openrouter_upstream.clone();
+                let deepseek_upstream = deepseek_upstream.clone();
                 let model = model.clone();
-                let permits = permits.clone();
                 async move {
-                    let (id, secret) = ready?;
-                    Self::refresh_one_credits(
-                        store.clone(),
-                        observer.clone(),
-                        http.clone(),
+                    let (id, secret, provider) = ready?;
+                    let upstream = match provider {
+                        KeyProvider::OpenRouter => openrouter_upstream,
+                        KeyProvider::DeepSeek => deepseek_upstream,
+                    };
+                    let balance_updated = Self::refresh_one_credits(
+                        context.clone(),
                         upstream.clone(),
+                        provider,
                         id.clone(),
                         secret.clone(),
-                        permits.clone(),
                     )
                     .await?;
-                    let updated = Self::probe_one_claude(
-                        store,
-                        observer,
-                        http,
-                        upstream,
-                        model,
-                        id.clone(),
-                        secret,
-                        permits,
-                    )
-                    .await?;
+                    let updated = if provider == KeyProvider::OpenRouter {
+                        Self::probe_one_claude(context, upstream, model, id.clone(), secret).await?
+                    } else {
+                        balance_updated
+                    };
                     Ok((id, updated))
                 }
             })
@@ -446,9 +524,9 @@ impl Prober {
         Ok(out)
     }
 
-    /// Fetch and store `/v1/credits` for the given keys **without** changing
-    /// status. Used after bulk import, after manual probes, and by the periodic
-    /// background sweep.
+    /// Fetch and store the provider balance for the given keys **without**
+    /// changing status. Used after bulk import, after manual probes, and by the
+    /// periodic background sweep.
     ///
     /// Parallelism is capped by `Config::credits_concurrency` (default 10).
     /// `None` means every key; `Some(&[])` means none (same rule as `probe`).
@@ -460,33 +538,30 @@ impl Prober {
             return Ok(Vec::new());
         }
 
-        let order: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let order: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
         let concurrency = self.config.credits_concurrency.max(1) as usize;
-        let store = self.store.clone();
-        let observer = self.observer.clone();
-        let http = self.http.clone();
-        let upstream = self.config.upstream_base.clone();
+        let openrouter_upstream = self.config.upstream_base.clone();
+        let deepseek_upstream = self.config.deepseek_upstream_base.clone();
         let permits = Arc::new(Semaphore::new(concurrency));
+        let context = ProbeContext {
+            store: self.store.clone(),
+            observer: self.observer.clone(),
+            http: self.http.clone(),
+            permits,
+        };
 
         // buffer_unordered completes out of order; reassemble with `order`.
         let results: Vec<(String, Result<ApiKey>)> = stream::iter(targets)
-            .map(|(id, secret)| {
-                let store = store.clone();
-                let observer = observer.clone();
-                let http = http.clone();
-                let upstream = upstream.clone();
-                let permits = permits.clone();
+            .map(|(id, secret, provider)| {
+                let context = context.clone();
+                let upstream = match provider {
+                    KeyProvider::OpenRouter => openrouter_upstream.clone(),
+                    KeyProvider::DeepSeek => deepseek_upstream.clone(),
+                };
                 async move {
-                    let key = Self::refresh_one_credits(
-                        store,
-                        observer,
-                        http,
-                        upstream,
-                        id.clone(),
-                        secret,
-                        permits,
-                    )
-                    .await;
+                    let key =
+                        Self::refresh_one_credits(context, upstream, provider, id.clone(), secret)
+                            .await;
                     (id, key)
                 }
             })
@@ -515,40 +590,37 @@ impl Prober {
     /// cooling key recovers. It is intentionally absent from the periodic
     /// active-key credits refresh because every call is a paid model request.
     pub async fn probe_claude(&self, ids: Option<&[String]>) -> Result<Vec<ApiKey>> {
-        let targets = self.store.keys_for_manual_probe(ids)?;
+        let targets: Vec<(String, String, KeyProvider)> = self
+            .store
+            .keys_for_manual_probe(ids)?
+            .into_iter()
+            .filter(|(_, _, provider)| *provider == KeyProvider::OpenRouter)
+            .collect();
         if targets.is_empty() {
             return Ok(Vec::new());
         }
 
-        let order: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let order: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
         let concurrency = self.config.credits_concurrency.max(1) as usize;
-        let store = self.store.clone();
-        let observer = self.observer.clone();
-        let http = self.http.clone();
         let upstream = self.config.upstream_base.clone();
         let model = self.config.claude_probe_model.clone();
         let permits = Arc::new(Semaphore::new(concurrency));
+        let context = ProbeContext {
+            store: self.store.clone(),
+            observer: self.observer.clone(),
+            http: self.http.clone(),
+            permits,
+        };
 
         let results: Vec<Result<(String, ApiKey)>> = stream::iter(targets)
-            .map(|(id, secret)| {
-                let store = store.clone();
-                let observer = observer.clone();
-                let http = http.clone();
+            .map(|(id, secret, _provider)| {
+                let context = context.clone();
                 let upstream = upstream.clone();
                 let model = model.clone();
-                let permits = permits.clone();
                 async move {
-                    let updated = Self::probe_one_claude(
-                        store,
-                        observer,
-                        http,
-                        upstream,
-                        model,
-                        id.clone(),
-                        secret,
-                        permits,
-                    )
-                    .await?;
+                    let updated =
+                        Self::probe_one_claude(context, upstream, model, id.clone(), secret)
+                            .await?;
                     Ok((id, updated))
                 }
             })
@@ -580,7 +652,7 @@ impl Prober {
         let period = Duration::from_secs(self.config.probe_interval_secs.max(1));
         let mut ticker = tokio::time::interval(period);
         // A large pool can take longer than one period to refresh. Do not burst
-        // through accumulated ticks afterwards and hammer OpenRouter.
+        // through accumulated ticks afterwards and hammer either provider.
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The first tick fires immediately; skipping it avoids a probe storm
         // at startup when a restart has just reloaded a pool of cooling keys.

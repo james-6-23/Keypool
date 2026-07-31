@@ -121,8 +121,9 @@ export type LiveRequest =
  * exists, so proxy-origin failures such as `noKeys`, `connectFailed`,
  * `badRequest`, and `unauthorized` emit `done` alone. An implementation that only completes
  * already-open rows would silently drop precisely the failures this app exists
- * to surface ("all your keys are dead", "cannot reach OpenRouter"). Hence the
- * insert-on-unknown-id branch below, which is load-bearing, not defensive.
+ * to surface ("all your keys are dead", "cannot reach the selected upstream").
+ * Hence the insert-on-unknown-id branch below, which is load-bearing, not
+ * defensive.
  */
 export function useRecentRequests(capacity = 40): LiveRequest[] {
   const [recent, setRecent] = useState<LiveRequest[]>([]);

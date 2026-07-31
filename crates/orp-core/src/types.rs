@@ -1,6 +1,8 @@
 //! Wire types shared with the frontend. Field names must stay in lockstep with
 //! `src/lib/ipc/types.ts` — see CONTRACT.md §3.1.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +15,21 @@ pub enum KeyStatus {
     Disabled,
 }
 
+/// The upstream and key-pool boundary. A request may never cross from one
+/// provider to the other based on a model-name guess.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyProvider {
+    #[default]
+    OpenRouter,
+    DeepSeek,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKey {
     pub id: String,
+    pub provider: KeyProvider,
     pub label: String,
     /// Masked form only. The plaintext key never crosses the IPC boundary.
     pub key_masked: String,
@@ -27,11 +40,17 @@ pub struct ApiKey {
     pub last_used_at: Option<DateTime<Utc>>,
     pub total_requests: u64,
     pub total_tokens: u64,
-    /// OpenRouter account balance from `GET /v1/credits` (USD).
-    /// `credits_remaining = credits_total - credits_used`. Null until probed.
+    /// Provider balance snapshot. OpenRouter supplies total/used/remaining;
+    /// DeepSeek supplies only the available amount. Null until probed.
     pub credits_total: Option<f64>,
     pub credits_used: Option<f64>,
     pub credits_remaining: Option<f64>,
+    /// Default ISO 4217 snapshot. OpenRouter is USD; DeepSeek prefers USD.
+    pub credits_currency: Option<String>,
+    /// Every available currency returned by the provider. DeepSeek currently
+    /// returns both CNY and USD; OpenRouter contains only USD.
+    #[serde(default)]
+    pub credits_by_currency: BTreeMap<String, f64>,
     /// Last successful credits refresh.
     pub credits_checked_at: Option<DateTime<Utc>>,
     /// Most recent credits refresh failure; cleared by the next success.
@@ -161,16 +180,16 @@ impl<'de> Deserialize<'de> for ErrorKindFilter {
 /// `None` whenever it never answered, while `clientStatus` is what we actually
 /// wrote to the client and always exists. They coincide on a relayed upstream
 /// error and diverge on every proxy-origin one — which is exactly how the UI
-/// tells "your keys ran out" apart from "OpenRouter is down", since both show
-/// the client a 502/503.
+/// tells "your keys ran out" apart from "the selected upstream is down", since
+/// both show the client a 502/503.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLog {
     pub id: String,
     pub ts: DateTime<Utc>,
-    /// The path the client actually asked for. Normally one of the three
-    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
-    /// exactly when the value is most worth showing.
+    /// The path the client actually asked for. Normally one of the known
+    /// provider routes, but arbitrary when `error_kind` is `NotRouted` —
+    /// which is exactly when the value is most worth showing.
     pub endpoint: String,
     /// Needed to tell a 405 from a 404: same path, different mistake.
     pub method: String,
@@ -220,9 +239,9 @@ pub struct RequestStarted {
     /// Matches the `id` of the `RequestLog` that follows.
     pub id: String,
     pub ts: DateTime<Utc>,
-    /// The path the client actually asked for. Normally one of the three
-    /// routed paths, but arbitrary when `error_kind` is `NotRouted` — which is
-    /// exactly when the value is most worth showing.
+    /// The path the client actually asked for. Normally one of the configured
+    /// provider routes, but arbitrary when `error_kind` is `NotRouted` — which
+    /// is exactly when the value is most worth showing.
     pub endpoint: String,
     /// Needed to tell a 405 from a 404: same path, different mistake.
     pub method: String,
@@ -368,6 +387,8 @@ mod tests {
     fn discriminators_serialise_to_the_contract_strings() {
         assert_eq!(json_of(&RequestOrigin::Upstream), "\"upstream\"");
         assert_eq!(json_of(&RequestOrigin::Proxy), "\"proxy\"");
+        assert_eq!(json_of(&KeyProvider::OpenRouter), "\"openRouter\"");
+        assert_eq!(json_of(&KeyProvider::DeepSeek), "\"deepSeek\"");
 
         assert_eq!(json_of(&ErrorKind::NoKeys), "\"noKeys\"");
         assert_eq!(

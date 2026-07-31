@@ -8,7 +8,7 @@ use std::time::Duration;
 use orp_core::keypool::Prober;
 use orp_core::proxy::{KeySource, RecordingKeyObserver};
 use orp_core::store::{DbKeySource, Store};
-use orp_core::types::KeyStatus;
+use orp_core::types::{KeyProvider, KeyStatus};
 use orp_core::Config;
 use support::{temp_db, Behavior, MockUpstream};
 
@@ -61,6 +61,68 @@ async fn a_background_sweep_refreshes_credits_for_active_keys() {
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].id, id);
     assert_eq!(updates[0].credits_remaining, key.credits_remaining);
+}
+
+#[tokio::test]
+async fn a_deepseek_probe_uses_models_and_balance_without_a_claude_charge() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 200,
+            body: r#"{"object":"list","data":[{"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek"}]}"#
+                .into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{
+                "is_available": true,
+                "balance_infos": [
+                    {"currency":"CNY","total_balance":"88.50","granted_balance":"0","topped_up_balance":"88.50"},
+                    {"currency":"USD","total_balance":"12.34","granted_balance":"0","topped_up_balance":"12.34"}
+                ]
+            }"#
+            .into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store
+        .keys_add_bulk_for("sk-deepseek12345678", KeyProvider::DeepSeek)
+        .unwrap()
+        .added[0]
+        .clone();
+    let config = Config {
+        deepseek_upstream_base: mock.base.clone(),
+        ..Config::default()
+    };
+    let (p, obs) = prober(&mock.base, store.clone(), config);
+
+    let updated = p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].provider, KeyProvider::DeepSeek);
+    assert_eq!(updated[0].credits_total, None);
+    assert_eq!(updated[0].credits_used, None);
+    assert_eq!(updated[0].credits_remaining, Some(12.34));
+    assert_eq!(updated[0].credits_currency.as_deref(), Some("USD"));
+    assert_eq!(updated[0].credits_by_currency.get("CNY"), Some(&88.5));
+    assert_eq!(updated[0].credits_by_currency.get("USD"), Some(&12.34));
+    assert_eq!(updated[0].claude_usable, None);
+
+    let requests = mock.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/models", "/user/balance"]
+    );
+    assert!(requests
+        .iter()
+        .all(|request| { request.header("authorization") == Some("Bearer sk-deepseek12345678") }));
+    assert_eq!(
+        obs.updates().len(),
+        2,
+        "liveness and balance each emit one update; Claude is not probed"
+    );
 }
 
 #[tokio::test]

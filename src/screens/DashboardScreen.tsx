@@ -108,6 +108,7 @@ function Metric({
 
 interface DashboardKeyCounts extends Record<KeyStatus, number> {
   total: number;
+  openRouterActive: number;
   claudeAvailable: number;
   claudeRoutable: number;
 }
@@ -128,6 +129,7 @@ function countKeys(
 ): DashboardKeyCounts {
   const counts: DashboardKeyCounts = {
     total: keys.length,
+    openRouterActive: 0,
     active: 0,
     cooling: 0,
     dead: 0,
@@ -138,6 +140,10 @@ function countKeys(
 
   for (const key of keys) {
     counts[key.status] += 1;
+    if (key.provider === 'openRouter' && key.status === 'active') {
+      counts.openRouterActive += 1;
+    }
+    if (key.provider !== 'openRouter') continue;
     const claudeAvailable =
       persistedClaudeProbeState(key, claudeProbeModel) === 'available';
     if (!claudeAvailable) continue;
@@ -198,8 +204,9 @@ export function DashboardScreen({
 
   /**
    * The point of `origin`/`errorKind` (CONTRACT.md v2): tell the user whether
-   * the problem is their key pool or OpenRouter, because the two need opposite
-   * responses. Looks only at the live buffer, so it reflects right now.
+   * the problem is their selected key pool or its upstream, because the two
+   * need opposite responses. Looks only at the live buffer, so it reflects
+   * right now.
    */
   const proxyTrouble = useMemo((): {
     title: string;
@@ -329,9 +336,25 @@ export function DashboardScreen({
     `export OPENAI_BASE_URL="${baseUrl}/v1"`,
     `export OPENAI_API_KEY="${clientApiKey}"`,
   ].join('\n');
+  const deepSeekClaudeConfig = [
+    `export ANTHROPIC_BASE_URL="${baseUrl}/deepseek"`,
+    `export ANTHROPIC_AUTH_TOKEN="${clientApiKey}"`,
+    'export ANTHROPIC_API_KEY=""',
+  ].join('\n');
+  const deepSeekOpenAiConfig = [
+    `export OPENAI_BASE_URL="${baseUrl}/deepseek/v1"`,
+    `export OPENAI_API_KEY="${clientApiKey}"`,
+  ].join('\n');
 
-  const copyClientConfig = (client: 'claude' | 'openai') => {
-    const value = client === 'claude' ? claudeCodeConfig : openAiConfig;
+  const copyClientConfig = (
+    client: 'claude' | 'openai' | 'deepseekClaude' | 'deepseekOpenai',
+  ) => {
+    const value = {
+      claude: claudeCodeConfig,
+      openai: openAiConfig,
+      deepseekClaude: deepSeekClaudeConfig,
+      deepseekOpenai: deepSeekOpenAiConfig,
+    }[client];
     void navigator.clipboard.writeText(value).then(
       () => toast.success(t(`dashboard.connection.${client}.copied`)),
       () => toast.error(t('dashboard.copyFailed')),
@@ -405,7 +428,7 @@ export function DashboardScreen({
       });
     }
 
-    if (counts.active > 0 && counts.claudeAvailable === 0) {
+    if (counts.openRouterActive > 0 && counts.claudeAvailable === 0) {
       items.push({
         id: 'claude-needs-check',
         title: t('dashboard.attention.claude.title'),
@@ -625,6 +648,52 @@ export function DashboardScreen({
                 </p>
                 <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
                   {baseUrl}/v1
+                </code>
+              </div>
+
+              <div className="border-t border-border/45 px-5 py-4 sm:col-span-1">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[13px] font-medium">
+                    {t('dashboard.connection.deepseekClaude.title')}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => copyClientConfig('deepseekClaude')}
+                  >
+                    <Copy className="h-3 w-3" />
+                    {t('dashboard.connection.copy')}
+                  </Button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {t('dashboard.connection.deepseekClaude.help')}
+                </p>
+                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
+                  {baseUrl}/deepseek
+                </code>
+              </div>
+
+              <div className="border-t border-border/45 px-5 py-4 sm:col-span-1">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-[13px] font-medium">
+                    {t('dashboard.connection.deepseekOpenai.title')}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => copyClientConfig('deepseekOpenai')}
+                  >
+                    <Copy className="h-3 w-3" />
+                    {t('dashboard.connection.copy')}
+                  </Button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {t('dashboard.connection.deepseekOpenai.help')}
+                </p>
+                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
+                  {baseUrl}/deepseek/v1
                 </code>
               </div>
             </div>

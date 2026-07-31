@@ -1,4 +1,12 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { DeepSeek, OpenRouter } from '@lobehub/icons';
 import { Toaster } from 'sonner';
 import {
   Tooltip,
@@ -11,6 +19,7 @@ import { BackgroundTaskCenter } from '@/components/BackgroundTaskCenter';
 import {
   Activity,
   BarChart3,
+  ChevronDown,
   KeyRound,
   Languages,
   Loader2,
@@ -30,7 +39,11 @@ import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
-import type { KeyListView, KeyListViewIntent } from '@/lib/keyListView';
+import type {
+  KeyListView,
+  KeyListViewIntent,
+  KeyProviderFilter,
+} from '@/lib/keyListView';
 import type { Language } from '@/lib/ipc/types';
 import appLogo from '../src-tauri/icons/128x128.png';
 const DashboardScreen = lazy(() =>
@@ -72,6 +85,17 @@ const NAV: ReadonlyArray<{ id: ScreenId; icon: typeof Activity }> = [
 
 function currentLanguage(lng: string): Language {
   return lng === 'zh-CN' || lng.startsWith('zh') ? 'zh-CN' : 'en';
+}
+
+function providerForKeyView(view: KeyListView): KeyProviderFilter {
+  switch (view) {
+    case 'claudeAvailable':
+    case 'claudeRoutable':
+    case 'claudeNeedsCheck':
+      return 'openRouter';
+    default:
+      return 'all';
+  }
 }
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'keypool:sidebar-collapsed';
@@ -123,6 +147,9 @@ function AppShell() {
   const [keyViewIntent, setKeyViewIntent] = useState<KeyListViewIntent | null>(
     null,
   );
+  const [keyProviderFilter, setKeyProviderFilter] =
+    useState<KeyProviderFilter>('all');
+  const [keysExpanded, setKeysExpanded] = useState(true);
   const [importIntent, setImportIntent] = useState<number | null>(null);
   const nextKeyViewIntentId = useRef(0);
   const nextImportIntentId = useRef(0);
@@ -164,14 +191,23 @@ function AppShell() {
   );
   const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
   const openKeyView = (view: KeyListView) => {
+    setKeyProviderFilter(providerForKeyView(view));
+    setKeysExpanded(true);
     nextKeyViewIntentId.current += 1;
     setKeyViewIntent({ id: nextKeyViewIntentId.current, view });
     setScreen('keys');
   };
   const openKeyImport = () => {
+    setKeyProviderFilter('all');
+    setKeysExpanded(true);
     nextImportIntentId.current += 1;
     setKeyViewIntent({ id: ++nextKeyViewIntentId.current, view: 'all' });
     setImportIntent(nextImportIntentId.current);
+    setScreen('keys');
+  };
+  const openKeyProvider = (provider: KeyProviderFilter) => {
+    setKeyProviderFilter(provider);
+    setKeysExpanded(true);
     setScreen('keys');
   };
 
@@ -250,14 +286,39 @@ function AppShell() {
               const navLabel = probeLabel ?? t(`app.nav.${id}`);
               const navItem = (
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setScreen(id)}
+                  onClick={() => {
+                    if (id !== 'keys') {
+                      setScreen(id);
+                      return;
+                    }
+
+                    setKeyProviderFilter('all');
+                    setScreen('keys');
+                    if (sidebarCollapsed) {
+                      setKeysExpanded(true);
+                      return;
+                    }
+
+                    setKeysExpanded((expanded) =>
+                      screen === 'keys' ? !expanded : true,
+                    );
+                  }}
                   aria-current={active ? 'page' : undefined}
+                  aria-expanded={
+                    id === 'keys' && !sidebarCollapsed
+                      ? keysExpanded
+                      : undefined
+                  }
+                  aria-controls={
+                    id === 'keys' && !sidebarCollapsed
+                      ? 'key-provider-navigation'
+                      : undefined
+                  }
                   aria-label={navLabel}
                   title={sidebarCollapsed ? undefined : navLabel}
                   className={cn(
-                    'flex items-center rounded-[10px] text-left text-[13px] font-medium transition-all duration-150 ease-apple',
+                    'flex w-full items-center rounded-[10px] text-left text-[13px] font-medium transition-all duration-150 ease-apple',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     sidebarCollapsed
                       ? 'h-10 w-10 justify-center px-0'
@@ -293,11 +354,84 @@ function AppShell() {
                         {probeTask.progress.total}
                       </span>
                     )}
+                  {!sidebarCollapsed && id === 'keys' && (
+                    <ChevronDown
+                      className={cn(
+                        'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+                        !backgroundProbe && 'ml-auto',
+                        !keysExpanded && '-rotate-90',
+                      )}
+                      aria-hidden
+                    />
+                  )}
                 </button>
               );
 
               if (!sidebarCollapsed) {
-                return navItem;
+                if (id === 'keys') {
+                  const providers: ReadonlyArray<{
+                    id: KeyProviderFilter;
+                    label: string;
+                    icon: ReactNode;
+                  }> = [
+                    {
+                      id: 'openRouter',
+                      label: t('providers.openRouter'),
+                      icon: <OpenRouter size={13} />,
+                    },
+                    {
+                      id: 'deepSeek',
+                      label: t('providers.deepSeek'),
+                      icon: <DeepSeek.Color size={13} />,
+                    },
+                  ];
+
+                  return (
+                    <div key={id} className="w-full">
+                      {navItem}
+                      {keysExpanded && (
+                        <div
+                          id="key-provider-navigation"
+                          role="group"
+                          aria-label={t('app.keyPoolsAria')}
+                          className="mt-0.5 space-y-0.5 pl-8"
+                        >
+                          {providers.map((provider) => {
+                            const selected =
+                              active && keyProviderFilter === provider.id;
+                            return (
+                              <button
+                                key={provider.id}
+                                type="button"
+                                onClick={() => openKeyProvider(provider.id)}
+                                aria-current={selected ? 'page' : undefined}
+                                className={cn(
+                                  'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium transition-colors',
+                                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                  selected
+                                    ? 'bg-primary/10 text-primary'
+                                    : 'text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]',
+                                )}
+                              >
+                                <span
+                                  className="flex h-4 w-4 shrink-0 items-center justify-center"
+                                  aria-hidden
+                                >
+                                  {provider.icon}
+                                </span>
+                                <span className="truncate">
+                                  {provider.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                return <div key={id}>{navItem}</div>;
               }
 
               return (
@@ -392,6 +526,7 @@ function AppShell() {
             {screen === 'keys' && (
               <KeysScreen
                 viewIntent={keyViewIntent}
+                providerFilter={keyProviderFilter}
                 importIntent={importIntent}
                 onImportIntentHandled={(id) => {
                   setImportIntent((current) =>

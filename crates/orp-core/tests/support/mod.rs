@@ -1,9 +1,9 @@
-//! A fake OpenRouter, plus a helper to stand up the proxy in front of it.
+//! A fake provider upstream, plus a helper to stand up the proxy in front of it.
 //!
-//! We have no real OpenRouter key and must never call `openrouter.ai` from the
-//! test suite, so everything the proxy talks to lives in this file. Both
-//! servers bind to port 0 (an ephemeral port the OS picks), which is what lets
-//! the tests run in parallel without fighting over 3100.
+//! We have no real OpenRouter or DeepSeek key and must never call either public
+//! API from the test suite, so everything the proxy talks to lives in this
+//! file. Both servers bind to port 0 (an ephemeral port the OS picks), which is
+//! what lets the tests run in parallel without fighting over 3100.
 
 #![allow(dead_code)] // each test file uses a different subset of these helpers
 

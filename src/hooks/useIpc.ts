@@ -15,6 +15,7 @@ import { getIpc } from '@/lib/ipc';
 import type {
   ApiKey,
   BulkImportResult,
+  KeysAddBulkArgs,
   LogsListArgs,
   LogsListResult,
   OpenRouterModel,
@@ -73,11 +74,11 @@ export function useKeys(): UseQueryResult<ApiKey[]> {
 export function useAddKeys(): UseMutationResult<
   BulkImportResult,
   Error,
-  string
+  KeysAddBulkArgs
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (raw: string) => getIpc().keysAddBulk({ raw }),
+    mutationFn: (args: KeysAddBulkArgs) => getIpc().keysAddBulk(args),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.keys });
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });

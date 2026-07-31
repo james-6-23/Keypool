@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use orp_core::proxy::{KeyObserver, RequestObserver};
 use orp_core::store::{SqliteObserver, Store};
-use orp_core::types::{ApiKey, RequestLog, RequestStarted};
+use orp_core::types::{ApiKey, KeyProvider, RequestLog, RequestStarted};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
@@ -87,6 +87,7 @@ enum KeyImportProgressPhase {
 #[serde(rename_all = "camelCase")]
 struct KeyImportProgress {
     run_id: String,
+    provider: KeyProvider,
     phase: KeyImportProgressPhase,
     completed: usize,
     total: usize,
@@ -117,8 +118,14 @@ impl ImportProgressState {
         self.phase_completed = self.phase_completed.saturating_add(1).min(phase_total);
     }
 
-    fn payload(&self, run_id: &str, phase_total: usize) -> KeyImportProgress {
-        let total = phase_total.saturating_mul(2);
+    fn payload(
+        &self,
+        run_id: &str,
+        provider: KeyProvider,
+        phase_total: usize,
+        include_claude: bool,
+    ) -> KeyImportProgress {
+        let total = phase_total.saturating_mul(if include_claude { 2 } else { 1 });
         let (completed, phase_completed) = match self.phase {
             KeyImportProgressPhase::Credits => (self.phase_completed, self.phase_completed),
             KeyImportProgressPhase::Claude => (
@@ -129,6 +136,7 @@ impl ImportProgressState {
         };
         KeyImportProgress {
             run_id: run_id.to_owned(),
+            provider,
             phase: self.phase,
             completed,
             total,
@@ -139,21 +147,30 @@ impl ImportProgressState {
 }
 
 /// Emits the ordinary `key:updated` snapshots plus a count-only progress stream
-/// for the two post-import stages. The mutex is required because credit and
-/// Claude checks complete concurrently within each stage.
+/// for the balance stage and, for OpenRouter, the Claude stage. The mutex is
+/// required because checks complete concurrently within each stage.
 pub struct EmitImportKeyObserver {
     app: AppHandle,
     run_id: String,
+    provider: KeyProvider,
     phase_total: usize,
+    include_claude: bool,
     state: Mutex<ImportProgressState>,
 }
 
 impl EmitImportKeyObserver {
-    pub fn new(app: AppHandle, phase_total: usize) -> Arc<Self> {
+    pub fn new(
+        app: AppHandle,
+        provider: KeyProvider,
+        phase_total: usize,
+        include_claude: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             app,
             run_id: Uuid::new_v4().to_string(),
+            provider,
             phase_total,
+            include_claude,
             state: Mutex::new(ImportProgressState::new()),
         })
     }
@@ -174,7 +191,12 @@ impl EmitImportKeyObserver {
         let progress = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.set_phase(phase);
-            state.payload(&self.run_id, self.phase_total)
+            state.payload(
+                &self.run_id,
+                self.provider,
+                self.phase_total,
+                self.include_claude,
+            )
         };
         let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
     }
@@ -184,7 +206,12 @@ impl EmitImportKeyObserver {
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .payload(&self.run_id, self.phase_total);
+            .payload(
+                &self.run_id,
+                self.provider,
+                self.phase_total,
+                self.include_claude,
+            );
         let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
     }
 }
@@ -195,7 +222,12 @@ impl KeyObserver for EmitImportKeyObserver {
         let progress = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.advance(self.phase_total);
-            state.payload(&self.run_id, self.phase_total)
+            state.payload(
+                &self.run_id,
+                self.provider,
+                self.phase_total,
+                self.include_claude,
+            )
         };
         let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &progress);
     }
@@ -209,9 +241,10 @@ mod import_progress_tests {
     fn import_progress_covers_credits_then_claude_without_leaking_key_data() {
         let mut state = ImportProgressState::new();
         assert_eq!(
-            state.payload("run", 2),
+            state.payload("run", KeyProvider::OpenRouter, 2, true),
             KeyImportProgress {
                 run_id: "run".into(),
+                provider: KeyProvider::OpenRouter,
                 phase: KeyImportProgressPhase::Credits,
                 completed: 0,
                 total: 4,
@@ -221,12 +254,48 @@ mod import_progress_tests {
         );
 
         state.advance(2);
-        assert_eq!(state.payload("run", 2).completed, 1);
+        assert_eq!(
+            state
+                .payload("run", KeyProvider::OpenRouter, 2, true)
+                .completed,
+            1
+        );
         state.set_phase(KeyImportProgressPhase::Claude);
-        assert_eq!(state.payload("run", 2).completed, 2);
+        assert_eq!(
+            state
+                .payload("run", KeyProvider::OpenRouter, 2, true)
+                .completed,
+            2
+        );
         state.advance(2);
-        assert_eq!(state.payload("run", 2).completed, 3);
+        assert_eq!(
+            state
+                .payload("run", KeyProvider::OpenRouter, 2, true)
+                .completed,
+            3
+        );
         state.set_phase(KeyImportProgressPhase::Complete);
-        assert_eq!(state.payload("run", 2).completed, 4);
+        assert_eq!(
+            state
+                .payload("run", KeyProvider::OpenRouter, 2, true)
+                .completed,
+            4
+        );
+    }
+
+    #[test]
+    fn deepseek_import_progress_has_only_the_balance_phase() {
+        let mut state = ImportProgressState::new();
+        state.advance(2);
+        assert_eq!(
+            state
+                .payload("deepseek-run", KeyProvider::DeepSeek, 2, false)
+                .total,
+            2
+        );
+        state.set_phase(KeyImportProgressPhase::Complete);
+        let complete = state.payload("deepseek-run", KeyProvider::DeepSeek, 2, false);
+        assert_eq!(complete.completed, 2);
+        assert_eq!(complete.provider, KeyProvider::DeepSeek);
     }
 }

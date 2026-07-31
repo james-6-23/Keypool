@@ -8,6 +8,7 @@
       "settings": "Settings"
     },
     "navAria": "Main",
+    "keyPoolsAria": "Key pools",
     "collapseSidebar": "Collapse sidebar",
     "expandSidebar": "Expand sidebar",
     "mockBadge": "MOCK DATA",
@@ -73,15 +74,15 @@
     },
     "connectFailed": {
       "label": "Unreachable",
-      "help": "The proxy could not reach OpenRouter at all (DNS, TLS, or timeout). Your keys are fine; the network or the upstream is not."
+      "help": "The proxy could not reach the selected upstream at all (DNS, TLS, or timeout). Your keys are fine; the network or the upstream is not."
     },
     "upstreamStatus": {
       "label": "Upstream",
-      "help": "OpenRouter returned this error itself and the proxy passed it through untouched."
+      "help": "The selected upstream returned this error and the proxy passed it through untouched."
     },
     "badRequest": {
       "label": "Rejected",
-      "help": "The proxy refused this request before contacting OpenRouter — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending."
+      "help": "The proxy refused this request before contacting the selected upstream — usually an oversized body. Nothing was spent and no key was touched. Fix what the client is sending."
     },
     "unauthorized": {
       "label": "Wrong proxy key",
@@ -108,10 +109,19 @@
     "none": "—",
     "close": "Close"
   },
+  "providers": {
+    "openRouter": "OpenRouter",
+    "deepSeek": "DeepSeek"
+  },
   "import": {
     "trigger": "Bulk import",
     "title": "Import keys",
-    "description": "Paste OpenRouter keys separated by newlines or commas. Whitespace is trimmed and repeats within the paste are dropped automatically. Each imported key also sends one minimal request to the Claude model selected in Settings, which may incur a tiny charge.",
+    "description": "Choose a provider pool, then paste keys separated by newlines or commas. Whitespace is trimmed and repeats within the paste are dropped automatically.",
+    "provider": "Key pool",
+    "descriptionByProvider": {
+      "openRouter": "Paste OpenRouter keys separated by newlines or commas. Each new key refreshes its balance and sends one minimal request to the Claude model selected in Settings, which may incur a tiny charge.",
+      "deepSeek": "Paste direct DeepSeek API keys separated by newlines or commas. Each new key refreshes its available balance; no model request is sent."
+    },
     "textareaAria": "Keys to import",
     "submit": "Import",
     "submitCount": "Import {{count}}",
@@ -127,6 +137,7 @@
     },
     "reason": {
       "badPrefix": "does not start with sk-or-v1-",
+      "badPrefixDeepSeek": "does not start with sk- or is an OpenRouter key",
       "tooShort": "too short to be a key"
     },
     "result": {
@@ -136,7 +147,7 @@
       "invalid": "{{count}} invalid"
     },
     "progress": {
-      "title": "Importing {{count}} keys",
+      "title": "Importing {{count}} {{provider}} keys",
       "credits": "Refreshing credits {{completed}}/{{total}}",
       "claude": "Testing Claude {{completed}}/{{total}}",
       "aria": "Key import progress"
@@ -202,7 +213,7 @@
     },
     "toast": {
       "saved": "Settings saved",
-      "savedHint": "A running proxy restarts automatically when its port or access key changes.",
+      "savedHint": "A running proxy restarts automatically when its port, access key, or upstream changes.",
       "failed": "Could not save settings"
     },
     "language": {
@@ -225,8 +236,12 @@
       "generate": "Generate securely"
     },
     "upstream": {
-      "label": "Upstream base URL",
+      "label": "OpenRouter upstream base URL",
       "help": "Where requests get forwarded. Only change this if you are pointing at an OpenRouter-compatible mirror."
+    },
+    "deepseekUpstream": {
+      "label": "DeepSeek upstream base URL",
+      "help": "Root URL for the direct DeepSeek API. Do not append /v1 or /anthropic; Keypool adds the correct path for each client."
     },
     "claudeProbeModel": {
       "label": "Claude probe model",
@@ -260,11 +275,11 @@
     },
     "probe": {
       "label": "Background refresh interval",
-      "help": "How often the background task checks cooled-down keys and refreshes OpenRouter credits for every active key. Dead and disabled keys are never probed automatically."
+      "help": "How often the background task checks cooled-down keys and refreshes each provider's balance for every active key. Dead and disabled keys are never probed automatically."
     },
     "creditsConcurrency": {
       "label": "Check concurrency",
-      "help": "How many OpenRouter balance or Claude availability checks run in parallel. Default 10. Higher is faster but easier to rate-limit. Liveness probes (/v1/models) stay sequential and ignore this."
+      "help": "How many provider balance or Claude availability checks run in parallel. Default 10. Higher is faster but easier to rate-limit. Liveness probes stay sequential and ignore this."
     },
     "autostart": {
       "label": "Start proxy on app launch",
@@ -285,6 +300,8 @@
       "portHigh": "The highest valid port is 65535",
       "upstreamEmpty": "Upstream base cannot be empty",
       "upstreamUrl": "Must be a full URL, e.g. https://openrouter.ai/api",
+      "deepseekUpstreamEmpty": "DeepSeek upstream base cannot be empty",
+      "deepseekUpstreamUrl": "Must be a full URL, e.g. https://api.deepseek.com",
       "proxyApiKey": "Leave blank to disable authentication; otherwise use 8–128 letters, numbers, or . _ ~ + / = -",
       "number": "Must be a number",
       "integer": "Must be a whole number",
@@ -320,14 +337,24 @@
       "localOnly": "Local-only access; no proxy access key is set",
       "proxyKey": "Proxy access key enabled: {{key}}",
       "claude": {
-        "title": "Claude Code",
-        "help": "The base URL has no /v1; Claude Code appends /v1/messages itself.",
+        "title": "OpenRouter · Claude Code",
+        "help": "The root Base URL routes Claude Code through the OpenRouter key pool.",
         "copied": "Claude Code configuration copied"
       },
       "openai": {
-        "title": "OpenAI-compatible clients",
-        "help": "Use the Base URL ending in /v1 for OpenAI-format tools.",
+        "title": "OpenRouter · OpenAI clients",
+        "help": "Use the /v1 Base URL to route through the OpenRouter key pool.",
         "copied": "OpenAI client configuration copied"
+      },
+      "deepseekClaude": {
+        "title": "DeepSeek · Claude Code",
+        "help": "Use the /deepseek Base URL to route Anthropic-format requests through the direct DeepSeek key pool.",
+        "copied": "DeepSeek Claude Code configuration copied"
+      },
+      "deepseekOpenai": {
+        "title": "DeepSeek · OpenAI clients",
+        "help": "Use the /deepseek/v1 Base URL to route OpenAI-format requests through the direct DeepSeek key pool.",
+        "copied": "DeepSeek OpenAI client configuration copied"
       }
     },
     "attention": {
@@ -340,7 +367,7 @@
       },
       "noKeys": {
         "title": "No usable keys yet",
-        "detail": "Import OpenRouter keys before the proxy can forward model requests.",
+        "detail": "Import an OpenRouter or DeepSeek key before the proxy can forward model requests.",
         "action": "Go to import"
       },
       "credits": {
@@ -397,10 +424,10 @@
       },
       "noKeys": {
         "title": "Requests are being rejected — no usable keys",
-        "detail": "The pool has nothing active, so requests fail before reaching OpenRouter. Import more keys, re-enable disabled ones, or wait for cooling keys to recover."
+        "detail": "The selected provider pool has nothing active, so requests fail before reaching its upstream. Import more keys, re-enable disabled ones, or wait for cooling keys to recover."
       },
       "connectFailed": {
-        "title": "Cannot reach OpenRouter",
+        "title": "Cannot reach the selected upstream",
         "detail": "Several requests failed before getting a response. Your keys are fine — this is the network or the upstream."
       },
       "retriesExhausted": {
@@ -413,7 +440,7 @@
       },
       "badRequest": {
         "title": "The proxy is rejecting requests",
-        "detail": "Requests are being refused before reaching OpenRouter — usually an oversized body. Check what your client is sending."
+        "detail": "Requests are being refused before reaching the selected upstream — usually an oversized body. Check what your client is sending."
       }
     },
     "up": "up {{uptime}}"
@@ -475,6 +502,8 @@
     "searchAria": "Search keys",
     "clearSearchAria": "Clear search",
     "filterAria": "Filter by status",
+    "currencyFilterAria": "Filter by currency",
+    "allCurrencies": "All currencies",
     "claudeFilterAria": "Filter by Claude status",
     "claudeFilterAll": "All Claude states",
     "quickView": {
@@ -490,9 +519,9 @@
     "pageRange": "{{range}} of {{total}} · page {{page}}/{{pages}}",
     "prev": "Prev",
     "next": "Next",
-    "probeAll": "Probe all + Claude",
-    "probeFiltered": "Probe filtered + Claude ({{count}})",
-    "probe": "Probe + Claude",
+    "probeAll": "Probe all",
+    "probeFiltered": "Probe filtered ({{count}})",
+    "probe": "Probe",
     "probeProgress": "Checking {{completed}}/{{total}}",
     "refreshAllCredits": "Refresh all credits",
     "refreshFilteredCredits": "Refresh filtered credits ({{count}})",
@@ -511,17 +540,17 @@
     "editLabelFor": "Edit label for {{mask}}",
     "enableKey": "Enable key",
     "disableKey": "Disable key",
-    "probeThis": "Probe key and Claude",
+    "probeThis": "Probe key",
     "refreshCredits": "Refresh credits",
     "deleteKey": "Delete key",
     "copyKey": "Copy full key",
     "tokensTitle": "{{formatted}} tokens",
     "sort": {
       "default": "Default order",
-      "remaining-desc": "Left $ high→low",
-      "remaining-asc": "Left $ low→high",
-      "used-desc": "Used $ high→low",
-      "total-desc": "Total $ high→low",
+      "remaining-desc": "Balance high→low",
+      "remaining-asc": "Balance low→high",
+      "used-desc": "Used high→low",
+      "total-desc": "Total high→low",
       "status": "By status",
       "claude": "Claude availability",
       "fails-desc": "Fails high→low",
@@ -533,9 +562,9 @@
       "label": "Label",
       "status": "Status",
       "claude": "Claude",
-      "remaining": "Left $",
-      "used": "Used $",
-      "total": "Total $",
+      "remaining": "Balance",
+      "used": "Used",
+      "total": "Total",
       "fails": "Fails",
       "lastError": "Last error",
       "lastUsed": "Last used",
@@ -555,7 +584,9 @@
       "checkedHelp": "{{model}}\nChecked {{time}}",
       "staleHelp": "Last checked with {{checkedModel}} at {{time}}.\nThe current test model is {{currentModel}}. Probe again to update this result.",
       "unknownModel": "unknown model",
-      "uncheckedHelp": "Not checked yet. Import or probe this key to test it with the model selected in Settings."
+      "uncheckedHelp": "Not checked yet. Import or probe this key to test it with the model selected in Settings.",
+      "notApplicable": "—",
+      "notApplicableHelp": "Claude availability is an OpenRouter pool capability and does not apply to direct DeepSeek keys."
     },
     "credits": {
       "refreshFailed": "Credit refresh failed: {{error}}\nAttempted {{attempted}}.",

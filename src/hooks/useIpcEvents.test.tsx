@@ -92,6 +92,7 @@ function importProgress(
 ): KeyImportProgress {
   return {
     runId: 'import-1',
+    provider: 'openRouter',
     phase: 'credits',
     completed: 1,
     total: 6,
@@ -127,7 +128,7 @@ describe('key import progress event stream', () => {
       'top-4',
       'z-[100]',
     );
-    expect(screen.getByText('Importing 3 keys')).toBeInTheDocument();
+    expect(screen.getByText('Importing 3 OpenRouter keys')).toBeInTheDocument();
     expect(screen.getByText('Refreshing credits 1/3')).toBeInTheDocument();
     expect(screen.getByText('17%')).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toHaveAttribute(

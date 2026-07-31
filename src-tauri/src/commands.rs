@@ -12,8 +12,8 @@ use orp_core::keypool::Prober;
 use orp_core::proxy::TracingKeyObserver;
 use orp_core::store::LogQuery;
 use orp_core::types::{
-    ApiKey, BulkImportResult, ErrorKindFilter, OpenRouterModel, RequestLog, ServerStatus,
-    UsageSummary,
+    ApiKey, BulkImportResult, ErrorKindFilter, KeyProvider, OpenRouterModel, RequestLog,
+    ServerStatus, UsageSummary,
 };
 use orp_core::Config;
 use serde::Serialize;
@@ -110,18 +110,21 @@ pub fn keys_list(shared: State<'_, Arc<Shared>>) -> Result<Vec<ApiKey>, String> 
     shared.store.keys_list().map_err(|e| ui(&shared, e))
 }
 
-/// Import keys, then immediately refresh OpenRouter credits and test Claude
-/// access for each new id so the Keys table is useful without a manual probe.
+/// Import provider-scoped keys, then immediately refresh their balance.
+/// OpenRouter imports also test Claude access so the table is useful without a
+/// manual probe; that paid probe does not apply to direct DeepSeek keys.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn keys_add_bulk(
     app: AppHandle,
     shared: State<'_, Arc<Shared>>,
     raw: String,
+    provider: Option<KeyProvider>,
 ) -> Result<BulkImportResult, String> {
     let shared = shared.inner().clone();
+    let provider = provider.unwrap_or_default();
     let result = shared
         .store
-        .keys_add_bulk(&raw)
+        .keys_add_bulk_for(&raw, provider)
         .map_err(|e| ui(&shared, e))?;
     // The pool size is part of `ServerStatus`, so an import changes it.
     emit_status(&app, &shared);
@@ -132,7 +135,9 @@ pub async fn keys_add_bulk(
     if !result.added.is_empty() {
         let config = shared.settings();
         let http = orp_core::proxy::build_http_client().map_err(|e| ui(&shared, e))?;
-        let progress = EmitImportKeyObserver::new(app.clone(), result.added.len());
+        let include_claude = provider == KeyProvider::OpenRouter;
+        let progress =
+            EmitImportKeyObserver::new(app.clone(), provider, result.added.len(), include_claude);
         progress.start();
         let prober = Prober::new(
             shared.store.clone(),
@@ -143,8 +148,10 @@ pub async fn keys_add_bulk(
         // Best-effort: import already succeeded; an upstream outage must not
         // roll the bulk result back into an error for the user.
         let _ = prober.refresh_credits(Some(result.added.as_slice())).await;
-        progress.start_claude();
-        let _ = prober.probe_claude(Some(result.added.as_slice())).await;
+        if include_claude {
+            progress.start_claude();
+            let _ = prober.probe_claude(Some(result.added.as_slice())).await;
+        }
         progress.complete();
         emit_status(&app, &shared);
     }
@@ -210,8 +217,8 @@ pub fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(), Strin
     Ok(())
 }
 
-/// Refresh OpenRouter balances without changing pool health or spending a
-/// Claude model request. Omitted ids means every key; an empty list means none.
+/// Refresh provider balances without changing pool health or spending a Claude
+/// model request. Omitted ids means every key; an empty list means none.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn keys_refresh_credits(
     app: AppHandle,
@@ -315,8 +322,10 @@ pub async fn settings_update(
     // a running proxy to make either change effective immediately. Doing this
     // silently is the least surprising behaviour: the user changed the port or
     // access key in order to use it now, not after the next app launch.
-    let server_identity_changed =
-        next.port != current.port || next.proxy_api_key != current.proxy_api_key;
+    let server_identity_changed = next.port != current.port
+        || next.proxy_api_key != current.proxy_api_key
+        || next.upstream_base != current.upstream_base
+        || next.deepseek_upstream_base != current.deepseek_upstream_base;
     if server_identity_changed && shared.server.lock().await.is_some() {
         stop(&shared).await;
         start(&app, shared.clone()).await?;

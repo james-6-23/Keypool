@@ -183,12 +183,40 @@ describe('isValidKey', () => {
   });
 });
 
+describe('DeepSeek keys', () => {
+  const deepSeek = `sk-${'d'.repeat(32)}`;
+
+  it('accepts DeepSeek keys only in the DeepSeek pool', () => {
+    expect(parseKeys(deepSeek, 'deepSeek').valid).toEqual([deepSeek]);
+    expect(parseKeys(deepSeek, 'openRouter').invalid).toEqual([
+      { line: 0, reason: 'badPrefix' },
+    ]);
+  });
+
+  it('never accepts an OpenRouter key as a DeepSeek key', () => {
+    expect(parseKeys(A, 'deepSeek').invalid).toEqual([
+      { line: 0, reason: 'badPrefix' },
+    ]);
+  });
+
+  it('measures the minimum after the DeepSeek prefix', () => {
+    expect(parseKeys(`sk-${'x'.repeat(8)}`, 'deepSeek').valid).toHaveLength(1);
+    expect(parseKeys(`sk-${'x'.repeat(7)}`, 'deepSeek').invalid).toEqual([
+      { line: 0, reason: 'tooShort' },
+    ]);
+  });
+});
+
 describe('maskKey', () => {
   it('keeps the prefix and elides the middle', () => {
     expect(maskKey(A)).toBe('sk-or-v1-aaa...aaaa');
   });
 
   it('leaves very short bodies alone rather than producing nonsense', () => {
-    expect(maskKey('sk-or-v1-abc')).toBe('sk-or-v1-abc');
+    expect(maskKey('sk-or-v1-abc')).toBe('************');
+  });
+
+  it('masks DeepSeek keys without assuming the OpenRouter prefix', () => {
+    expect(maskKey('sk-1234567890abcdef')).toBe('sk-123456789...cdef');
   });
 });

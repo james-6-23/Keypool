@@ -128,11 +128,23 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if !cfg.upstream_base.starts_with("http://") && !cfg.upstream_base.starts_with("https://") {
         return Err(t(lang, M::UpstreamBaseScheme));
     }
-    // CONTRACT.md §1: the base URL must NOT end in /v1 — both routed paths are
-    // `/v1/*` under it, and a trailing /v1 produces `/v1/v1/messages`, which is
-    // the single most common misconfiguration this proxy sees.
+    // CONTRACT.md §1: the base URL must NOT end in /v1 — the OpenRouter routes
+    // are `/v1/*` under it, and a trailing /v1 produces `/v1/v1/messages`,
+    // which is the single most common misconfiguration this proxy sees.
     if cfg.upstream_base.trim_end_matches('/').ends_with("/v1") {
         return Err(t(lang, M::UpstreamBaseEndsInV1));
+    }
+    if !cfg.deepseek_upstream_base.starts_with("http://")
+        && !cfg.deepseek_upstream_base.starts_with("https://")
+    {
+        return Err(t(lang, M::DeepSeekUpstreamBaseScheme));
+    }
+    let deepseek_base = cfg.deepseek_upstream_base.trim_end_matches('/');
+    if deepseek_base.ends_with("/v1")
+        || deepseek_base.ends_with("/anthropic")
+        || deepseek_base.ends_with("/anthropic/v1")
+    {
+        return Err(t(lang, M::DeepSeekUpstreamBaseHasApiSuffix));
     }
     if !is_valid_proxy_api_key(&cfg.proxy_api_key) {
         return Err(t(lang, M::ProxyApiKeyInvalid));
@@ -190,6 +202,7 @@ mod tests {
         let got = apply_patch(&base, &serde_json::json!({ "port": 4000 })).unwrap();
         assert_eq!(got.port, 4000);
         assert_eq!(got.upstream_base, base.upstream_base);
+        assert_eq!(got.deepseek_upstream_base, base.deepseek_upstream_base);
         assert_eq!(got.retry_max, base.retry_max);
     }
 
@@ -217,6 +230,19 @@ mod tests {
         assert!(err.contains("/v1"), "{err}");
     }
 
+    #[test]
+    fn a_deepseek_api_suffix_is_refused() {
+        for value in [
+            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com/anthropic",
+            "https://api.deepseek.com/anthropic/v1",
+        ] {
+            let err = apply_patch(&en(), &serde_json::json!({ "deepseekUpstreamBase": value }))
+                .unwrap_err();
+            assert!(err.contains("deepseekUpstreamBase"), "{value}: {err}");
+        }
+    }
+
     /// The upgrade path. A settings file written before a field existed must
     /// still parse, or `load` falls back to defaults and silently resets the
     /// user's port and upstream along with the missing field.
@@ -240,6 +266,10 @@ mod tests {
         assert_eq!(cfg.retry_max, 5);
         assert_eq!(cfg.language, Language::ZhCn, "missing means the default");
         assert_eq!(cfg.proxy_api_key, "", "missing auth means disabled");
+        assert_eq!(
+            cfg.deepseek_upstream_base,
+            orp_core::DEFAULT_DEEPSEEK_UPSTREAM_BASE
+        );
         assert_eq!(cfg.claude_probe_model, orp_core::DEFAULT_CLAUDE_PROBE_MODEL);
         assert!(!cfg.hide_dock_icon, "missing means the Dock stays visible");
     }

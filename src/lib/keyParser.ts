@@ -10,8 +10,9 @@
  *   2. split each line on `,` into segments; one line may hold several keys
  *   3. trim() each segment; drop empty ones (they count towards nothing and do
  *      not affect line numbering)
- *   4. valid iff it starts with `sk-or-v1-` AND has >= 8 **UTF-8 bytes** after
- *      the prefix; otherwise `badPrefix` / `tooShort`
+ *   4. OpenRouter keys start with `sk-or-v1-`; DeepSeek keys start with `sk-`
+ *      but explicitly exclude the OpenRouter prefix. Both need >= 8 **UTF-8
+ *      bytes** after their prefix; otherwise `badPrefix` / `tooShort`
  *   5. dedupe case-sensitively, byte for byte
  *   6. order of checks: validity, then duplicate-within-paste, then
  *      already-in-pool (backend only)
@@ -27,9 +28,14 @@
  * so rather than pretending otherwise.
  */
 
-import type { InvalidKeyEntry, InvalidKeyReason } from './ipc/types';
+import type {
+  InvalidKeyEntry,
+  InvalidKeyReason,
+  KeyProvider,
+} from './ipc/types';
 
 export const KEY_PREFIX = 'sk-or-v1-';
+export const DEEPSEEK_KEY_PREFIX = 'sk-';
 /** §3.2.1 rule 4 — bytes, not characters. */
 export const MIN_BODY_BYTES = 8;
 
@@ -55,19 +61,34 @@ export function byteLength(value: string): number {
 }
 
 /** Returns null when the candidate is valid. */
-export function keyRejectionReason(candidate: string): InvalidKeyReason | null {
-  if (!candidate.startsWith(KEY_PREFIX)) return 'badPrefix';
-  if (byteLength(candidate.slice(KEY_PREFIX.length)) < MIN_BODY_BYTES) {
+export function keyRejectionReason(
+  candidate: string,
+  provider: KeyProvider = 'openRouter',
+): InvalidKeyReason | null {
+  const prefix = provider === 'openRouter' ? KEY_PREFIX : DEEPSEEK_KEY_PREFIX;
+  if (
+    !candidate.startsWith(prefix) ||
+    (provider === 'deepSeek' && candidate.startsWith(KEY_PREFIX))
+  ) {
+    return 'badPrefix';
+  }
+  if (byteLength(candidate.slice(prefix.length)) < MIN_BODY_BYTES) {
     return 'tooShort';
   }
   return null;
 }
 
-export function isValidKey(candidate: string): boolean {
-  return keyRejectionReason(candidate) === null;
+export function isValidKey(
+  candidate: string,
+  provider: KeyProvider = 'openRouter',
+): boolean {
+  return keyRejectionReason(candidate, provider) === null;
 }
 
-export function parseKeys(raw: string): ParsedKeys {
+export function parseKeys(
+  raw: string,
+  provider: KeyProvider = 'openRouter',
+): ParsedKeys {
   const seen = new Set<string>();
   const valid: string[] = [];
   const invalid: InvalidKeyEntry[] = [];
@@ -86,7 +107,7 @@ export function parseKeys(raw: string): ParsedKeys {
       totalSegments += 1;
 
       // Rule 6: validity first.
-      const reason = keyRejectionReason(trimmed);
+      const reason = keyRejectionReason(trimmed, provider);
       if (reason !== null) {
         invalid.push({ line, reason });
         continue;
@@ -105,13 +126,13 @@ export function parseKeys(raw: string): ParsedKeys {
 }
 
 /**
- * Mirrors the backend's masking so mock-added keys look like real ones.
- * CONTRACT.md §3.1 gives the shape as `"sk-or-v1-abc...xyz"`.
+ * Mirrors the backend's provider-neutral masking so mock-added keys look like
+ * real ones without assuming a prefix length.
  */
 export function maskKey(plaintext: string): string {
-  const body = plaintext.slice(KEY_PREFIX.length);
-  if (body.length <= 6) return `${KEY_PREFIX}${body}`;
-  return `${KEY_PREFIX}${body.slice(0, 3)}...${body.slice(-4)}`;
+  const chars = [...plaintext];
+  if (chars.length <= 12) return '*'.repeat(chars.length);
+  return `${chars.slice(0, 12).join('')}...${chars.slice(-4).join('')}`;
 }
 
 /**

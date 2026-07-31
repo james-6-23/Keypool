@@ -33,7 +33,7 @@ const ENDPOINT_VALUES: ReadonlyArray<string> = ['all', ...KNOWN_ENDPOINTS];
 /**
  * Filtering by failure kind (§3.2, v3.5). This is the axis that makes "show me
  * only the routing misses" expressible at all: `endpoint` is exact-match, so
- * "any path that is NOT one of our three" has no query form — and isolating
+ * "any path that is NOT one of our known routes" has no query form — and isolating
  * those is precisely what a user drowning in 404s needs.
  */
 /** Values are the wire filter (§3.2 `ErrorKindFilter`); only labels translate. */

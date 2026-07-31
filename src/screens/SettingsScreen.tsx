@@ -58,6 +58,11 @@ function makeSchema(t: (key: string) => string) {
       .trim()
       .min(1, t('settings.err.upstreamEmpty'))
       .url(t('settings.err.upstreamUrl')),
+    deepseekUpstreamBase: z
+      .string()
+      .trim()
+      .min(1, t('settings.err.deepseekUpstreamEmpty'))
+      .url(t('settings.err.deepseekUpstreamUrl')),
     proxyApiKey: z
       .string()
       .trim()
@@ -558,6 +563,27 @@ function renderForm({
                       className="w-full min-w-0 font-mono text-xs"
                       spellCheck={false}
                       aria-invalid={errors.upstreamBase !== undefined}
+                      {...field}
+                    />
+                  )}
+                />
+              </Field>
+
+              <Field
+                label={t('settings.deepseekUpstream.label')}
+                help={t('settings.deepseekUpstream.help')}
+                htmlFor="deepseekUpstreamBase"
+                error={errors.deepseekUpstreamBase?.message}
+              >
+                <Controller
+                  name="deepseekUpstreamBase"
+                  control={control}
+                  render={({ field }) => (
+                    <Input
+                      id="deepseekUpstreamBase"
+                      className="w-full min-w-0 font-mono text-xs"
+                      spellCheck={false}
+                      aria-invalid={errors.deepseekUpstreamBase !== undefined}
                       {...field}
                     />
                   )}

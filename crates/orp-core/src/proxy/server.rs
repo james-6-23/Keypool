@@ -1,10 +1,9 @@
-//! Phases 0-3: the server, its shared state, and the three proxy routes.
+//! The server, shared state, and provider-isolated proxy routes.
 //!
-//! The two POST routes and the GET route deliberately share one forwarding
-//! core — per CONTRACT.md §1 the only difference between the OpenAI path, the
-//! Anthropic path and the models listing is method and URL suffix. They are
-//! literally the same handler registered three times; see
-//! [`crate::proxy::forward::forward`] for why that is safe.
+//! All provider routes deliberately share one forwarding core. Per
+//! CONTRACT.md §1, their meaningful differences are the provider, HTTP method,
+//! upstream URL suffix, and proxy-origin error envelope; see
+//! [`crate::proxy::forward::forward`] for why sharing the handler is safe.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -20,9 +19,10 @@ use tokio::net::TcpListener;
 
 use crate::keypool::Prober;
 use crate::proxy::forward;
-use crate::proxy::keysource::{EnvKeySource, KeySource};
+use crate::proxy::keysource::{EnvKeySource, KeySelection, KeySource};
 use crate::proxy::observer::{KeyObserver, RequestObserver, TracingKeyObserver, TracingObserver};
 use crate::store::{DbKeySource, SqliteObserver, Store};
+use crate::types::KeyProvider;
 use crate::{Config, Error, Result};
 
 /// How long to wait for the TCP+TLS handshake before giving up.
@@ -106,11 +106,16 @@ pub fn build_http_client() -> Result<reqwest::Client> {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        // CONTRACT.md §1. Each of these paths is also the upstream path suffix;
-        // `forward` relies on that (see its doc comment).
+        // CONTRACT.md §1. OpenRouter paths pass through verbatim; the explicit
+        // DeepSeek namespace is mapped to that provider's path in `forward`.
         .route("/v1/chat/completions", post(proxy))
+        .route("/v1/responses", post(proxy))
         .route("/v1/messages", post(proxy))
         .route("/v1/models", get(proxy))
+        .route("/deepseek/v1/chat/completions", post(proxy))
+        .route("/deepseek/v1/responses", post(proxy))
+        .route("/deepseek/v1/messages", post(proxy))
+        .route("/deepseek/v1/models", get(proxy))
         // CONTRACT.md §3.1 `notRouted`. Anything the routes above did not
         // match lands here — a wrong path, or a right path with the wrong
         // method, which axum would otherwise turn into a bare 404/405 that
@@ -136,21 +141,26 @@ async fn wrong_method(State(state): State<AppState>, req: Request) -> Response {
     forward::log_not_routed(&state, &req, StatusCode::METHOD_NOT_ALLOWED)
 }
 
-/// One handler for all three routes. Not a stub to be specialised later — the
+/// One handler for every provider route. Not a stub to be specialised later —
 /// whole point is that there is nothing route-specific to say.
 async fn proxy(State(state): State<AppState>, req: Request) -> Response {
     forward::forward(state, req).await
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
+    let has_openrouter_key = state.keys.next_for(&[], KeySelection::General).is_some();
+    let has_deepseek_key = state.keys.next_for(&[], KeySelection::DeepSeek).is_some();
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "uptimeSecs": state.started_at.elapsed().as_secs(),
         "upstreamBase": state.config.upstream_base,
+        "deepseekUpstreamBase": state.config.deepseek_upstream_base,
         // Whether a key is available at all, without revealing it. Saves a
-        // round trip to OpenRouter when someone is debugging a 503.
-        "hasKey": state.keys.next(&[]).is_some(),
+        // round trip to either upstream when someone is debugging a 503.
+        "hasKey": has_openrouter_key || has_deepseek_key,
+        "hasOpenRouterKey": has_openrouter_key,
+        "hasDeepSeekKey": has_deepseek_key,
     }))
 }
 
@@ -202,13 +212,20 @@ pub async fn spawn(
     key_observer: Arc<dyn KeyObserver>,
 ) -> anyhow::Result<ServerHandle> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
-    let total_keys = store.keys_count()?;
+    let openrouter_keys = store.keys_count_for(KeyProvider::OpenRouter)?;
+    let deepseek_keys = store.keys_count_for(KeyProvider::DeepSeek)?;
     let state = AppState::build(config, Arc::new(DbKeySource::new(store.clone())), observer)?;
 
-    if state.keys.next(&[]).is_none() {
+    if state.keys.next_for(&[], KeySelection::General).is_none() {
         tracing::warn!(
-            "no usable key ({total_keys} in the pool) — every proxied request \
-             will return 503 until one is imported"
+            "no usable OpenRouter key ({openrouter_keys} in that pool) — /v1 routes \
+             will return 503 until one is imported or recovers"
+        );
+    }
+    if state.keys.next_for(&[], KeySelection::DeepSeek).is_none() {
+        tracing::warn!(
+            "no usable DeepSeek key ({deepseek_keys} in that pool) — /deepseek routes \
+             will return 503 until one is imported or recovers"
         );
     }
 

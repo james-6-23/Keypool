@@ -8,9 +8,11 @@
  */
 
 export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
+export type KeyProvider = 'openRouter' | 'deepSeek';
 
 export interface ApiKey {
   id: string;
+  provider: KeyProvider;
   label: string;
   keyMasked: string;
   status: KeyStatus;
@@ -20,10 +22,14 @@ export interface ApiKey {
   lastUsedAt: string | null;
   totalRequests: number;
   totalTokens: number;
-  /** OpenRouter USD balance from GET /v1/credits. Null until probed. */
+  /** Provider balance snapshot. Total/used are unavailable for DeepSeek. */
   creditsTotal: number | null;
   creditsUsed: number | null;
   creditsRemaining: number | null;
+  /** Default balance currency. OpenRouter is USD; DeepSeek prefers USD. */
+  creditsCurrency: string | null;
+  /** Available balance indexed by every currency returned by the provider. */
+  creditsByCurrency: Record<string, number>;
   /** Last successful credits refresh. */
   creditsCheckedAt: string | null;
   /** Most recent refresh failure; cleared by the next success. */
@@ -65,6 +71,8 @@ export type Language = 'zh-CN' | 'en';
 export interface Settings {
   port: number;
   upstreamBase: string;
+  /** DeepSeek root URL; the proxy appends provider-specific paths. */
+  deepseekUpstreamBase: string;
   /** Optional credential local clients must send. Empty disables client auth. */
   proxyApiKey: string;
   rotation: RotationStrategy;
@@ -92,19 +100,31 @@ export interface OpenRouterModel {
 }
 
 /**
- * The three routes the proxy actually serves (CONTRACT.md §1).
+ * The provider routes the proxy actually serves (CONTRACT.md §1).
  *
  * NOTE: this is NOT the type of `RequestLog.endpoint`, which is a bare string.
  * A `notRouted` log carries whatever path the client actually asked for. Use
  * this union only for filtering and grouping known routes.
  */
 export type KnownEndpoint =
-  '/v1/chat/completions' | '/v1/messages' | '/v1/models';
+  | '/v1/chat/completions'
+  | '/v1/responses'
+  | '/v1/messages'
+  | '/v1/models'
+  | '/deepseek/v1/chat/completions'
+  | '/deepseek/v1/responses'
+  | '/deepseek/v1/messages'
+  | '/deepseek/v1/models';
 
 export const KNOWN_ENDPOINTS: readonly KnownEndpoint[] = [
   '/v1/chat/completions',
+  '/v1/responses',
   '/v1/messages',
   '/v1/models',
+  '/deepseek/v1/chat/completions',
+  '/deepseek/v1/responses',
+  '/deepseek/v1/messages',
+  '/deepseek/v1/models',
 ];
 
 export function isKnownEndpoint(value: string): value is KnownEndpoint {
@@ -118,8 +138,13 @@ export function isKnownEndpoint(value: string): value is KnownEndpoint {
  */
 export const ALLOWED_METHOD: Record<KnownEndpoint, string> = {
   '/v1/chat/completions': 'POST',
+  '/v1/responses': 'POST',
   '/v1/messages': 'POST',
   '/v1/models': 'GET',
+  '/deepseek/v1/chat/completions': 'POST',
+  '/deepseek/v1/responses': 'POST',
+  '/deepseek/v1/messages': 'POST',
+  '/deepseek/v1/models': 'GET',
 };
 
 /** The accepted verb for a path, or null if we do not serve that path. */
@@ -206,7 +231,7 @@ export interface RequestLog {
   id: string;
   ts: string;
   /**
-   * The path the client actually asked for. Usually one of the three canonical
+   * The path the client actually asked for. Usually one of the known provider
    * routes, but for `errorKind === 'notRouted'` it is whatever was requested
    * (e.g. `/v1/completions`). A bare string, not a union — filter on known
    * values and bucket the rest as "other".
@@ -282,6 +307,8 @@ export interface UsageSummary {
 
 export type KeysAddBulkArgs = {
   raw: string;
+  /** Missing preserves the pre-provider OpenRouter default. */
+  provider?: KeyProvider;
 };
 
 /** Why a pasted fragment was rejected. See CONTRACT.md §3.2.1 rule 4. */
@@ -357,7 +384,7 @@ export type LogsListArgs = {
   /**
    * The correct axis for filtering by failure (§3.2). Do NOT simulate this
    * with `endpoint`: that is exact-match, so "any path that is NOT one of our
-   * three routes" has no query form — and that is exactly what a user drowning
+   * known routes" has no query form — and that is exactly what a user drowning
    * in 404s needs. Client-side filtering of an already-fetched page is also
    * wrong: it miscounts `total` and breaks pagination.
    *
@@ -415,6 +442,7 @@ export type KeyImportProgressPhase = 'credits' | 'claude' | 'complete';
  */
 export interface KeyImportProgress {
   runId: string;
+  provider: KeyProvider;
   phase: KeyImportProgressPhase;
   completed: number;
   total: number;
@@ -464,7 +492,7 @@ export interface IpcApi {
   keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
   /** Puts the plaintext secret on the system clipboard; never returns it. */
   keysCopy(args: { id: string }): Promise<void>;
-  /** Refreshes only OpenRouter credit snapshots, without probing key health. */
+  /** Refreshes provider balance snapshots without probing key health. */
   keysRefreshCredits(args: KeysRefreshCreditsArgs): Promise<ApiKey[]>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
 

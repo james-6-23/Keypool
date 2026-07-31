@@ -3,8 +3,8 @@
  * never on the `error` free text, which CONTRACT.md §3.1 marks as display-only
  * and subject to rewording.
  *
- * The distinction this exists to draw: "your key pool is exhausted" and
- * "OpenRouter is down" both surface a 503 to the client, and they need
+ * The distinction this exists to draw: "your selected key pool is exhausted"
+ * and "its upstream is down" both surface a 503 to the client, and they need
  * opposite responses from the user. Before v2 of the contract they were
  * indistinguishable.
  *

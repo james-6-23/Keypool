@@ -63,6 +63,16 @@ describe('mock ipc', () => {
     ipc = freshIpc();
   });
 
+  it('recognizes the OpenRouter Responses endpoint and its POST method', () => {
+    expect(isKnownEndpoint('/v1/responses')).toBe(true);
+    expect(allowedMethodFor('/v1/responses')).toBe('POST');
+  });
+
+  it('recognizes the DeepSeek Responses endpoint and its POST method', () => {
+    expect(isKnownEndpoint('/deepseek/v1/responses')).toBe(true);
+    expect(allowedMethodFor('/deepseek/v1/responses')).toBe('POST');
+  });
+
   it('seeds 12 keys covering all four KeyStatus values', async () => {
     const keys = await ipc.keysList();
     expect(keys).toHaveLength(12);
@@ -526,6 +536,45 @@ describe('mock ipc', () => {
       total: 4,
     });
     expect(JSON.stringify(progress)).not.toContain('sk-or-v1-');
+  });
+
+  it('imports DeepSeek keys with a balance-only progress stage', async () => {
+    const progress: KeyImportProgress[] = [];
+    const unlisten = await ipc.listen('keys:import-progress', (event) => {
+      progress.push(event);
+    });
+    const secret = `sk-${'d'.repeat(32)}`;
+
+    const result = await ipc.keysAddBulk({
+      raw: secret,
+      provider: 'deepSeek',
+    });
+    unlisten();
+
+    expect(result.added).toHaveLength(1);
+    expect(progress.map((event) => event.phase)).toEqual([
+      'credits',
+      'credits',
+      'complete',
+    ]);
+    expect(progress.every((event) => event.provider === 'deepSeek')).toBe(true);
+    expect(progress.map((event) => event.total)).toEqual([1, 1, 1]);
+
+    const imported = (await ipc.keysList()).find(
+      (key) => key.id === result.added[0],
+    );
+    expect(imported).toMatchObject({
+      provider: 'deepSeek',
+      creditsTotal: null,
+      creditsUsed: null,
+      creditsCurrency: 'USD',
+      creditsByCurrency: {
+        CNY: expect.any(Number),
+        USD: expect.any(Number),
+      },
+      claudeUsable: null,
+      claudeCheckedAt: null,
+    });
   });
 
   it('separates pool duplicates from paste duplicates', async () => {

@@ -13,8 +13,9 @@
 
 | 词 | 含义 |
 |---|---|
-| **上游 (upstream)** | OpenRouter，**单一 base**：`https://openrouter.ai/api`。OpenAI 格式和 Anthropic 格式都挂在这个 base 的 `/v1/*` 下，见 §1 |
-| **key 池** | 用户导入的一堆 `sk-or-v1-...`，轮询使用 |
+| **上游 (upstream)** | OpenRouter 或 DeepSeek。二者有各自的 base URL 和完全隔离的 key 池，见 §1 |
+| **Provider** | `openRouter` 或 `deepSeek`；写入 key 时确定，之后不得靠 key 前缀或模型名猜测 |
+| **key 池** | 同一 Provider 下用户导入的一组 key；轮换、冷却、探活都只能在本 Provider 内进行 |
 | **冷却 (cooling)** | key 因上游报错被临时停用，到期自动探活回池 |
 | **拉黑 (dead)** | key 被判定永久不可用（余额耗尽/被撤销），不再自动恢复 |
 
@@ -28,21 +29,43 @@
 | 方法 | 路径 | 转发到 | 客户端 |
 |---|---|---|---|
 | POST | `/v1/chat/completions` | `https://openrouter.ai/api/v1/chat/completions` | OpenAI 格式工具 |
+| POST | `/v1/responses` | `https://openrouter.ai/api/v1/responses` | OpenAI Responses / OpenResponses 格式工具 |
 | POST | `/v1/messages` | `https://openrouter.ai/api/v1/messages` | **Claude Code** |
 | GET  | `/v1/models` | `https://openrouter.ai/api/v1/models` | 通用 |
+| POST | `/deepseek/v1/chat/completions` | `https://api.deepseek.com/chat/completions` | DeepSeek OpenAI 格式 |
+| POST | `/deepseek/v1/responses` | `https://api.deepseek.com/responses` | DeepSeek Responses 格式 |
+| POST | `/deepseek/v1/messages` | `https://api.deepseek.com/anthropic/v1/messages` | DeepSeek Anthropic 格式 / Claude Code |
+| GET  | `/deepseek/v1/models` | `https://api.deepseek.com/models` | DeepSeek 模型目录 |
 | GET  | `/health` | — | 自检 |
 
-### 转发规则（两条路径共用一套逻辑）
+`/v1/*` 永远选择 `openRouter` 池，`/deepseek/v1/*` 永远选择 `deepSeek` 池。
+不得根据请求体里的模型名自动改 Provider：同名模型可以同时存在于 OpenRouter 和
+DeepSeek，而猜错一次就会把凭据发给错误的上游。
+
+OpenRouter 官方目前把 Responses API 标记为 Beta，并说明它不保存服务端会话状态。
+Keypool 对 `/v1/responses` 只做透明转发：请求体和 SSE 事件都不解析、不改写，也不在
+本地保存或补建对话状态。
+
+DeepSeek Responses API 同样无状态，当前官方只允许 `deepseek-v4-flash`，暂不支持
+`deepseek-v4-pro`。Keypool 不在本地复制这份易变化的模型白名单，而是把
+`/deepseek/v1/responses` 原样映射到 DeepSeek `/responses`，由上游校验参数。其语义化
+SSE 以 `response.completed` / `response.incomplete` / `response.failed` 事件结束，
+没有 `data: [DONE]`；代理不得自行添加、删除或改写终止事件。
+
+### 转发规则（所有模型路径共用一套逻辑）
 
 1. 若 `Settings.proxyApiKey` 非空，客户端必须通过以下任一形式携带完全相同的值：
    `Authorization: Bearer ...`、`x-api-key: ...`、`api-key: ...`。缺失或不匹配返回
    `401`，且不得读取请求体、选择池中 key 或请求上游。`/health` 始终免鉴权
 2. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
-3. **注入** `Authorization: Bearer {池中选出的 key}`
+3. OpenRouter 路径和 DeepSeek OpenAI 路径注入
+   `Authorization: Bearer {池中选出的 key}`；DeepSeek Anthropic 路径注入
+   `x-api-key: {池中选出的 key}`
 4. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
    `transfer-encoding`、`upgrade`、`keep-alive`、`proxy-*`、`te`、`trailer`
 5. **请求体原样透传**，不解析、不改写
-6. 可选注入 OpenRouter 排行榜头：`HTTP-Referer: http://localhost`、`X-Title: Keypool`
+6. 仅 OpenRouter 路径可选注入排行榜头：
+   `HTTP-Referer: http://localhost`、`X-Title: Keypool`；DeepSeek 路径不得注入
 
 ### 客户端配置示例
 
@@ -57,11 +80,20 @@ export ANTHROPIC_API_KEY=""           # 必须显式设空，否则 Claude Code 
 # OpenAI 格式工具
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
 export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
+
+# DeepSeek OpenAI 格式
+export OPENAI_BASE_URL="http://127.0.0.1:3100/deepseek/v1"
+export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
+
+# DeepSeek Anthropic 格式 / Claude Code
+export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/deepseek"
+export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
+export ANTHROPIC_API_KEY=""
 ```
 
 > 设置页的“安全生成”会创建 `sk-kp-...` 格式的代理访问密钥。密钥为空时不校验客户端
 > 鉴权；若客户端强制要求非空 API Key，可继续填 `dummy`。无论是否启用鉴权，客户端
-> 凭据验证后都会被剥离，绝不会转发到 OpenRouter。
+> 凭据验证后都会被剥离，绝不会把客户端凭据转发到 OpenRouter 或 DeepSeek。
 
 ### 代理自身产生的错误（不是上游返回的）
 
@@ -119,15 +151,15 @@ export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 
 反之，上游明确返回了 `502`/`503` 时：`origin === 'upstream'`、
 `errorKind === 'upstreamStatus'`、`statusCode === clientStatus === 502`，错误体原样透传。
-**UI 区分「你的 key 用光了」和「OpenRouter 挂了」靠 `origin`/`errorKind`，不靠状态码。**
+**UI 区分「你的 key 用光了」和「所选上游挂了」靠 `origin`/`errorKind`，不靠状态码。**
 
 **错误体必须按路由族塑形**，否则客户端解析不了：
 
 ```jsonc
-// /v1/chat/completions、/v1/models —— OpenAI 形状
+// 两个 Provider 的 Chat Completions、Responses、Models —— OpenAI 形状
 { "error": { "message": "...", "type": "upstream_error", "code": null } }
 
-// /v1/messages —— Anthropic 形状（Claude Code 按这个解析）
+// 两个 Provider 的 Messages —— Anthropic 形状（Claude Code 按这个解析）
 { "type": "error", "error": { "type": "api_error", "message": "..." } }
 ```
 
@@ -195,10 +227,21 @@ export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ### 2.3 探活
 
 `cooling` 的 key 到期后由后台任务（`tokio::time::interval`，默认 60s 一轮）发一个
-最小请求探活；成功 → `active`，失败 → 重新进入 `cooling` 且时长翻倍（上限 30min）。
+最小请求探活：OpenRouter 请求 `{upstreamBase}/v1/models`，DeepSeek 请求
+`{deepseekUpstreamBase}/models`。成功 → `active`，失败 → 重新进入 `cooling` 且时长
+翻倍（上限 30min）。
 `dead` 的 key **不自动探活**，只能用户手动点「重新检测」。
 
-Claude 可用性是一个**独立状态**，不得复用或改写上述全局 `status`。检测时使用该 key
+余额刷新同样按 Provider 隔离：
+
+- OpenRouter：`GET {upstreamBase}/v1/credits`，保存 USD 的 total / used / remaining
+- DeepSeek：`GET {deepseekUpstreamBase}/user/balance`，把响应中的每种币种都保存到
+  `creditsByCurrency`，默认快照优先用 USD，若无 USD 则用第一种有效币种。官方只给
+  “当前可用余额”，所以 `creditsTotal` / `creditsUsed` 必须保持 `null`，不得伪造成
+  remaining / 0
+
+Claude 可用性只属于 **OpenRouter key**，并且是一个**独立状态**，不得复用或改写上述
+全局 `status`。DeepSeek key 的 Claude 字段始终为 `null`。检测时使用 OpenRouter key
 向 `{upstreamBase}/v1/messages` 发送：
 
 ```json
@@ -232,11 +275,13 @@ TS 侧在 `src/lib/ipc/types.ts`，**手写镜像**，字段名和下面完全�
 
 ```ts
 export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
+export type KeyProvider = 'openRouter' | 'deepSeek';
 
 export interface ApiKey {
   id: string;                    // uuid v4
+  provider: KeyProvider;         // 两个池的硬隔离边界
   label: string;                 // 用户备注，默认 ""
-  keyMasked: string;             // "sk-or-v1-abc...xyz"，永不回传明文
+  keyMasked: string;             // 脱敏显示，永不回传明文
   status: KeyStatus;
   cooldownUntil: string | null;  // ISO8601，status==='cooling' 时有值
   consecutiveFailures: number;
@@ -244,14 +289,14 @@ export interface ApiKey {
   lastUsedAt: string | null;     // ISO8601
   totalRequests: number;
   totalTokens: number;
-  /**
-   * OpenRouter 账户额度（`GET /api/v1/credits`，与余额脚本同一套算法）。
-   * `remaining = totalCredits - creditsUsed`。未探活过为 null。
-   * 单位：USD。
-   */
+  /** OpenRouter: total/used/remaining；DeepSeek: 只有 remaining 有定义。 */
   creditsTotal: number | null;
   creditsUsed: number | null;
   creditsRemaining: number | null;
+  /** 默认余额币种；OpenRouter 固定 USD，DeepSeek 优先 USD。 */
+  creditsCurrency: string | null;
+  /** Provider 返回的全部可用币种余额；OpenRouter 只有 USD，未刷新时为空对象。 */
+  creditsByCurrency: Record<string, number>;
   creditsCheckedAt: string | null; // ISO8601，最近一次成功拉到额度的时间
   creditsError: string | null;     // 最近一次额度刷新失败原因；成功后清空
   creditsAttemptedAt: string | null; // ISO8601，最近一次额度刷新尝试时间
@@ -286,6 +331,7 @@ export type Language = 'zh-CN' | 'en';
 export interface Settings {
   port: number;                  // 默认 3100
   upstreamBase: string;          // 默认 "https://openrouter.ai/api"
+  deepseekUpstreamBase: string;  // 默认 "https://api.deepseek.com"
   /** 留空关闭客户端鉴权；非空时模型接口必须携带此值。 */
   proxyApiKey: string;
   rotation: RotationStrategy;
@@ -295,9 +341,9 @@ export interface Settings {
   cooldownServerErrorSecs: number; // 默认 15
   probeIntervalSecs: number;     // 默认 60；冷却探活 + active key 额度定时刷新
   /**
-   * 外部检查的并发数：额度探测（`GET /v1/credits`）及 Claude 可用性检测。
-   * 默认 10；与存活探活（`/v1/models`）无关——存活探活仍串行。
-  */
+   * 外部检查的并发数：Provider 余额探测及 OpenRouter Claude 可用性检测。
+   * 默认 10；与存活探活无关——存活探活仍串行。
+   */
   creditsConcurrency: number;
   /** Claude 最小请求使用的模型 ID，默认 `anthropic/claude-haiku-4.5`。 */
   claudeProbeModel: string;
@@ -347,9 +393,9 @@ export interface RequestLog {
   id: string;
   ts: string;                    // ISO8601
   /**
-   * 客户端**实际请求的路径**。正常情况下是三个规范路由之一，
+   * 客户端**实际请求的路径**。正常情况下是八个规范模型路由之一，
    * 但 `errorKind === 'notRouted'` 时会是任意路径（比如 `/v1/completions`）。
-   * 所以这里是 string 而不是三元联合——UI 按已知值做筛选，其余归入「其他」。
+   * 所以这里是 string 而不是固定联合——UI 按已知值做筛选，其余归入「其他」。
    */
   endpoint: string;
   method: string;                // GET / POST 等，405 的排查需要它
@@ -399,13 +445,13 @@ export interface UsageSummary {
 | `server_start` | — | `ServerStatus` |
 | `server_stop` | — | `ServerStatus` |
 | `keys_list` | — | `ApiKey[]` |
-| `keys_add_bulk` | `{ raw: string }` | `BulkImportResult`（见下） |
+| `keys_add_bulk` | `{ raw: string; provider?: KeyProvider }`；省略 provider 兼容旧客户端并按 `openRouter` 处理 | `BulkImportResult`（见下） |
 | `keys_delete` | `{ ids: string[] }` | `void` |
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
 | `keys_copy` | `{ id: string }` | `void`；明文只写入系统剪贴板，不返回前端 |
-| `keys_refresh_credits` | `{ ids?: string[] }`；**省略**=全部，**`[]`**=空操作；只请求 `/v1/credits`，不改变存活或 Claude 状态 | `ApiKey[]` |
-| `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活、额度与 Claude 检测 | `ApiKey[]` |
+| `keys_refresh_credits` | `{ ids?: string[] }`；**省略**=全部，**`[]`**=空操作；按 Provider 请求 OpenRouter `/v1/credits` 或 DeepSeek `/user/balance`，不改变存活或 Claude 状态 | `ApiKey[]` |
+| `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活与余额检测，只有 OpenRouter key 额外执行 Claude 检测 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
 | `models_list` | —；后端请求 `{upstreamBase}/v1/models`，不携带池中 key | `OpenRouterModel[]` |
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
@@ -437,7 +483,7 @@ export type ErrorKindFilter = Exclude<ErrorKind, null> | 'success';
 ```
 
 > **`errorKind` 是筛选的正确维度，不要用 `endpoint` 去模拟。**
-> `endpoint` 是精确匹配，所以「路径**不属于**这三条路由」根本无法表达——
+> `endpoint` 是精确匹配，所以「路径**不属于**这八条模型路由」根本无法表达——
 > 而这恰恰是 `notRouted` 唯一的目标用户（满屏 404、想把它们单独拎出来）需要的筛选。
 > 在前端对已取回的那一页做客户端过滤是**错的**：总数和分页都会算错，
 > 比不提供这个筛选更糟。用 `errorKind: 'notRouted'` 直接查。
@@ -522,8 +568,10 @@ mock 是 JS，区分在那里是真实存在的。
 1. 先按 `\n` 切成**物理行**，行号 0-based。**空行也占行号**，不跳过
 2. 每行再按 `,` 切成若干段；一行可以有多个 key
 3. 每段 `trim()`；丢弃空串（不计入任何计数，也不影响行号）
-4. 有效 ⟺ 以 `sk-or-v1-` 开头，且其后剩余 **≥ 8 字节**（按 UTF-8 字节数，非字符数）
-   → 否则 `badPrefix` / `tooShort`
+4. 按 `provider` 验证：
+   - `openRouter`：以 `sk-or-v1-` 开头，且其后剩余 **≥ 8 字节**
+   - `deepSeek`：以 `sk-` 开头、不得以 `sk-or-v1-` 开头，且 `sk-` 后剩余 **≥ 8 字节**
+   字节数按 UTF-8 计算，非字符数；否则 `badPrefix` / `tooShort`
 5. 去重**区分大小写**，逐字节比较
 6. 顺序：先判有效性，再判粘贴内重复，最后判池内已存在
 
@@ -542,7 +590,7 @@ mock 是 JS，区分在那里是真实存在的。
 |---|---|---|
 | `server:status` | `ServerStatus` | 启停、端口变更、key 数量变化 |
 | `key:updated` | `ApiKey` | 单个 key 状态变化（冷却/恢复/拉黑） |
-| `keys:import-progress` | `{ runId, phase, completed, total, phaseCompleted, phaseTotal }` | 导入后的额度刷新与 Claude 检测逐 key 进度；只含计数，不含 key |
+| `keys:import-progress` | `{ runId, provider, phase, completed, total, phaseCompleted, phaseTotal }` | 导入后的余额刷新，以及 OpenRouter 的 Claude 检测逐 key 进度；只含计数，不含 key |
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
 | `request:done` | `RequestLog` | 响应体传完（或失败）时发 |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
@@ -577,7 +625,7 @@ export interface RequestStarted {
 >
 > **前端必须实现「收到 done 但没有对应的进行中行」这条路径**，直接插入一行已完成记录。
 > 如果只写了「started 插入 → done 补全」，这些失败会被静默丢弃——而它们恰恰是
-> 「你的 key 全废了」「连不上 OpenRouter」这类用户最需要看见的失败。
+> 「你的 key 全废了」「连不上所选上游」这类用户最需要看见的失败。
 
 > **`keys_probe` 期间必须逐个 emit `key:updated`，这是硬性保证不是暗示。**
 > 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。

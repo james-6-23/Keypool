@@ -8,6 +8,7 @@
       "settings": "设置"
     },
     "navAria": "主导航",
+    "keyPoolsAria": "密钥池",
     "collapseSidebar": "收起侧边栏",
     "expandSidebar": "展开侧边栏",
     "mockBadge": "模拟数据",
@@ -73,15 +74,15 @@
     },
     "connectFailed": {
       "label": "连不上",
-      "help": "代理根本联系不上 OpenRouter（DNS、TLS 或超时）。你的 key 没问题，出问题的是网络或上游。"
+      "help": "代理根本联系不上当前请求对应的上游（DNS、TLS 或超时）。你的 key 没问题，出问题的是网络或上游。"
     },
     "upstreamStatus": {
       "label": "上游报错",
-      "help": "这个错误是 OpenRouter 自己返回的，代理原样透传，没有改动。"
+      "help": "这个错误是当前请求对应的上游返回的，代理原样透传，没有改动。"
     },
     "badRequest": {
       "label": "被拒绝",
-      "help": "代理在联系 OpenRouter 之前就拒绝了这个请求 —— 通常是请求体过大。没有花费，也没有动用任何 key。要改的是客户端发出的内容。"
+      "help": "代理在联系当前请求对应的上游之前就拒绝了这个请求 —— 通常是请求体过大。没有花费，也没有动用任何 key。要改的是客户端发出的内容。"
     },
     "unauthorized": {
       "label": "代理密钥错误",
@@ -108,10 +109,19 @@
     "none": "—",
     "close": "关闭"
   },
+  "providers": {
+    "openRouter": "OpenRouter",
+    "deepSeek": "DeepSeek"
+  },
   "import": {
     "trigger": "批量导入",
     "title": "导入 key",
-    "description": "粘贴 OpenRouter 的 key，用换行或逗号分隔。首尾空白会被去掉，粘贴内部的重复会自动忽略。每个新 key 还会向设置中选择的 Claude 模型发送一次最小测试请求，可能产生极少量费用。",
+    "description": "先选择供应商 Key 池，再粘贴用换行或逗号分隔的 Key。首尾空白会被去掉，粘贴内部的重复会自动忽略。",
+    "provider": "Key 池",
+    "descriptionByProvider": {
+      "openRouter": "粘贴 OpenRouter key，用换行或逗号分隔。每个新 key 会刷新余额，并向设置中的 Claude 模型发送一次最小测试请求，可能产生极少量费用。",
+      "deepSeek": "粘贴 DeepSeek 官方 API key，用换行或逗号分隔。每个新 key 只刷新可用余额，不会发送模型请求。"
+    },
     "textareaAria": "待导入的 key",
     "submit": "导入",
     "submitCount": "导入 {{count}} 个",
@@ -126,6 +136,7 @@
     },
     "reason": {
       "badPrefix": "不是以 sk-or-v1- 开头",
+      "badPrefixDeepSeek": "不是以 sk- 开头，或其实是 OpenRouter key",
       "tooShort": "长度不足，不像是一个 key"
     },
     "result": {
@@ -135,7 +146,7 @@
       "invalid": "{{count}} 个无效"
     },
     "progress": {
-      "title": "正在导入 {{count}} 个 Key",
+      "title": "正在导入 {{count}} 个 {{provider}} Key",
       "credits": "刷新额度 {{completed}}/{{total}}",
       "claude": "检测 Claude {{completed}}/{{total}}",
       "aria": "Key 导入进度"
@@ -201,7 +212,7 @@
     },
     "toast": {
       "saved": "设置已保存",
-      "savedHint": "代理端口或访问密钥变更时，运行中的服务会自动重启并立即生效。",
+      "savedHint": "代理端口、访问密钥或上游地址变更时，运行中的服务会自动重启并立即生效。",
       "failed": "保存设置失败"
     },
     "language": {
@@ -224,8 +235,12 @@
       "generate": "安全生成"
     },
     "upstream": {
-      "label": "上游地址",
+      "label": "OpenRouter 上游地址",
       "help": "请求转发到哪里。只有当你要指向一个 OpenRouter 兼容的镜像时才需要改。"
+    },
+    "deepseekUpstream": {
+      "label": "DeepSeek 上游地址",
+      "help": "DeepSeek 官方 API 的根地址。不要添加 /v1 或 /anthropic，Keypool 会按客户端类型自动补正确路径。"
     },
     "claudeProbeModel": {
       "label": "Claude 检测模型",
@@ -259,11 +274,11 @@
     },
     "probe": {
       "label": "后台刷新间隔",
-      "help": "每隔多久检查冷却中的 key 是否恢复，并刷新所有可用 key 的 OpenRouter 额度。已失效和已停用的 key 不会被自动探测。"
+      "help": "每隔多久检查冷却中的 key 是否恢复，并刷新每个供应商下所有可用 key 的余额。已失效和已停用的 key 不会被自动探测。"
     },
     "creditsConcurrency": {
       "label": "检测并发",
-      "help": "同时执行 OpenRouter 额度或 Claude 可用性检测的数量。默认 10。调高会更快，但更容易被限流；存活探活（/v1/models）仍串行，不受此项影响。"
+      "help": "同时执行供应商余额或 Claude 可用性检测的数量。默认 10。调高会更快，但更容易被限流；存活探活仍串行，不受此项影响。"
     },
     "autostart": {
       "label": "启动应用时自动开启代理",
@@ -284,6 +299,8 @@
       "portHigh": "端口最大是 65535",
       "upstreamEmpty": "上游地址不能为空",
       "upstreamUrl": "必须是完整的 URL，例如 https://openrouter.ai/api",
+      "deepseekUpstreamEmpty": "DeepSeek 上游地址不能为空",
+      "deepseekUpstreamUrl": "必须是完整的 URL，例如 https://api.deepseek.com",
       "proxyApiKey": "留空可关闭鉴权；启用时必须为 8–128 位，只能包含字母、数字和 . _ ~ + / = -",
       "number": "必须是数字",
       "integer": "必须是整数",
@@ -319,14 +336,24 @@
       "localOnly": "仅本机访问，未启用代理访问密钥",
       "proxyKey": "已启用访问密钥 {{key}}",
       "claude": {
-        "title": "Claude Code",
-        "help": "Base URL 不带 /v1；Claude Code 会自行补上 /v1/messages。",
+        "title": "OpenRouter · Claude Code",
+        "help": "使用根 Base URL，让 Claude Code 走 OpenRouter Key 池。",
         "copied": "Claude Code 配置已复制"
       },
       "openai": {
-        "title": "OpenAI 兼容客户端",
-        "help": "使用以 /v1 结尾的 Base URL，适用于 OpenAI 格式工具。",
+        "title": "OpenRouter · OpenAI 客户端",
+        "help": "使用 /v1 Base URL，让 OpenAI 格式请求走 OpenRouter Key 池。",
         "copied": "OpenAI 客户端配置已复制"
+      },
+      "deepseekClaude": {
+        "title": "DeepSeek · Claude Code",
+        "help": "使用 /deepseek Base URL，让 Anthropic 格式请求走 DeepSeek 官方 Key 池。",
+        "copied": "DeepSeek Claude Code 配置已复制"
+      },
+      "deepseekOpenai": {
+        "title": "DeepSeek · OpenAI 客户端",
+        "help": "使用 /deepseek/v1 Base URL，让 OpenAI 格式请求走 DeepSeek 官方 Key 池。",
+        "copied": "DeepSeek OpenAI 客户端配置已复制"
       }
     },
     "attention": {
@@ -339,7 +366,7 @@
       },
       "noKeys": {
         "title": "还没有可用 Key",
-        "detail": "导入 OpenRouter Key 后，代理才能转发模型请求。",
+        "detail": "导入 OpenRouter 或 DeepSeek Key 后，代理才能转发模型请求。",
         "action": "前往导入"
       },
       "credits": {
@@ -396,10 +423,10 @@
       },
       "noKeys": {
         "title": "请求正在被拒绝 —— 没有可用的 key",
-        "detail": "池里没有任何可用 key，所以请求在到达 OpenRouter 之前就失败了。导入更多 key、重新启用被停用的，或者等冷却中的恢复。"
+        "detail": "当前请求对应的供应商池里没有可用 key，所以请求在到达上游之前就失败了。导入更多 key、重新启用被停用的，或者等冷却中的恢复。"
       },
       "connectFailed": {
-        "title": "连不上 OpenRouter",
+        "title": "连不上当前请求对应的上游",
         "detail": "多个请求在拿到响应之前就失败了。你的 key 没问题 —— 问题出在网络或上游。"
       },
       "retriesExhausted": {
@@ -412,7 +439,7 @@
       },
       "badRequest": {
         "title": "代理正在拒绝请求",
-        "detail": "请求在到达 OpenRouter 之前就被拒绝了 —— 通常是请求体过大。检查一下客户端发的内容。"
+        "detail": "请求在到达当前请求对应的上游之前就被拒绝了 —— 通常是请求体过大。检查一下客户端发的内容。"
       }
     },
     "up": "已运行 {{uptime}}"
@@ -474,6 +501,8 @@
     "searchAria": "搜索 key",
     "clearSearchAria": "清除搜索",
     "filterAria": "按状态筛选",
+    "currencyFilterAria": "按币种筛选",
+    "allCurrencies": "全部币种",
     "claudeFilterAria": "按 Claude 状态筛选",
     "claudeFilterAll": "全部 Claude 状态",
     "quickView": {
@@ -489,9 +518,9 @@
     "pageRange": "{{range}} / 共 {{total}} · 第 {{page}}/{{pages}} 页",
     "prev": "上一页",
     "next": "下一页",
-    "probeAll": "全部探活 + Claude",
-    "probeFiltered": "筛选探活 + Claude（{{count}}）",
-    "probe": "探活 + Claude",
+    "probeAll": "全部探活",
+    "probeFiltered": "筛选探活（{{count}}）",
+    "probe": "探活",
     "probeProgress": "检测中 {{completed}}/{{total}}",
     "refreshAllCredits": "一键刷新额度",
     "refreshFilteredCredits": "刷新筛选额度（{{count}}）",
@@ -510,17 +539,17 @@
     "editLabelFor": "编辑 {{mask}} 的备注",
     "enableKey": "启用这个 key",
     "disableKey": "停用这个 key",
-    "probeThis": "探活并检测 Claude",
+    "probeThis": "探活 Key",
     "refreshCredits": "刷新额度",
     "deleteKey": "删除这个 key",
     "copyKey": "复制完整 key",
     "tokensTitle": "{{formatted}} 个 token",
     "sort": {
       "default": "默认顺序",
-      "remaining-desc": "剩余 $ 高→低",
-      "remaining-asc": "剩余 $ 低→高",
-      "used-desc": "已用 $ 高→低",
-      "total-desc": "总额 $ 高→低",
+      "remaining-desc": "余额高→低",
+      "remaining-asc": "余额低→高",
+      "used-desc": "已用高→低",
+      "total-desc": "总额高→低",
       "status": "按状态",
       "claude": "Claude 可用性",
       "fails-desc": "失败次数多→少",
@@ -532,9 +561,9 @@
       "label": "备注",
       "status": "状态",
       "claude": "Claude",
-      "remaining": "剩余 $",
-      "used": "已用 $",
-      "total": "总额 $",
+      "remaining": "余额",
+      "used": "已用",
+      "total": "总额",
       "fails": "失败",
       "lastError": "最近错误",
       "lastUsed": "最近使用",
@@ -554,7 +583,9 @@
       "checkedHelp": "{{model}}\n检测时间：{{time}}",
       "staleHelp": "上次使用 {{checkedModel}} 检测于 {{time}}。\n当前测试模型是 {{currentModel}}，请重新探活以更新结果。",
       "unknownModel": "未知模型",
-      "uncheckedHelp": "尚未检测；导入或手动探活时会使用设置中选择的模型测试。"
+      "uncheckedHelp": "尚未检测；导入或手动探活时会使用设置中选择的模型测试。",
+      "notApplicable": "—",
+      "notApplicableHelp": "Claude 可用性是 OpenRouter Key 池能力，不适用于 DeepSeek 官方直连 key。"
     },
     "credits": {
       "refreshFailed": "额度更新失败：{{error}}\n尝试时间：{{attempted}}。",

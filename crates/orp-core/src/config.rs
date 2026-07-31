@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CLAUDE_PROBE_MODEL: &str = "anthropic/claude-haiku-4.5";
+pub const DEFAULT_DEEPSEEK_UPSTREAM_BASE: &str = "https://api.deepseek.com";
 
 /// Mirrors `Settings` in CONTRACT.md §3.1.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,9 +9,15 @@ pub const DEFAULT_CLAUDE_PROBE_MODEL: &str = "anthropic/claude-haiku-4.5";
 pub struct Config {
     pub port: u16,
     /// Base URL without a trailing `/v1`. OpenRouter's Anthropic skin lives at
-    /// `{upstream_base}/v1/messages`, the OpenAI one at
-    /// `{upstream_base}/v1/chat/completions`.
+    /// `{upstream_base}/v1/messages`; its OpenAI-compatible routes include
+    /// `{upstream_base}/v1/chat/completions` and
+    /// `{upstream_base}/v1/responses`.
     pub upstream_base: String,
+    /// DeepSeek root URL. Provider-specific paths are appended by the proxy:
+    /// `/chat/completions`, `/responses`, `/anthropic/v1/messages`, `/models`,
+    /// and `/user/balance`.
+    #[serde(default = "default_deepseek_upstream_base")]
+    pub deepseek_upstream_base: String,
     /// Optional credential required from local proxy clients. An empty value
     /// preserves the original loopback-only, no-auth behaviour.
     ///
@@ -30,9 +37,9 @@ pub struct Config {
     pub cooldown_rate_limit_secs: u64,
     pub cooldown_server_error_secs: u64,
     pub probe_interval_secs: u64,
-    /// Max parallel external account checks: `GET /v1/credits` and dedicated
-    /// Claude availability requests. Default 10. Independent of liveness
-    /// probing, which stays sequential on purpose.
+    /// Max parallel provider balance checks and dedicated OpenRouter Claude
+    /// availability requests. Default 10. Independent of liveness probing,
+    /// which stays sequential on purpose.
     #[serde(default = "default_credits_concurrency")]
     pub credits_concurrency: u32,
     /// OpenRouter model used by the paid, one-token Claude availability test.
@@ -75,6 +82,10 @@ fn default_claude_probe_model() -> String {
     DEFAULT_CLAUDE_PROBE_MODEL.to_string()
 }
 
+fn default_deepseek_upstream_base() -> String {
+    DEFAULT_DEEPSEEK_UPSTREAM_BASE.to_string()
+}
+
 /// CONTRACT.md §3.1.
 ///
 /// Deliberately **not** derived from the OS locale at runtime. System language
@@ -102,6 +113,7 @@ impl Default for Config {
         Self {
             port: 3100,
             upstream_base: "https://openrouter.ai/api".to_string(),
+            deepseek_upstream_base: default_deepseek_upstream_base(),
             proxy_api_key: String::new(),
             rotation: RotationStrategy::RoundRobin,
             retry_max: 3,

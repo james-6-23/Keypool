@@ -29,6 +29,8 @@ pub enum M<'a> {
     CreditsConcurrencyHigh,
     UpstreamBaseScheme,
     UpstreamBaseEndsInV1,
+    DeepSeekUpstreamBaseScheme,
+    DeepSeekUpstreamBaseHasApiSuffix,
     ProxyApiKeyInvalid,
     ClaudeProbeModelInvalid,
     DataDirFailed(&'a str),
@@ -69,7 +71,7 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::CreditsConcurrencyZero if zh => "检测并发至少为 1".into(),
         M::CreditsConcurrencyZero => "creditsConcurrency must be at least 1".into(),
 
-        M::CreditsConcurrencyHigh if zh => "检测并发上限是 50，再高容易被 OpenRouter 限流".into(),
+        M::CreditsConcurrencyHigh if zh => "检测并发上限是 50，再高容易被供应商上游限流".into(),
         M::CreditsConcurrencyHigh => {
             "creditsConcurrency max is 50 — higher values just get rate-limited".into()
         }
@@ -86,6 +88,23 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::UpstreamBaseEndsInV1 => "upstreamBase must not end in /v1 — the proxy appends /v1/... \
              itself, so use https://openrouter.ai/api"
             .into(),
+
+        M::DeepSeekUpstreamBaseScheme if zh => {
+            "DeepSeek 上游地址必须以 http:// 或 https:// 开头".into()
+        }
+        M::DeepSeekUpstreamBaseScheme => {
+            "deepseekUpstreamBase must start with http:// or https://".into()
+        }
+
+        M::DeepSeekUpstreamBaseHasApiSuffix if zh => {
+            "DeepSeek 上游地址请填写根地址 https://api.deepseek.com，不要加 /v1 或 /anthropic"
+                .into()
+        }
+        M::DeepSeekUpstreamBaseHasApiSuffix => {
+            "deepseekUpstreamBase must be the root URL without /v1 or /anthropic; use \
+             https://api.deepseek.com"
+                .into()
+        }
 
         M::ProxyApiKeyInvalid if zh => {
             "代理访问密钥留空可关闭鉴权；启用时必须为 8–128 位，只能包含字母、数字和 . _ ~ + / = -"

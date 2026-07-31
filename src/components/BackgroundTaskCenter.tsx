@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Claude, OpenRouter } from '@lobehub/icons';
+import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import { Activity, RefreshCw } from 'lucide-react';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
@@ -39,7 +39,10 @@ export function BackgroundTaskCenter() {
     const isClaude = importProgress.phase === 'claude';
     tasks.push({
       id: 'import',
-      title: t('import.progress.title', { count: importProgress.phaseTotal }),
+      title: t('import.progress.title', {
+        count: importProgress.phaseTotal,
+        provider: t(`providers.${importProgress.provider}`),
+      }),
       detail: t(
         isClaude ? 'import.progress.claude' : 'import.progress.credits',
         {
@@ -51,6 +54,8 @@ export function BackgroundTaskCenter() {
       total: importProgress.total,
       icon: isClaude ? (
         <Claude.Color size={18} aria-hidden />
+      ) : importProgress.provider === 'deepSeek' ? (
+        <DeepSeek.Color size={18} aria-hidden />
       ) : (
         <OpenRouter size={18} aria-hidden />
       ),

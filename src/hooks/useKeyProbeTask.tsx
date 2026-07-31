@@ -23,7 +23,7 @@ export interface KeyProbeRun {
 
 interface InternalProbeRun extends KeyProbeRun {
   id: number;
-  claudeSnapshots: ReadonlyMap<string, string>;
+  completionSnapshots: ReadonlyMap<string, string>;
 }
 
 interface KeyProbeProgress {
@@ -42,13 +42,22 @@ const KeyProbeTaskContext = createContext<KeyProbeTaskContextValue | null>(
   null,
 );
 
-function claudeProbeSnapshot(key: ApiKey): string {
-  return JSON.stringify([
-    key.claudeUsable,
-    key.claudeError,
-    key.claudeCheckedAt,
-    key.claudeModel,
-  ]);
+function probeCompletionSnapshot(key: ApiKey): string {
+  return key.provider === 'openRouter'
+    ? JSON.stringify([
+        key.claudeUsable,
+        key.claudeError,
+        key.claudeCheckedAt,
+        key.claudeModel,
+      ])
+    : JSON.stringify([
+        key.creditsRemaining,
+        key.creditsCurrency,
+        key.creditsByCurrency,
+        key.creditsCheckedAt,
+        key.creditsError,
+        key.creditsAttemptedAt,
+      ]);
 }
 
 /**
@@ -75,8 +84,8 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
     let changed = false;
     for (const key of keys.data) {
       if (!pendingIds.has(key.id)) continue;
-      const before = activeRun.claudeSnapshots.get(key.id);
-      if (before !== undefined && claudeProbeSnapshot(key) !== before) {
+      const before = activeRun.completionSnapshots.get(key.id);
+      if (before !== undefined && probeCompletionSnapshot(key) !== before) {
         pendingIds.delete(key.id);
         changed = true;
       }
@@ -96,17 +105,17 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
       if (targetIds.length === 0 || runRef.current !== null) return;
 
       const targetIdSet = new Set(targetIds);
-      const claudeSnapshots = new Map(
+      const completionSnapshots = new Map(
         (keys.data ?? [])
           .filter((key) => targetIdSet.has(key.id))
-          .map((key) => [key.id, claudeProbeSnapshot(key)] as const),
+          .map((key) => [key.id, probeCompletionSnapshot(key)] as const),
       );
       const run: InternalProbeRun = {
         id: ++nextRunId.current,
         source,
         targetIds,
         pendingIds: targetIdSet,
-        claudeSnapshots,
+        completionSnapshots,
       };
       runRef.current = run;
       setInternalRun(run);

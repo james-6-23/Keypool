@@ -12,9 +12,10 @@
 
 use std::collections::HashSet;
 
-use crate::types::{InvalidKeyLine, InvalidKeyReason};
+use crate::types::{InvalidKeyLine, InvalidKeyReason, KeyProvider};
 
-const PREFIX: &str = "sk-or-v1-";
+const OPENROUTER_PREFIX: &str = "sk-or-v1-";
+const DEEPSEEK_PREFIX: &str = "sk-";
 /// Bytes required after the prefix. **Bytes, not characters** — §3.2.1 clause 4
 /// is explicit, and the two differ for any non-ASCII paste.
 const MIN_REMAINDER_BYTES: usize = 8;
@@ -36,13 +37,25 @@ pub struct ParsedImport {
 }
 
 /// §3.2.1 clause 4.
-fn validate(segment: &str) -> Result<(), InvalidKeyReason> {
-    if !segment.starts_with(PREFIX) {
+fn validate(segment: &str, provider: KeyProvider) -> Result<(), InvalidKeyReason> {
+    let prefix = match provider {
+        KeyProvider::OpenRouter => OPENROUTER_PREFIX,
+        KeyProvider::DeepSeek => {
+            // OpenRouter keys also begin with `sk-`; reject them explicitly so a
+            // provider-selection slip is caught before credentials are sent to
+            // the wrong upstream.
+            if segment.starts_with(OPENROUTER_PREFIX) {
+                return Err(InvalidKeyReason::BadPrefix);
+            }
+            DEEPSEEK_PREFIX
+        }
+    };
+    if !segment.starts_with(prefix) {
         return Err(InvalidKeyReason::BadPrefix);
     }
-    // `PREFIX` is pure ASCII and `starts_with` just matched it, so byte index
-    // `PREFIX.len()` is guaranteed to be a char boundary — this cannot panic.
-    let remainder = &segment[PREFIX.len()..];
+    // Both prefixes are pure ASCII and `starts_with` just matched, so this byte
+    // index is guaranteed to be a char boundary.
+    let remainder = &segment[prefix.len()..];
     // `str::len()` is a byte count, which is exactly what clause 4 asks for.
     if remainder.len() < MIN_REMAINDER_BYTES {
         return Err(InvalidKeyReason::TooShort);
@@ -52,6 +65,11 @@ fn validate(segment: &str) -> Result<(), InvalidKeyReason> {
 
 /// Parse a pasted blob into candidates, in-paste duplicates and rejects.
 pub fn parse_bulk(raw: &str) -> ParsedImport {
+    parse_bulk_for(raw, KeyProvider::OpenRouter)
+}
+
+/// Provider-aware variant used by the IPC and CLI import surfaces.
+pub fn parse_bulk_for(raw: &str, provider: KeyProvider) -> ParsedImport {
     let mut out = ParsedImport::default();
     // Byte-exact and case-sensitive (clause 5): two keys differing only in case
     // are two different keys as far as OpenRouter is concerned.
@@ -72,7 +90,7 @@ pub fn parse_bulk(raw: &str) -> ParsedImport {
 
             // Clause 6: validity is decided before duplication. A malformed
             // segment is reported as malformed even if it repeats.
-            match validate(segment) {
+            match validate(segment, provider) {
                 Err(reason) => out.invalid.push(InvalidKeyLine { line, reason }),
                 Ok(()) => {
                     if seen.insert(segment) {
@@ -143,8 +161,8 @@ mod tests {
         // so this is VALID. A `chars().count()` implementation calls it
         // `tooShort` and the two sides disagree in front of the user.
         let key = "sk-or-v1-中文中文";
-        assert_eq!(key[PREFIX.len()..].chars().count(), 4);
-        assert_eq!(key[PREFIX.len()..].len(), 12);
+        assert_eq!(key[OPENROUTER_PREFIX.len()..].chars().count(), 4);
+        assert_eq!(key[OPENROUTER_PREFIX.len()..].len(), 12);
 
         let p = parse_bulk(key);
         assert_eq!(secrets(&p), [key], "byte rule must accept 4 CJK chars");
@@ -220,5 +238,17 @@ mod tests {
         let p = parse_bulk("sk-or-v1-TRUNCATED_REAL_KEY_TAIL");
         let rendered = format!("{:?}", p.invalid);
         assert!(!rendered.contains("TRUNCATED"), "{rendered}");
+    }
+
+    #[test]
+    fn deepseek_keys_use_their_own_prefix_and_reject_openrouter_keys() {
+        let parsed = parse_bulk_for("sk-deepseek1234", KeyProvider::DeepSeek);
+        assert_eq!(secrets(&parsed), ["sk-deepseek1234"]);
+
+        let wrong_pool = parse_bulk_for("sk-or-v1-aaaaaaaa", KeyProvider::DeepSeek);
+        assert_eq!(wrong_pool.invalid[0].reason, InvalidKeyReason::BadPrefix);
+
+        let wrong_pool = parse_bulk_for("sk-deepseek1234", KeyProvider::OpenRouter);
+        assert_eq!(wrong_pool.invalid[0].reason, InvalidKeyReason::BadPrefix);
     }
 }

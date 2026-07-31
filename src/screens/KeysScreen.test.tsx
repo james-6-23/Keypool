@@ -151,7 +151,10 @@ describe('KeysScreen', () => {
         })),
     });
 
-    renderScreen({ viewIntent: { id: 1, view: 'claudeRoutable' } });
+    renderScreen({
+      viewIntent: { id: 1, view: 'claudeRoutable' },
+      providerFilter: 'openRouter',
+    });
 
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(screen.getByText('Claude routable')).toBeInTheDocument();
@@ -192,7 +195,10 @@ describe('KeysScreen', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Import 1' }));
 
-    expect(importSpy).toHaveBeenCalledWith({ raw: key });
+    expect(importSpy).toHaveBeenCalledWith({
+      raw: key,
+      provider: 'openRouter',
+    });
     await waitFor(() =>
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
     );
@@ -304,7 +310,7 @@ describe('KeysScreen', () => {
     );
 
     const firstRow = rows()[0] as HTMLElement;
-    await user.click(within(firstRow).getByLabelText('Probe key and Claude'));
+    await user.click(within(firstRow).getByLabelText('Probe key'));
     await waitFor(() => {
       const updatedRow = rows()[0] as HTMLElement;
       expect(
@@ -317,6 +323,165 @@ describe('KeysScreen', () => {
     });
   });
 
+  it('renders a dedicated table for the independent DeepSeek pool', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const secret = `sk-${'d'.repeat(32)}`;
+    await ipc.keysAddBulk({ raw: secret, provider: 'deepSeek' });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    renderScreen({ providerFilter: 'deepSeek' });
+
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    const row = rows()[0] as HTMLElement;
+    expect(within(row).getByLabelText('DeepSeek')).toBeInTheDocument();
+    expect(
+      within(row).queryByTitle(
+        'Claude availability is an OpenRouter pool capability and does not apply to direct DeepSeek keys.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Claude')).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Filter by Claude status'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Availability test model:/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Used')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total')).not.toBeInTheDocument();
+    expect(screen.getByText('1 of 1')).toBeInTheDocument();
+    expect(row).toHaveTextContent('$');
+
+    await user.click(screen.getByLabelText('Sort by'));
+    expect(
+      screen.queryByRole('option', { name: 'Claude availability' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'Used high→low' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'Total high→low' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: 'Balance high→low' }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows and filters by every currency returned for a DeepSeek key', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 0,
+      logCount: 0,
+    });
+    await ipc.keysAddBulk({
+      raw: [`sk-${'c'.repeat(32)}`, `sk-${'u'.repeat(32)}`].join('\n'),
+      provider: 'deepSeek',
+    });
+    const deepSeekKeys = await ipc.keysList();
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () =>
+        deepSeekKeys.map((key, index) => {
+          const creditsByCurrency: Record<string, number> =
+            index === 0 ? { CNY: 88.5, USD: 12.34 } : { USD: 8 };
+          return {
+            ...key,
+            creditsRemaining: index === 0 ? 12.34 : 8,
+            creditsCurrency: 'USD',
+            creditsByCurrency,
+          };
+        }),
+    });
+    const user = userEvent.setup();
+
+    renderScreen({ providerFilter: 'deepSeek' });
+    await waitFor(() => expect(rows()).toHaveLength(2));
+
+    await user.click(screen.getByLabelText('Filter by currency'));
+    expect(
+      screen.getByRole('option', { name: 'All currencies' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'CNY' })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: 'CNY' }));
+
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rows()[0]).toHaveTextContent('sk-cccc');
+    expect(rows()[0]).toHaveTextContent('¥88.50');
+    expect(screen.getByText('1 of 2')).toBeInTheDocument();
+  });
+
+  it('tracks DeepSeek probe completion from its final balance update', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 0,
+      logCount: 0,
+    });
+    await ipc.keysAddBulk({
+      raw: `sk-${'p'.repeat(32)}`,
+      provider: 'deepSeek',
+    });
+    const originalProbe = ipc.keysProbe.bind(ipc);
+    __setIpcForTests({
+      ...ipc,
+      keysProbe: async (args) => {
+        const updated = await originalProbe(args);
+        // Keep the mutation open after key:updated so the progress state is
+        // observable rather than being cleared in the same render batch.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return updated;
+      },
+    });
+    const user = userEvent.setup();
+
+    renderNavigationHarness();
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Probe all' }));
+
+    await waitFor(
+      () =>
+        expect(
+          screen.getByLabelText('Persistent probe progress'),
+        ).toHaveTextContent('1/1'),
+      { timeout: 3000 },
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Persistent probe progress'),
+      ).toHaveTextContent('idle'),
+    );
+  });
+
+  it('submits the provider selected in the bulk import dialog', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const importSpy = vi.spyOn(ipc, 'keysAddBulk').mockResolvedValue({
+      added: [],
+      duplicatesInPaste: 0,
+      duplicatesExisting: 0,
+      invalid: [],
+    });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    const secret = `sk-${'e'.repeat(32)}`;
+
+    renderScreen();
+    await user.click(
+      await screen.findByRole('button', { name: 'Bulk import' }),
+    );
+    await user.click(screen.getByRole('combobox', { name: 'Key pool' }));
+    await user.click(await screen.findByRole('option', { name: 'DeepSeek' }));
+    await user.type(
+      screen.getByRole('textbox', { name: 'Keys to import' }),
+      secret,
+    );
+    await user.click(screen.getByRole('button', { name: 'Import 1' }));
+
+    expect(importSpy).toHaveBeenCalledWith({
+      raw: secret,
+      provider: 'deepSeek',
+    });
+  });
+
   it('only animates the row action during a single-key probe', async () => {
     __setIpcForTests(
       createMockIpc({ liveEvents: false, latency: 1, keyCount: 12 }),
@@ -326,12 +491,12 @@ describe('KeysScreen', () => {
     await waitFor(() => expect(rows().length).toBe(12));
 
     const firstRow = rows()[0] as HTMLElement;
-    const rowProbe = within(firstRow).getByLabelText('Probe key and Claude');
+    const rowProbe = within(firstRow).getByLabelText('Probe key');
     const secondRowProbe = within(rows()[1] as HTMLElement).getByLabelText(
-      'Probe key and Claude',
+      'Probe key',
     );
     const probeAll = screen.getByRole('button', {
-      name: 'Probe all + Claude',
+      name: 'Probe all',
     });
 
     await user.click(rowProbe);
@@ -384,7 +549,7 @@ describe('KeysScreen', () => {
     const firstRefresh = within(firstRow).getByLabelText('Refresh credits');
     const secondRefresh = within(secondRow).getByLabelText('Refresh credits');
     const probeAll = screen.getByRole('button', {
-      name: 'Probe all + Claude',
+      name: 'Probe all',
     });
     const refreshAll = screen.getByRole('button', {
       name: 'Refresh all credits',
@@ -395,9 +560,7 @@ describe('KeysScreen', () => {
     expect(firstRefresh.querySelector('.animate-spin')).not.toBeNull();
     expect(firstRefresh).toBeDisabled();
     expect(secondRefresh).toBeEnabled();
-    expect(
-      within(secondRow).getByLabelText('Probe key and Claude'),
-    ).toBeEnabled();
+    expect(within(secondRow).getByLabelText('Probe key')).toBeEnabled();
     expect(
       within(secondRow).getByLabelText(/^(Enable|Disable) key$/),
     ).toBeEnabled();
@@ -450,7 +613,7 @@ describe('KeysScreen', () => {
     expect(refreshing.querySelector('.animate-spin')).not.toBeNull();
     expect(
       screen
-        .getByRole('button', { name: 'Probe all + Claude' })
+        .getByRole('button', { name: 'Probe all' })
         .querySelector('.animate-spin'),
     ).toBeNull();
     for (const row of rows()) {
@@ -536,7 +699,7 @@ describe('KeysScreen', () => {
     await waitFor(() => expect(rows().length).toBe(3));
 
     await user.click(screen.getByLabelText('Select all keys on this page'));
-    await user.click(screen.getByRole('button', { name: 'Probe + Claude' }));
+    await user.click(screen.getByRole('button', { name: 'Probe' }));
 
     expect(screen.getByRole('button', { name: 'Checking 0/3' })).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent('Checking 0/3');
@@ -571,9 +734,7 @@ describe('KeysScreen', () => {
         expect(
           screen.queryByLabelText('Claude: Checking'),
         ).not.toBeInTheDocument();
-        expect(
-          screen.getByRole('button', { name: 'Probe + Claude' }),
-        ).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Probe' })).toBeEnabled();
       },
       { timeout: 5000 },
     );
@@ -595,7 +756,7 @@ describe('KeysScreen', () => {
 
     await user.click(
       screen.getByRole('button', {
-        name: 'Probe filtered + Claude (2)',
+        name: 'Probe filtered (2)',
       }),
     );
 
@@ -630,9 +791,7 @@ describe('KeysScreen', () => {
     renderNavigationHarness();
     await waitFor(() => expect(rows().length).toBe(5));
 
-    await user.click(
-      screen.getByRole('button', { name: 'Probe all + Claude' }),
-    );
+    await user.click(screen.getByRole('button', { name: 'Probe all' }));
     await user.click(screen.getByRole('button', { name: 'Open dashboard' }));
     expect(screen.getByText('Dashboard placeholder')).toBeInTheDocument();
 
@@ -656,9 +815,7 @@ describe('KeysScreen', () => {
 
     await waitFor(
       () =>
-        expect(
-          screen.getByRole('button', { name: 'Probe all + Claude' }),
-        ).toBeEnabled(),
+        expect(screen.getByRole('button', { name: 'Probe all' })).toBeEnabled(),
       { timeout: 7000 },
     );
   });
@@ -679,7 +836,7 @@ describe('KeysScreen', () => {
     expect(screen.getByText('3 of 12')).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
-        name: 'Probe filtered + Claude (3)',
+        name: 'Probe filtered (3)',
       }),
     ).toBeInTheDocument();
   });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App } from './App';
@@ -71,5 +71,48 @@ describe('App sidebar', () => {
     expect(
       await screen.findByRole('heading', { name: 'Keys' }),
     ).toBeInTheDocument();
+  });
+
+  it('switches provider pools from the expandable Keys navigation', async () => {
+    const ipc = createMockIpc({
+      latency: 0,
+      liveEvents: false,
+      keyCount: 1,
+    });
+    await ipc.settingsUpdate({ language: 'en' });
+    await ipc.keysAddBulk({
+      raw: `sk-${'d'.repeat(32)}`,
+      provider: 'deepSeek',
+    });
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+
+    renderApp();
+
+    const keysNavigation = await screen.findByRole('button', { name: 'Keys' });
+    expect(keysNavigation).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.queryByRole('button', { name: 'All keys' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'DeepSeek' }));
+
+    const main = screen.getByRole('main');
+    expect(
+      await within(main).findByRole('heading', { name: 'Keys' }),
+    ).toBeInTheDocument();
+    expect(await within(main).findByText('1 of 1')).toBeInTheDocument();
+    expect(
+      within(main).queryByLabelText('Filter by key provider'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'DeepSeek' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+
+    await user.click(keysNavigation);
+    expect(
+      screen.queryByRole('button', { name: 'DeepSeek' }),
+    ).not.toBeInTheDocument();
   });
 });

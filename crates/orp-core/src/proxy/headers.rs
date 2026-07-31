@@ -35,6 +35,15 @@ const CLIENT_AUTH: &[&str] = &["authorization", "x-api-key", "api-key"];
 /// its own attribution keeps it.
 const REFERER: HeaderName = HeaderName::from_static("http-referer");
 const TITLE: HeaderName = HeaderName::from_static("x-title");
+const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
+
+/// The credential shape expected by the selected upstream route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamAuth {
+    OpenRouter,
+    DeepSeekOpenAi,
+    DeepSeekAnthropic,
+}
 
 fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name) || name.starts_with("proxy-")
@@ -106,8 +115,8 @@ fn connection_tokens(headers: &HeaderMap) -> Vec<String> {
 /// Client request headers → upstream request headers.
 ///
 /// Strip auth, strip hop-by-hop, pass everything else through untouched
-/// (CONTRACT.md §1 rules 1-3), then inject our own `Authorization`.
-pub fn upstream_request_headers(client: &HeaderMap, bearer: &str) -> HeaderMap {
+/// (CONTRACT.md §1 rules 1-3), then inject the provider credential.
+pub fn upstream_request_headers(client: &HeaderMap, secret: &str, auth: UpstreamAuth) -> HeaderMap {
     let extra = connection_tokens(client);
     let mut out = HeaderMap::with_capacity(client.len() + 3);
 
@@ -124,15 +133,27 @@ pub fn upstream_request_headers(client: &HeaderMap, bearer: &str) -> HeaderMap {
 
     // A key with a stray newline would be rejected by `HeaderValue`; treat that
     // as "no auth injected" rather than panicking on a malformed key.
-    if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {bearer}")) {
-        v.set_sensitive(true); // keeps it out of hyper/tracing debug output
-        out.insert(AUTHORIZATION, v);
+    let credential = match auth {
+        UpstreamAuth::OpenRouter | UpstreamAuth::DeepSeekOpenAi => {
+            HeaderValue::from_str(&format!("Bearer {secret}"))
+                .ok()
+                .map(|value| (AUTHORIZATION, value))
+        }
+        UpstreamAuth::DeepSeekAnthropic => HeaderValue::from_str(secret)
+            .ok()
+            .map(|value| (X_API_KEY, value)),
+    };
+    if let Some((name, mut value)) = credential {
+        value.set_sensitive(true); // keeps it out of hyper/tracing debug output
+        out.insert(name, value);
     }
 
-    out.entry(REFERER)
-        .or_insert_with(|| HeaderValue::from_static("http://localhost"));
-    out.entry(TITLE)
-        .or_insert_with(|| HeaderValue::from_static("Keypool"));
+    if auth == UpstreamAuth::OpenRouter {
+        out.entry(REFERER)
+            .or_insert_with(|| HeaderValue::from_static("http://localhost"));
+        out.entry(TITLE)
+            .or_insert_with(|| HeaderValue::from_static("Keypool"));
+    }
 
     out
 }
@@ -188,6 +209,7 @@ mod tests {
                 ("api-key", "azure-leaked"),
             ]),
             "sk-or-v1-real",
+            UpstreamAuth::OpenRouter,
         );
         assert_eq!(out.get(AUTHORIZATION).unwrap(), "Bearer sk-or-v1-real");
         assert!(out.get("x-api-key").is_none());
@@ -236,6 +258,7 @@ mod tests {
                 ("proxy-connection", "keep-alive"),
             ]),
             "k",
+            UpstreamAuth::OpenRouter,
         );
         for name in [
             "host",
@@ -262,6 +285,7 @@ mod tests {
                 ("x-custom", "keep me"),
             ]),
             "k",
+            UpstreamAuth::OpenRouter,
         );
         assert_eq!(out.get("content-type").unwrap(), "application/json");
         assert_eq!(out.get("accept").unwrap(), "text/event-stream");
@@ -273,18 +297,43 @@ mod tests {
         let out = upstream_request_headers(
             &hm(&[("connection", "close, x-hop-scoped"), ("x-hop-scoped", "n")]),
             "k",
+            UpstreamAuth::OpenRouter,
         );
         assert!(out.get("x-hop-scoped").is_none());
     }
 
     #[test]
     fn injects_ranking_headers_but_does_not_override_the_client() {
-        let injected = upstream_request_headers(&hm(&[]), "k");
+        let injected = upstream_request_headers(&hm(&[]), "k", UpstreamAuth::OpenRouter);
         assert_eq!(injected.get("http-referer").unwrap(), "http://localhost");
         assert_eq!(injected.get("x-title").unwrap(), "Keypool");
 
-        let kept = upstream_request_headers(&hm(&[("x-title", "my-app")]), "k");
+        let kept =
+            upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", UpstreamAuth::OpenRouter);
         assert_eq!(kept.get("x-title").unwrap(), "my-app");
+    }
+
+    #[test]
+    fn deepseek_auth_is_route_specific_and_has_no_openrouter_attribution() {
+        let openai = upstream_request_headers(
+            &hm(&[("authorization", "Bearer client"), ("x-title", "client")]),
+            "sk-deepseek",
+            UpstreamAuth::DeepSeekOpenAi,
+        );
+        assert_eq!(openai.get(AUTHORIZATION).unwrap(), "Bearer sk-deepseek");
+        assert!(openai.get("x-api-key").is_none());
+        assert!(openai.get("http-referer").is_none());
+        assert_eq!(openai.get("x-title").unwrap(), "client");
+
+        let anthropic = upstream_request_headers(
+            &hm(&[("authorization", "Bearer client"), ("x-api-key", "client")]),
+            "sk-deepseek",
+            UpstreamAuth::DeepSeekAnthropic,
+        );
+        assert!(anthropic.get(AUTHORIZATION).is_none());
+        assert_eq!(anthropic.get("x-api-key").unwrap(), "sk-deepseek");
+        assert!(anthropic.get("http-referer").is_none());
+        assert!(anthropic.get("x-title").is_none());
     }
 
     #[test]
