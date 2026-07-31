@@ -264,7 +264,7 @@
     },
     "rotation": {
       "label": "Rotation strategy",
-      "help": "How the next key is chosen for each request. Round-robin cycles evenly through every active key; it is the only strategy in v1.",
+      "help": "Regular requests use LRU rotation. Claude requests prefer the verified key with the highest balance, using LRU only to break ties.",
       "roundRobin": "Round robin"
     },
     "retryMax": {

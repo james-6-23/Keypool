@@ -191,8 +191,10 @@ export ANTHROPIC_API_KEY=""
 3. `creditsRemaining > 5`。
 
 `creditsRemaining === null`、恰好等于 5、Claude 未检测或检测不可用的 key 都不得作为
-回退。符合条件的 key 内部仍按原来的 LRU 顺序轮转；全部耗尽就按既有 `noKeys`/
-真实上游响应规则结束。非 Claude 模型不受这两个额外字段影响，继续使用全局池。
+回退。符合条件的 key 按 `creditsRemaining` **从高到低**调度；额度相同才按原来的 LRU
+顺序打破并列。某次尝试失败并进入重试时，排除已尝试 key 后继续选择下一高额度；全部
+耗尽就按既有 `noKeys`/真实上游响应规则结束。非 Claude 模型不受这个优先级影响，继续
+使用全局池的 LRU 轮转。
 
 ### 2.2 状态码 → 动作
 

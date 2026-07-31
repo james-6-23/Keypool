@@ -578,8 +578,9 @@ impl Store {
     }
 }
 
-/// The database-backed [`KeySource`]: round-robin over the live pool, with
-/// CONTRACT.md §2.2's verdicts written back through [`KeySource::report`].
+/// The database-backed [`KeySource`]: LRU rotation over the live pool, with a
+/// highest-balance override for Claude requests and CONTRACT.md §2.2's
+/// verdicts written back through [`KeySource::report`].
 ///
 /// Rotation is least-recently-used rather than a counter: `ORDER BY
 /// last_used_at NULLS FIRST` spreads load without keeping any state in memory,
@@ -588,8 +589,10 @@ impl Store {
 /// imported batch gets exercised straight away.
 ///
 /// Claude requests add two hard gates from the persisted probe snapshot:
-/// `claude_usable = true` and `credits_remaining > 5`. Unknown, failed, and
-/// exactly-five-dollar rows do not fall back into a Claude request.
+/// `claude_usable = true` and `credits_remaining > 5`. Eligible keys are
+/// ordered by remaining credits descending; equal balances retain the normal
+/// LRU/row-order tie-breaker. Unknown, failed, and exactly-five-dollar rows do
+/// not fall back into a Claude request.
 pub struct DbKeySource {
     store: Store,
 }
@@ -628,12 +631,21 @@ impl DbKeySource {
             format!("AND id NOT IN ({list})")
         };
 
+        let order_clause = match selection {
+            KeySelection::Claude => {
+                "credits_remaining DESC, last_used_at IS NOT NULL, last_used_at, rowid"
+            }
+            KeySelection::General | KeySelection::DeepSeek => {
+                "last_used_at IS NOT NULL, last_used_at, rowid"
+            }
+        };
+
         let sql = format!(
             "SELECT id, secret FROM keys \
              WHERE (status = 'active' OR (status = 'cooling' AND cooldown_until <= ?1)) \
              AND provider = ?2 \
              {capability_clause} {placeholders} \
-             ORDER BY last_used_at IS NOT NULL, last_used_at, rowid LIMIT 1"
+             ORDER BY {order_clause} LIMIT 1"
         );
 
         let minimum_credits = CLAUDE_MIN_REMAINING_CREDITS;
@@ -951,6 +963,54 @@ mod tests {
             src.next_for(&[r.added[2].clone()], KeySelection::Claude)
                 .is_none(),
             "exactly $5, unavailable, and untested keys must not be fallback candidates"
+        );
+    }
+
+    #[test]
+    fn claude_selection_prioritizes_balance_and_uses_lru_only_for_ties() {
+        let s = store();
+        let r = s
+            .keys_add_bulk(
+                "sk-or-v1-claude-first\n\
+                 sk-or-v1-claude-second\n\
+                 sk-or-v1-claude-highest",
+            )
+            .unwrap();
+        let model = "anthropic/claude-haiku-4.5";
+
+        for id in &r.added {
+            s.keys_set_credits(id, 100.0, 50.0, 50.0).unwrap();
+            s.keys_set_claude_status(id, model, true, None).unwrap();
+        }
+        s.keys_set_credits(&r.added[2], 100.0, 40.0, 60.0).unwrap();
+        s.record_key_usage(&r.added[2], 0).unwrap();
+
+        let src = DbKeySource::new(s.clone());
+        assert_eq!(
+            src.next_for(&[], KeySelection::Claude)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(r.added[2].as_str()),
+            "a higher balance must beat a never-used lower-balance key"
+        );
+        assert_eq!(
+            src.next_for(&[r.added[2].clone()], KeySelection::Claude)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(r.added[0].as_str()),
+            "equal balances retain the existing row/LRU tie-breaker"
+        );
+
+        s.record_key_usage(&r.added[0], 0).unwrap();
+        assert_eq!(
+            src.next_for(&[r.added[2].clone()], KeySelection::Claude)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(r.added[1].as_str()),
+            "the never-used equal-balance key should win the LRU tie"
         );
     }
 

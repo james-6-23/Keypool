@@ -8,7 +8,8 @@
 Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余额；DeepSeek 官方接口
 只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
 OpenRouter Key 还会独立显示所选 Claude 模型是否可用；DeepSeek 直连 Key 不执行这项
-付费探测。
+付费探测。Claude 请求只进入检测通过且余额大于 $5 的 OpenRouter Key，并优先调度
+余额最高者；余额相同才按 LRU 轮转。
 
 同时服务 OpenAI 与 Anthropic 两种客户端，**不做协议转换**：
 

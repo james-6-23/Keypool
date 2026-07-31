@@ -75,7 +75,7 @@ async fn a_429_rotates_to_the_next_key_and_succeeds() {
 }
 
 #[tokio::test]
-async fn claude_requests_rotate_only_through_verified_keys_above_five_credits() {
+async fn claude_requests_try_verified_keys_from_highest_to_lowest_balance() {
     let mock = MockUpstream::start(Behavior::Sequence(vec![
         json(429),
         json(429),
@@ -134,15 +134,17 @@ async fn claude_requests_rotate_only_through_verified_keys_above_five_credits() 
     );
     assert_eq!(
         requests[0].header("authorization"),
-        Some(format!("Bearer {}", secrets[2]).as_str())
+        Some(format!("Bearer {}", secrets[3]).as_str()),
+        "the highest-balance eligible Claude key must be tried first"
     );
     assert_eq!(
         requests[1].header("authorization"),
-        Some(format!("Bearer {}", secrets[3]).as_str())
+        Some(format!("Bearer {}", secrets[2]).as_str()),
+        "retry must continue with the next-highest eligible balance"
     );
 
     let log = &logs(&store)[0];
-    assert_eq!(log.attempted_key_ids, vec![ids[2].clone(), ids[3].clone()]);
+    assert_eq!(log.attempted_key_ids, vec![ids[3].clone(), ids[2].clone()]);
 }
 
 #[tokio::test]

@@ -263,7 +263,7 @@
     },
     "rotation": {
       "label": "轮换策略",
-      "help": "每个请求如何挑选下一个 key。轮询会均匀地依次使用每个可用 key —— v1 只有这一种策略。",
+      "help": "普通请求按 LRU 轮询可用 key；Claude 请求会优先选择检测通过且余额最高的 key，余额相同再按 LRU。",
       "roundRobin": "轮询"
     },
     "retryMax": {
