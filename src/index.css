@@ -181,6 +181,92 @@
     -webkit-app-region: no-drag;
     app-region: no-drag;
   }
+
+  /* Segmented control used by connection guide tabs */
+  .seg-track {
+    @apply inline-flex items-center gap-0.5 rounded-full border border-border/60 bg-muted/55 p-0.5;
+  }
+
+  .seg-item {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-muted-foreground transition-all duration-150 ease-apple;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+  }
+
+  .seg-item[data-active='true'] {
+    @apply bg-card text-foreground shadow-soft;
+  }
+
+  /* Terminal-style code panel for copy-paste client config */
+  .terminal-block {
+    @apply overflow-hidden rounded-xl border border-black/10 dark:border-white/10;
+    background:
+      radial-gradient(
+        120% 80% at 0% 0%,
+        hsl(211 80% 50% / 0.08),
+        transparent 55%
+      ),
+      linear-gradient(180deg, hsl(240 12% 12%), hsl(240 14% 8%));
+    box-shadow: var(--shadow-sm);
+  }
+
+  .terminal-block pre {
+    @apply overflow-x-auto px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-zinc-100;
+    margin: 0;
+  }
+
+  .dark .terminal-block {
+    background:
+      radial-gradient(
+        120% 80% at 0% 0%,
+        hsl(211 80% 55% / 0.12),
+        transparent 55%
+      ),
+      linear-gradient(180deg, hsl(240 8% 14%), hsl(240 10% 9%));
+  }
+
+  /* Chart-ish bars on Usage — thicker than the old 1.5px hairline */
+  .usage-bar-track {
+    @apply h-2 w-full overflow-hidden rounded-full bg-muted/90;
+  }
+
+  .usage-bar-fill {
+    @apply h-full rounded-full transition-[width] duration-300 ease-apple;
+    background: linear-gradient(
+      90deg,
+      hsl(var(--primary) / 0.55),
+      hsl(var(--primary) / 0.92)
+    );
+  }
+
+  /* Keys table — remaining balance ratio under the amount */
+  .credit-bar-track {
+    @apply h-1 w-[3.75rem] max-w-full overflow-hidden rounded-full bg-muted;
+  }
+
+  .credit-bar-fill {
+    @apply block h-full rounded-full transition-[width] duration-300 ease-apple;
+    background: linear-gradient(
+      90deg,
+      hsl(var(--status-active) / 0.55),
+      hsl(var(--status-active) / 0.95)
+    );
+  }
+
+  .credit-bar-fill--low {
+    background: linear-gradient(
+      90deg,
+      hsl(var(--status-cooling) / 0.55),
+      hsl(var(--status-cooling) / 0.95)
+    );
+  }
+
+  .credit-bar-fill--dead {
+    background: linear-gradient(
+      90deg,
+      hsl(var(--status-dead) / 0.55),
+      hsl(var(--status-dead) / 0.95)
+    );
+  }
 }
 
 @layer utilities {

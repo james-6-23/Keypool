@@ -19,7 +19,11 @@
     "langZh": "Chinese",
     "langEn": "English",
     "loadingScreen": "Loading view…",
-    "keysProbeProgress": "Keys — checking {{completed}}/{{total}}"
+    "keysProbeProgress": "Keys — checking {{completed}}/{{total}}",
+    "proxyStatusAria": "Proxy status",
+    "proxyRunningPort": "Running · :{{port}}",
+    "proxyStoppedPort": "Stopped · :{{port}}",
+    "proxyErrorPort": "Error · :{{port}}"
   },
   "tasks": {
     "title": "Background tasks",
@@ -107,7 +111,9 @@
     "reset": "Reset",
     "listSeparator": ", ",
     "none": "—",
-    "close": "Close"
+    "close": "Close",
+    "loading": "Loading…",
+    "loadFailed": "Could not load data"
   },
   "providers": {
     "openRouter": "OpenRouter",
@@ -168,7 +174,11 @@
       "30d": "Last 30 days"
     },
     "inRange": "{{formatted}} requests in range",
-    "empty": "No requests in this range.",
+    "loading": "Loading usage…",
+    "empty": "No requests in this range",
+    "emptyHint": "Start the proxy and send traffic through Keypool. Request counts and breakdowns will show up here.",
+    "loadFailed": "Could not load usage",
+    "moreKeys": "+{{count}} more keys",
     "stat": {
       "requests": "Requests",
       "tokens": "Tokens",
@@ -177,7 +187,8 @@
       "inRange": "in range",
       "total": "{{formatted}} total",
       "failed": "{{count}} failed",
-      "distinct": "distinct in range"
+      "distinct": "distinct in range",
+      "tokensPending": "token totals not yet collected"
     },
     "byKey": "By key",
     "byModel": "By model",
@@ -329,32 +340,38 @@
     },
     "connection": {
       "title": "Connect a client",
-      "subtitle": "Copy the configuration for your client. The access key goes to the clipboard and is never shown here.",
+      "subtitle": "Pick a pool and client, then copy the shell exports. The access key is written to the clipboard and never shown in the snippet below.",
       "settings": "Manage access key",
       "copy": "Copy config",
       "proxyRunning": "Proxy is running",
       "proxyStopped": "Start the proxy first",
       "localOnly": "Local-only access; no proxy access key is set",
       "proxyKey": "Proxy access key enabled: {{key}}",
+      "providerAria": "Key pool for client config",
+      "clientAria": "Client type",
+      "clientClaude": "Claude Code",
+      "clientOpenai": "Codex",
+      "baseLabel": "Base URL",
+      "snippetLabel": "Shell exports",
       "claude": {
         "title": "OpenRouter · Claude Code",
-        "help": "The root Base URL routes Claude Code through the OpenRouter key pool.",
+        "help": "Point Claude Code at the root Base URL so it rides the OpenRouter key pool.",
         "copied": "Claude Code configuration copied"
       },
       "openai": {
-        "title": "OpenRouter · OpenAI clients",
-        "help": "Use the /v1 Base URL to route through the OpenRouter key pool.",
-        "copied": "OpenAI client configuration copied"
+        "title": "OpenRouter · Codex",
+        "help": "Use the /v1 Base URL so Codex (and other OpenAI-format tools) route through the OpenRouter key pool.",
+        "copied": "Codex configuration copied"
       },
       "deepseekClaude": {
         "title": "DeepSeek · Claude Code",
-        "help": "Use the /deepseek Base URL to route Anthropic-format requests through the direct DeepSeek key pool.",
+        "help": "Use the /deepseek Base URL for Anthropic-format clients on the direct DeepSeek key pool.",
         "copied": "DeepSeek Claude Code configuration copied"
       },
       "deepseekOpenai": {
-        "title": "DeepSeek · OpenAI clients",
-        "help": "Use the /deepseek/v1 Base URL to route OpenAI-format requests through the direct DeepSeek key pool.",
-        "copied": "DeepSeek OpenAI client configuration copied"
+        "title": "DeepSeek · Codex",
+        "help": "Use the /deepseek/v1 Base URL so Codex hits DeepSeek’s Responses API through the direct DeepSeek key pool.",
+        "copied": "DeepSeek Codex configuration copied"
       }
     },
     "attention": {
@@ -409,8 +426,10 @@
     },
     "recent": "Recent requests",
     "liveCount": "live · {{count}} since this screen opened",
-    "waiting": "Waiting for traffic. Point a client at the base URL above.",
+    "waiting": "Waiting for traffic",
+    "waitingHint": "Point a client at the base URL above. Live requests will appear here.",
     "stoppedIdle": "Server is stopped, so nothing is being proxied.",
+    "down": "Proxy is not accepting connections",
     "inFlight": "in flight",
     "inFlightTitle": "Response head received, body still streaming",
     "banner": {
@@ -420,7 +439,7 @@
       },
       "notRouted": {
         "title": "Requests are hitting paths this proxy does not serve",
-        "detail": "{{count}} of the last {{total}} were turned away before any key was used — {{paths}}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and OpenAI clients append their own."
+        "detail": "{{count}} of the last {{total}} were turned away before any key was used — {{paths}}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and Codex append their own."
       },
       "noKeys": {
         "title": "Requests are being rejected — no usable keys",
@@ -452,7 +471,8 @@
     "allEndpoints": "All endpoints",
     "errorsOnly": "Errors only",
     "loading": "Loading logs…",
-    "empty": "No requests match these filters.",
+    "empty": "No requests match these filters",
+    "emptyHint": "Widen the filters, or send traffic through the proxy to start building a history.",
     "totalRequests": "{{total}} requests",
     "newSince": "{{count}} new — refresh",
     "range": "{{range}} of {{total}}",

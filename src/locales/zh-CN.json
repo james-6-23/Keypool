@@ -19,7 +19,11 @@
     "langZh": "中文",
     "langEn": "English",
     "loadingScreen": "正在加载页面…",
-    "keysProbeProgress": "密钥检测中 {{completed}}/{{total}}"
+    "keysProbeProgress": "密钥检测中 {{completed}}/{{total}}",
+    "proxyStatusAria": "代理状态",
+    "proxyRunningPort": "运行中 · :{{port}}",
+    "proxyStoppedPort": "已停止 · :{{port}}",
+    "proxyErrorPort": "异常 · :{{port}}"
   },
   "tasks": {
     "title": "后台任务",
@@ -107,7 +111,9 @@
     "reset": "重置",
     "listSeparator": "、",
     "none": "—",
-    "close": "关闭"
+    "close": "关闭",
+    "loading": "加载中…",
+    "loadFailed": "无法加载数据"
   },
   "providers": {
     "openRouter": "OpenRouter",
@@ -167,7 +173,11 @@
       "30d": "最近 30 天"
     },
     "inRange": "范围内 {{formatted}} 次请求",
-    "empty": "这个时间范围内没有请求。",
+    "loading": "正在加载用量…",
+    "empty": "这个时间范围内没有请求",
+    "emptyHint": "启动代理并让流量经过 Keypool 后，这里会出现请求数与明细。",
+    "loadFailed": "无法加载用量",
+    "moreKeys": "还有 {{count}} 个 key",
     "stat": {
       "requests": "请求数",
       "tokens": "Token",
@@ -176,7 +186,8 @@
       "inRange": "范围内",
       "total": "共 {{formatted}}",
       "failed": "{{count}} 次失败",
-      "distinct": "范围内去重"
+      "distinct": "范围内去重",
+      "tokensPending": "尚未采集 token 总量"
     },
     "byKey": "按 key 统计",
     "byModel": "按模型统计",
@@ -328,32 +339,38 @@
     },
     "connection": {
       "title": "连接客户端",
-      "subtitle": "复制与你使用的客户端匹配的配置；访问密钥会写入剪贴板，不会显示在页面上。",
+      "subtitle": "先选 Key 池和客户端，再复制 shell 导出配置。访问密钥会写入剪贴板，不会显示在下方代码块中。",
       "settings": "管理访问密钥",
       "copy": "复制配置",
       "proxyRunning": "代理正在运行",
       "proxyStopped": "请先启动代理",
       "localOnly": "仅本机访问，未启用代理访问密钥",
       "proxyKey": "已启用访问密钥 {{key}}",
+      "providerAria": "客户端配置所用的 Key 池",
+      "clientAria": "客户端类型",
+      "clientClaude": "Claude Code",
+      "clientOpenai": "Codex",
+      "baseLabel": "Base URL",
+      "snippetLabel": "Shell 导出",
       "claude": {
         "title": "OpenRouter · Claude Code",
-        "help": "使用根 Base URL，让 Claude Code 走 OpenRouter Key 池。",
+        "help": "把 Claude Code 指到根 Base URL，请求会走 OpenRouter Key 池。",
         "copied": "Claude Code 配置已复制"
       },
       "openai": {
-        "title": "OpenRouter · OpenAI 客户端",
-        "help": "使用 /v1 Base URL，让 OpenAI 格式请求走 OpenRouter Key 池。",
-        "copied": "OpenAI 客户端配置已复制"
+        "title": "OpenRouter · Codex",
+        "help": "使用 /v1 Base URL，让 Codex（及其他 OpenAI 格式工具）走 OpenRouter Key 池。",
+        "copied": "Codex 配置已复制"
       },
       "deepseekClaude": {
         "title": "DeepSeek · Claude Code",
-        "help": "使用 /deepseek Base URL，让 Anthropic 格式请求走 DeepSeek 官方 Key 池。",
+        "help": "使用 /deepseek Base URL，让 Anthropic 格式客户端走 DeepSeek 官方 Key 池。",
         "copied": "DeepSeek Claude Code 配置已复制"
       },
       "deepseekOpenai": {
-        "title": "DeepSeek · OpenAI 客户端",
-        "help": "使用 /deepseek/v1 Base URL，让 OpenAI 格式请求走 DeepSeek 官方 Key 池。",
-        "copied": "DeepSeek OpenAI 客户端配置已复制"
+        "title": "DeepSeek · Codex",
+        "help": "使用 /deepseek/v1 Base URL，让 Codex 经 DeepSeek Responses API 走官方 Key 池。",
+        "copied": "DeepSeek Codex 配置已复制"
       }
     },
     "attention": {
@@ -408,8 +425,10 @@
     },
     "recent": "最近的请求",
     "liveCount": "实时 · 打开此页后共 {{count}} 条",
-    "waiting": "等待流量。把客户端指向上面那个 base URL。",
+    "waiting": "等待流量",
+    "waitingHint": "把客户端指向上面的 base URL，实时请求会出现在这里。",
     "stoppedIdle": "服务已停止，当前没有任何请求在被代理。",
+    "down": "代理当前不接受连接",
     "inFlight": "进行中",
     "inFlightTitle": "响应头已到达，响应体还在传输",
     "banner": {
@@ -419,7 +438,7 @@
       },
       "notRouted": {
         "title": "有请求打在了本代理不服务的路径上",
-        "detail": "最近 {{total}} 条里有 {{count}} 条在动用任何 key 之前就被打回了 —— {{paths}}。这是客户端 base URL 配错，不是 key 或上游的问题：把客户端指向上面那个 base URL，不要多加路径段 —— Claude Code 和 OpenAI 客户端会自己补。"
+        "detail": "最近 {{total}} 条里有 {{count}} 条在动用任何 key 之前就被打回了 —— {{paths}}。这是客户端 base URL 配错，不是 key 或上游的问题：把客户端指向上面那个 base URL，不要多加路径段 —— Claude Code 和 Codex 会自己补。"
       },
       "noKeys": {
         "title": "请求正在被拒绝 —— 没有可用的 key",
@@ -451,7 +470,8 @@
     "allEndpoints": "全部路径",
     "errorsOnly": "只看错误",
     "loading": "正在加载日志…",
-    "empty": "没有符合这些筛选条件的请求。",
+    "empty": "没有符合这些筛选条件的请求",
+    "emptyHint": "放宽筛选条件，或先让代理收到流量以积累历史。",
     "totalRequests": "共 {{total}} 条请求",
     "newSince": "{{count}} 条新记录 —— 点击刷新",
     "range": "{{range}} / 共 {{total}}",

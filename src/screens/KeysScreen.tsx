@@ -58,7 +58,8 @@ import type { KeyListViewIntent, KeyProviderFilter } from '@/lib/keyListView';
 import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
 import type { ApiKey, KeyStatus } from '@/lib/ipc';
 
-const ROW_HEIGHT = 40;
+/** Room for the remaining-balance mini bar under the amount. */
+const ROW_HEIGHT = 46;
 const PAGE_SIZE = 50;
 
 const STATUS_FILTERS = [
@@ -172,9 +173,8 @@ function matchesQuickView(
 
 /** Column widths shared by the header and the virtualized rows. */
 const COLS_WITH_CLAUDE =
-  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_4.25rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
-const DEEPSEEK_COLS =
-  'grid grid-cols-[2rem_minmax(11rem,1.3fr)_7rem_6rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
+  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_5.5rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';const DEEPSEEK_COLS =
+  'grid grid-cols-[2rem_minmax(11rem,1.3fr)_7rem_6.5rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
 
 function compareNullableNumber(
   a: number | null,
@@ -1206,6 +1206,17 @@ export function KeysScreen({
 
                   <CreditsCell
                     value={balance.value}
+                    total={
+                      // Ratio only when remaining and total share the same
+                      // primary currency snapshot (OpenRouter USD). Multi-
+                      // currency DeepSeek remaining has no matching total.
+                      key.creditsTotal !== null &&
+                      (balance.currency === null ||
+                        key.creditsCurrency === null ||
+                        balance.currency === key.creditsCurrency)
+                        ? key.creditsTotal
+                        : null
+                    }
                     emphasize
                     lowThreshold={key.provider === 'openRouter'}
                     currency={balance.currency}
@@ -1438,6 +1449,7 @@ function ClaudeStatusCell({
 /** Provider balance cell — null until the key has been probed. */
 function CreditsCell({
   value,
+  total = null,
   emphasize = false,
   lowThreshold = false,
   currency = null,
@@ -1446,6 +1458,8 @@ function CreditsCell({
   attemptedAt = null,
 }: {
   value: number | null;
+  /** When set with a positive total, draws remaining/total under the amount. */
+  total?: number | null;
   emphasize?: boolean;
   lowThreshold?: boolean;
   currency?: string | null;
@@ -1494,11 +1508,22 @@ function CreditsCell({
             ? `${value.toFixed(2)} ${currency}`
             : value.toFixed(2);
 
+  const ratio =
+    emphasize &&
+    value !== null &&
+    total !== null &&
+    Number.isFinite(total) &&
+    total > 0
+      ? Math.min(1, Math.max(0, value / total))
+      : null;
+  const barPct =
+    ratio === null ? null : Math.max(ratio > 0 ? 4 : 0, Math.round(ratio * 100));
+
   return (
     <span
       aria-label={failureHelp ?? undefined}
       className={cn(
-        'inline-flex items-center justify-end gap-1 tabular text-right font-medium',
+        'inline-flex min-w-0 flex-col items-end gap-0.5 tabular text-right font-medium',
         empty && 'text-status-dead',
         low && 'text-status-cooling',
         failureHelp === null &&
@@ -1511,9 +1536,37 @@ function CreditsCell({
       )}
       title={title}
     >
-      {formattedValue}
-      {failureHelp !== null && (
-        <CircleAlert className="h-3 w-3 shrink-0" aria-hidden />
+      <span className="inline-flex items-center justify-end gap-1">
+        {formattedValue}
+        {failureHelp !== null && (
+          <CircleAlert className="h-3 w-3 shrink-0" aria-hidden />
+        )}
+      </span>
+      {barPct !== null && (
+        <span
+          className="credit-bar-track"
+          aria-hidden
+          title={
+            total !== null && value !== null
+              ? `${formattedValue} / ${
+                  currency === 'USD'
+                    ? `$${total.toFixed(2)}`
+                    : currency === 'CNY'
+                      ? `¥${total.toFixed(2)}`
+                      : total.toFixed(2)
+                }`
+              : undefined
+          }
+        >
+          <span
+            className={cn(
+              'credit-bar-fill',
+              empty && 'credit-bar-fill--dead',
+              low && 'credit-bar-fill--low',
+            )}
+            style={{ width: `${barPct}%` }}
+          />
+        </span>
       )}
     </span>
   );

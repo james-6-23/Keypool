@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Claude } from '@lobehub/icons';
+import { useMemo, useState } from 'react';
+import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -8,9 +8,11 @@ import {
   Square,
   Copy,
   Loader2,
+  Radio,
   SignpostBig,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/EmptyState';
 import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import {
   useKeys,
@@ -24,6 +26,24 @@ import { useTranslation } from '@/lib/i18n';
 import { isClaudeRoutable, persistedClaudeProbeState } from '@/lib/keyHealth';
 import type { KeyListView } from '@/lib/keyListView';
 import type { ApiKey, ErrorKind, KeyStatus } from '@/lib/ipc';
+
+type ConnectionProvider = 'openRouter' | 'deepSeek';
+type ConnectionClient = 'claude' | 'openai';
+type ConnectionProfile =
+  | 'claude'
+  | 'openai'
+  | 'deepseekClaude'
+  | 'deepseekOpenai';
+
+function connectionProfile(
+  provider: ConnectionProvider,
+  client: ConnectionClient,
+): ConnectionProfile {
+  if (provider === 'openRouter') {
+    return client === 'claude' ? 'claude' : 'openai';
+  }
+  return client === 'claude' ? 'deepseekClaude' : 'deepseekOpenai';
+}
 
 function Metric({
   testId,
@@ -46,6 +66,18 @@ function Metric({
 }) {
   const content = (
     <>
+      <span
+        aria-hidden
+        className={cn(
+          'absolute bottom-2.5 left-0 top-2.5 w-0.5 rounded-full',
+          tone === 'active' && 'bg-status-active',
+          tone === 'cooling' && 'bg-status-cooling',
+          tone === 'dead' && 'bg-status-dead',
+          tone === 'disabled' && 'bg-status-disabled/70',
+          tone === 'primary' && 'bg-primary',
+          tone === undefined && 'bg-border',
+        )}
+      />
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
         {icon}
         {label}
@@ -80,7 +112,7 @@ function Metric({
   );
 
   const className = cn(
-    'flex min-w-[8.75rem] flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5',
+    'relative flex min-w-[8.75rem] flex-1 flex-col gap-1.5 px-4 py-3.5 pl-5 first:pl-5 last:pr-5',
     onClick !== undefined &&
       'text-left transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
   );
@@ -194,6 +226,9 @@ export function DashboardScreen({
   const settings = useSettings();
   const toggle = useServerToggle();
   const recent = useRecentRequests(40);
+  const [connProvider, setConnProvider] =
+    useState<ConnectionProvider>('openRouter');
+  const [connClient, setConnClient] = useState<ConnectionClient>('claude');
 
   const counts = useMemo(() => {
     if (keys.data === undefined || settings.data === undefined) return null;
@@ -452,6 +487,22 @@ export function DashboardScreen({
     };
   };
 
+  const connProfile = connectionProfile(connProvider, connClient);
+  const connBaseUrl =
+    connProfile === 'claude'
+      ? baseUrl
+      : connProfile === 'openai'
+        ? `${baseUrl}/v1`
+        : connProfile === 'deepseekClaude'
+          ? `${baseUrl}/deepseek`
+          : `${baseUrl}/deepseek/v1`;
+  const connSnippet = {
+    claude: claudeCodeConfig,
+    openai: openAiConfig,
+    deepseekClaude: deepSeekClaudeConfig,
+    deepseekOpenai: deepSeekOpenAiConfig,
+  }[connProfile];
+
   return (
     <div className="page-shell">
       <div className="page-inner">
@@ -462,7 +513,7 @@ export function DashboardScreen({
               ? t('dashboard.up', {
                   uptime: formatUptime(status.data?.uptimeSecs ?? 0),
                 })
-              : 'proxy is not accepting connections'}
+              : t('dashboard.down')}
           </p>
         </header>
 
@@ -604,97 +655,112 @@ export function DashboardScreen({
               </Button>
             </div>
 
-            <div className="grid divide-y divide-border/45 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-              <div className="px-5 py-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-[13px] font-medium">
-                    {t('dashboard.connection.claude.title')}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => copyClientConfig('claude')}
-                  >
-                    <Copy className="h-3 w-3" />
-                    {t('dashboard.connection.copy')}
-                  </Button>
+            <div className="space-y-4 px-5 py-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="seg-track"
+                  role="tablist"
+                  aria-label={t('dashboard.connection.providerAria')}
+                >
+                  {(
+                    [
+                      {
+                        id: 'openRouter' as const,
+                        label: t('providers.openRouter'),
+                        icon: <OpenRouter size={13} />,
+                      },
+                      {
+                        id: 'deepSeek' as const,
+                        label: t('providers.deepSeek'),
+                        icon: <DeepSeek.Color size={13} />,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={connProvider === item.id}
+                      data-active={connProvider === item.id}
+                      className="seg-item"
+                      onClick={() => setConnProvider(item.id)}
+                    >
+                      <span className="flex h-3.5 w-3.5 items-center justify-center">
+                        {item.icon}
+                      </span>
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {t('dashboard.connection.claude.help')}
-                </p>
-                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
-                  {baseUrl}
+                <div
+                  className="seg-track"
+                  role="tablist"
+                  aria-label={t('dashboard.connection.clientAria')}
+                >
+                  {(
+                    [
+                      {
+                        id: 'claude' as const,
+                        label: t('dashboard.connection.clientClaude'),
+                      },
+                      {
+                        id: 'openai' as const,
+                        label: t('dashboard.connection.clientOpenai'),
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={connClient === item.id}
+                      data-active={connClient === item.id}
+                      className="seg-item"
+                      onClick={() => setConnClient(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium">
+                    {t(`dashboard.connection.${connProfile}.title`)}
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {t(`dashboard.connection.${connProfile}.help`)}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="shrink-0"
+                  onClick={() => copyClientConfig(connProfile)}
+                >
+                  <Copy className="h-3 w-3" />
+                  {t('dashboard.connection.copy')}
+                </Button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-2xs font-medium uppercase tracking-[0.04em] text-muted-foreground">
+                  {t('dashboard.connection.baseLabel')}
+                </div>
+                <code className="block truncate rounded-lg bg-muted/75 px-2.5 py-1.5 font-mono text-[12px] text-foreground/85">
+                  {connBaseUrl}
                 </code>
               </div>
 
-              <div className="px-5 py-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-[13px] font-medium">
-                    {t('dashboard.connection.openai.title')}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => copyClientConfig('openai')}
-                  >
-                    <Copy className="h-3 w-3" />
-                    {t('dashboard.connection.copy')}
-                  </Button>
+              <div className="space-y-2">
+                <div className="text-2xs font-medium uppercase tracking-[0.04em] text-muted-foreground">
+                  {t('dashboard.connection.snippetLabel')}
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {t('dashboard.connection.openai.help')}
-                </p>
-                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
-                  {baseUrl}/v1
-                </code>
-              </div>
-
-              <div className="border-t border-border/45 px-5 py-4 sm:col-span-1">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-[13px] font-medium">
-                    {t('dashboard.connection.deepseekClaude.title')}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => copyClientConfig('deepseekClaude')}
-                  >
-                    <Copy className="h-3 w-3" />
-                    {t('dashboard.connection.copy')}
-                  </Button>
+                <div className="terminal-block">
+                  <pre>{connSnippet}</pre>
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {t('dashboard.connection.deepseekClaude.help')}
-                </p>
-                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
-                  {baseUrl}/deepseek
-                </code>
-              </div>
-
-              <div className="border-t border-border/45 px-5 py-4 sm:col-span-1">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-[13px] font-medium">
-                    {t('dashboard.connection.deepseekOpenai.title')}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => copyClientConfig('deepseekOpenai')}
-                  >
-                    <Copy className="h-3 w-3" />
-                    {t('dashboard.connection.copy')}
-                  </Button>
-                </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {t('dashboard.connection.deepseekOpenai.help')}
-                </p>
-                <code className="mt-3 block truncate rounded-lg bg-muted/75 px-2 py-1.5 font-mono text-2xs text-foreground/80">
-                  {baseUrl}/deepseek/v1
-                </code>
               </div>
             </div>
 
@@ -873,9 +939,14 @@ export function DashboardScreen({
           </div>
 
           {recent.length === 0 ? (
-            <div className="px-5 py-10 text-center text-[13px] leading-relaxed text-muted-foreground">
-              {running ? t('dashboard.waiting') : t('dashboard.stoppedIdle')}
-            </div>
+            <EmptyState
+              compact
+              icon={<Radio className="h-5 w-5" strokeWidth={1.75} />}
+              title={
+                running ? t('dashboard.waiting') : t('dashboard.stoppedIdle')
+              }
+              description={running ? t('dashboard.waitingHint') : undefined}
+            />
           ) : (
             <div className="max-h-[22rem] overflow-y-auto">
               <table className="w-full text-[12.5px]">

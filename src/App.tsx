@@ -35,7 +35,7 @@ import { setLanguage, useTranslation } from '@/lib/i18n';
 import { useTheme } from '@/hooks/useTheme';
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
-import { useSettings, useUpdateSettings } from '@/hooks/useIpc';
+import { useServerStatus, useSettings, useUpdateSettings } from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
@@ -158,9 +158,21 @@ function AppShell() {
   const [theme, toggleTheme] = useTheme();
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
+  const serverStatus = useServerStatus();
   const probeTask = useKeyProbeTask();
   useLanguageSync();
   useIpcEventBridge();
+
+  const proxyRunning = serverStatus.data?.running ?? false;
+  const proxyPort = serverStatus.data?.port ?? settings.data?.port ?? 3100;
+  const proxyHasError =
+    serverStatus.data?.lastError != null &&
+    serverStatus.data.lastError.length > 0;
+  const proxyStatusLabel = proxyHasError
+    ? t('app.proxyErrorPort', { port: proxyPort })
+    : proxyRunning
+      ? t('app.proxyRunningPort', { port: proxyPort })
+      : t('app.proxyStoppedPort', { port: proxyPort });
 
   useEffect(() => {
     try {
@@ -445,58 +457,114 @@ function AppShell() {
 
           <div
             className={cn(
-              'titlebar-no-drag flex gap-1 border-t border-[hsl(var(--sidebar-border))] py-2.5',
-              sidebarCollapsed
-                ? 'flex-col items-center px-2'
-                : 'items-center px-3',
+              'titlebar-no-drag flex flex-col gap-1.5 border-t border-[hsl(var(--sidebar-border))] py-2.5',
+              sidebarCollapsed ? 'items-center px-2' : 'px-3',
             )}
           >
-            {!isTauri() && !sidebarCollapsed && (
-              <span
-                className="rounded-full bg-status-cooling/12 px-2 py-0.5 text-2xs font-medium text-status-cooling"
-                title={t('app.mockTitle')}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <div
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-full text-2xs font-medium',
+                    sidebarCollapsed
+                      ? 'h-8 w-8 justify-center'
+                      : 'w-full px-1 py-0.5',
+                    proxyHasError
+                      ? 'text-status-dead'
+                      : proxyRunning
+                        ? 'text-status-active'
+                        : 'text-muted-foreground',
+                  )}
+                  role="status"
+                  aria-label={`${t('app.proxyStatusAria')}: ${proxyStatusLabel}`}
+                  data-testid="sidebar-proxy-status"
+                >
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    {proxyRunning && !proxyHasError && (
+                      <span
+                        aria-hidden
+                        className="absolute inset-0 animate-ping rounded-full bg-status-active/40 motion-reduce:animate-none"
+                      />
+                    )}
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'relative h-2 w-2 rounded-full',
+                        proxyHasError
+                          ? 'bg-status-dead'
+                          : proxyRunning
+                            ? 'bg-status-active'
+                            : 'bg-status-disabled',
+                      )}
+                    />
+                  </span>
+                  {!sidebarCollapsed && (
+                    <span className="tabular truncate">
+                      {proxyStatusLabel}
+                    </span>
+                  )}
+                </div>
+              </TooltipTrigger>
+              <TooltipContent
+                side={sidebarCollapsed ? 'right' : 'top'}
               >
-                {t('app.mockBadge')}
-              </span>
-            )}
+                {proxyStatusLabel}
+              </TooltipContent>
+            </Tooltip>
+
             <div
               className={cn(
-                'flex gap-0.5',
-                sidebarCollapsed
-                  ? 'flex-col items-center'
-                  : 'ml-auto items-center',
+                'flex gap-1',
+                sidebarCollapsed ? 'flex-col items-center' : 'items-center',
               )}
             >
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={toggleLanguage}
-                disabled={updateSettings.isPending}
-                aria-label={t('app.langAria')}
-                title={
-                  lang === 'zh-CN'
-                    ? `${t('app.langZh')} → ${t('app.langEn')}`
-                    : `${t('app.langEn')} → ${t('app.langZh')}`
-                }
-                className="h-8 w-8 rounded-full text-muted-foreground"
-              >
-                <Languages className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={toggleTheme}
-                aria-label={
-                  theme === 'dark' ? t('app.toLight') : t('app.toDark')
-                }
-                className="h-8 w-8 rounded-full"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="h-3.5 w-3.5" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" />
+              {!isTauri() && !sidebarCollapsed && (
+                <span
+                  className="rounded-full bg-status-cooling/12 px-2 py-0.5 text-2xs font-medium text-status-cooling"
+                  title={t('app.mockTitle')}
+                >
+                  {t('app.mockBadge')}
+                </span>
+              )}
+              <div
+                className={cn(
+                  'flex gap-0.5',
+                  sidebarCollapsed
+                    ? 'flex-col items-center'
+                    : 'ml-auto items-center',
                 )}
-              </Button>
+              >
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={toggleLanguage}
+                  disabled={updateSettings.isPending}
+                  aria-label={t('app.langAria')}
+                  title={
+                    lang === 'zh-CN'
+                      ? `${t('app.langZh')} → ${t('app.langEn')}`
+                      : `${t('app.langEn')} → ${t('app.langZh')}`
+                  }
+                  className="h-8 w-8 rounded-full text-muted-foreground"
+                >
+                  <Languages className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={toggleTheme}
+                  aria-label={
+                    theme === 'dark' ? t('app.toLight') : t('app.toDark')
+                  }
+                  className="h-8 w-8 rounded-full"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </div>
             </div>
           </div>
         </aside>

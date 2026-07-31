@@ -4,8 +4,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Loader2,
   RefreshCw,
+  ScrollText,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { EmptyState, LoadingState } from '@/components/EmptyState';
 import { OriginTag, OutcomeCell } from '@/components/FailureCell';
 import { useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
@@ -209,14 +210,13 @@ export function LogsScreen() {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {logs.isLoading ? (
-          <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            {t('logs.loading')}
-          </div>
+          <LoadingState label={t('logs.loading')} />
         ) : items.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">
-            {t('logs.empty')}
-          </div>
+          <EmptyState
+            icon={<ScrollText className="h-5 w-5" strokeWidth={1.75} />}
+            title={t('logs.empty')}
+            description={t('logs.emptyHint')}
+          />
         ) : (
           <table className="w-full text-[12.5px]">
             <thead className="table-head sticky top-0 z-10 border-b border-border/50 bg-background/90 backdrop-blur-md">

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { BarChart3, KeyRound, RefreshCw, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -9,6 +9,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+} from '@/components/EmptyState';
 import { useUsageSummary } from '@/hooks/useIpc';
 import { cn, formatCompact, formatNumber } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
@@ -30,13 +35,10 @@ type RangeValue = (typeof RANGES)[number]['value'];
  * dependency set has no chart library.
  */
 function Bar({ value, max }: { value: number; max: number }) {
-  const pct = max === 0 ? 0 : Math.max(1, Math.round((value / max) * 100));
+  const pct = max === 0 ? 0 : Math.max(4, Math.round((value / max) * 100));
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-      <div
-        className="h-full rounded-full bg-primary/70 transition-[width] duration-300 ease-apple"
-        style={{ width: `${pct}%` }}
-      />
+    <div className="usage-bar-track">
+      <div className="usage-bar-fill" style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -46,14 +48,28 @@ function Stat({
   value,
   hint,
   tone,
+  accent,
 }: {
   title: string;
   value: string;
   hint?: string;
   tone?: 'good' | 'bad';
+  accent?: 'primary' | 'active' | 'dead' | 'muted';
 }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5">
+    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 px-4 py-3.5 first:pl-5 last:pr-5">
+      {accent !== undefined && (
+        <span
+          aria-hidden
+          className={cn(
+            'absolute inset-x-4 top-0 h-0.5 rounded-full opacity-80',
+            accent === 'primary' && 'bg-primary/70',
+            accent === 'active' && 'bg-status-active/70',
+            accent === 'dead' && 'bg-status-dead/70',
+            accent === 'muted' && 'bg-muted-foreground/25',
+          )}
+        />
+      )}
       <div className="text-[11px] font-medium text-muted-foreground">{title}</div>
       <div
         className={cn(
@@ -150,17 +166,23 @@ export function UsageScreen() {
       <div className="page-shell min-h-0 flex-1">
         <div className="page-inner !pt-5">
           {usage.isLoading ? (
-            <div className="flex items-center justify-center gap-2 p-12 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Loading usage…
+            <div className="inset-group">
+              <LoadingState label={t('usage.loading')} />
             </div>
           ) : usage.isError ? (
-            <div className="p-12 text-center text-sm text-destructive">
-              {(usage.error as Error).message}
+            <div className="inset-group">
+              <ErrorState
+                title={t('usage.loadFailed')}
+                description={(usage.error as Error).message}
+              />
             </div>
           ) : data === undefined || data.totalRequests === 0 ? (
-            <div className="inset-group px-5 py-14 text-center text-[13px] text-muted-foreground">
-              {t('usage.empty')}
+            <div className="inset-group">
+              <EmptyState
+                icon={<BarChart3 className="h-5 w-5" strokeWidth={1.75} />}
+                title={t('usage.empty')}
+                description={t('usage.emptyHint')}
+              />
             </div>
           ) : (
             <>
@@ -170,13 +192,19 @@ export function UsageScreen() {
                     title={t('usage.stat.requests')}
                     value={formatNumber(data.totalRequests)}
                     hint={t('usage.stat.inRange')}
+                    accent="primary"
                   />
                   <Stat
                     title={t('usage.stat.tokens')}
                     value={formatCompact(data.totalTokens)}
-                    hint={t('usage.stat.total', {
-                      formatted: formatNumber(data.totalTokens),
-                    })}
+                    hint={
+                      data.totalTokens === 0
+                        ? t('usage.stat.tokensPending')
+                        : t('usage.stat.total', {
+                            formatted: formatNumber(data.totalTokens),
+                          })
+                    }
+                    accent="muted"
                   />
                   <Stat
                     title={t('usage.stat.errorRate')}
@@ -185,11 +213,13 @@ export function UsageScreen() {
                     hint={t('usage.stat.failed', {
                       count: Math.round(data.errorRate * data.totalRequests),
                     })}
+                    accent={data.errorRate > 0.1 ? 'dead' : 'active'}
                   />
                   <Stat
                     title={t('usage.stat.keysUsed')}
                     value={String(data.byKey.length)}
                     hint={t('usage.stat.distinct')}
+                    accent="primary"
                   />
                 </div>
               </section>
@@ -197,7 +227,10 @@ export function UsageScreen() {
               <div className="grid gap-4 lg:grid-cols-2">
                 <Card className="overflow-hidden">
                   <CardHeader className="border-b border-border/45">
-                    <CardTitle>{t('usage.byKey')}</CardTitle>
+                    <CardTitle className="flex items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+                      {t('usage.byKey')}
+                    </CardTitle>
                   </CardHeader>
                   <CardContent className="px-0 pb-0">
                     <table className="w-full text-[12.5px]">
@@ -224,7 +257,7 @@ export function UsageScreen() {
                               <div className="truncate font-mono text-[11px]">
                                 {row.keyMasked}
                               </div>
-                              <div className="mt-1.5">
+                              <div className="mt-2">
                                 <Bar
                                   value={row.requests}
                                   max={maxKeyRequests}
@@ -243,7 +276,9 @@ export function UsageScreen() {
                     </table>
                     {data.byKey.length > 20 && (
                       <div className="px-5 py-2.5 text-2xs text-muted-foreground">
-                        +{data.byKey.length - 20} more keys
+                        {t('usage.moreKeys', {
+                          count: data.byKey.length - 20,
+                        })}
                       </div>
                     )}
                   </CardContent>
@@ -251,7 +286,10 @@ export function UsageScreen() {
 
                 <Card className="overflow-hidden">
                   <CardHeader className="border-b border-border/45">
-                    <CardTitle>{t('usage.byModel')}</CardTitle>
+                    <CardTitle className="flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 text-muted-foreground" />
+                      {t('usage.byModel')}
+                    </CardTitle>
                   </CardHeader>
                   <CardContent className="px-0 pb-0">
                     <table className="w-full text-[12.5px]">
@@ -276,7 +314,7 @@ export function UsageScreen() {
                           >
                             <td className="max-w-0 px-5 py-2.5">
                               <div className="truncate">{row.model}</div>
-                              <div className="mt-1.5">
+                              <div className="mt-2">
                                 <Bar
                                   value={row.requests}
                                   max={maxModelRequests}

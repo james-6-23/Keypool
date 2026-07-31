@@ -35,6 +35,17 @@ describe('App sidebar', () => {
     __setIpcForTests(null);
   });
 
+  it('shows proxy running state and port in the sidebar footer', async () => {
+    renderApp();
+
+    const status = await screen.findByTestId('sidebar-proxy-status');
+    await waitFor(() => {
+      expect(status).toHaveTextContent(/:\d+/);
+    });
+    // Mock IPC starts the proxy running on the default listen port.
+    expect(status).toHaveTextContent(/Running|运行中/);
+  });
+
   it('collapses and restores the sidebar with a persisted preference', async () => {
     const user = userEvent.setup();
     renderApp();
