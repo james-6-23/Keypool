@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Coins,
   Copy,
   Loader2,
   Power,
@@ -113,6 +114,9 @@ type KeyQuickView =
 /** Presentation-only: sort preference lives in localStorage, not Settings. */
 const SORT_STORAGE_KEY = 'keypool:keys-sort';
 
+/** Fixed display-only rate used to combine DeepSeek's CNY and USD balances. */
+const DEEPSEEK_USD_TO_CNY_RATE = 7.2;
+
 function isSortOption(value: string): value is SortOption {
   return (SORT_OPTIONS as readonly string[]).includes(value);
 }
@@ -173,7 +177,8 @@ function matchesQuickView(
 
 /** Column widths shared by the header and the virtualized rows. */
 const COLS_WITH_CLAUDE =
-  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_5.5rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';const DEEPSEEK_COLS =
+  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_5.5rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
+const DEEPSEEK_COLS =
   'grid grid-cols-[2rem_minmax(11rem,1.3fr)_7rem_6.5rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
 
 function compareNullableNumber(
@@ -206,6 +211,58 @@ function currencyBalances(key: ApiKey): Map<string, number> {
     balances.set(legacyCurrency, key.creditsRemaining);
   }
   return balances;
+}
+
+interface ProviderCreditsTotal {
+  amount: number | null;
+  currency: 'CNY' | 'USD';
+}
+
+function providerCreditsTotal(
+  keys: ApiKey[],
+  provider: Exclude<KeyProviderFilter, 'all'>,
+): ProviderCreditsTotal {
+  let amount = 0;
+  let hasKnownBalance = false;
+
+  for (const key of keys) {
+    if (key.provider !== provider) continue;
+    const balances = currencyBalances(key);
+
+    if (provider === 'openRouter') {
+      const usd = balances.get('USD');
+      if (usd !== undefined && usd >= 0) {
+        amount += usd;
+        hasKnownBalance = true;
+      }
+      continue;
+    }
+
+    const cny = balances.get('CNY');
+    if (cny !== undefined && cny >= 0) {
+      amount += cny;
+      hasKnownBalance = true;
+    }
+    const usd = balances.get('USD');
+    if (usd !== undefined && usd >= 0) {
+      amount += usd * DEEPSEEK_USD_TO_CNY_RATE;
+      hasKnownBalance = true;
+    }
+  }
+
+  return {
+    amount: hasKnownBalance ? amount : null,
+    currency: provider === 'deepSeek' ? 'CNY' : 'USD',
+  };
+}
+
+function formatProviderCreditsTotal(total: ProviderCreditsTotal): string {
+  if (total.amount === null) return '—';
+  const symbol = total.currency === 'CNY' ? '¥' : '$';
+  return `${symbol}${total.amount.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function displayedBalance(
@@ -471,6 +528,27 @@ export function KeysScreen({
     return (keys.data ?? []).filter((key) => key.provider === providerFilter)
       .length;
   }, [keys.data, providerFilter]);
+
+  const creditsTotal = useMemo(
+    () =>
+      providerFilter === 'all' || keys.data === undefined
+        ? null
+        : providerCreditsTotal(keys.data, providerFilter),
+    [keys.data, providerFilter],
+  );
+  const formattedCreditsTotal =
+    creditsTotal === null ? null : formatProviderCreditsTotal(creditsTotal);
+  const creditsTotalDescription =
+    formattedCreditsTotal === null
+      ? null
+      : providerFilter === 'deepSeek'
+        ? t('keys.totalCreditsDeepSeekHelp', {
+            amount: formattedCreditsTotal,
+            rate: DEEPSEEK_USD_TO_CNY_RATE.toFixed(2),
+          })
+        : t('keys.totalCreditsOpenRouterHelp', {
+            amount: formattedCreditsTotal,
+          });
 
   useEffect(() => {
     if (viewIntent === null || lastViewIntentId.current === viewIntent.id) {
@@ -745,6 +823,26 @@ export function KeysScreen({
           </div>
 
           <div className="mb-0.5 flex min-w-0 shrink-0 items-center gap-2">
+            {formattedCreditsTotal !== null &&
+              creditsTotalDescription !== null && (
+                <span
+                  data-testid="provider-total-balance"
+                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-status-active/20 bg-status-active/[0.06] px-2.5 py-1 shadow-soft"
+                  aria-label={creditsTotalDescription}
+                  title={creditsTotalDescription}
+                >
+                  <Coins
+                    className="h-3.5 w-3.5 text-status-active"
+                    aria-hidden
+                  />
+                  <span className="text-2xs text-muted-foreground">
+                    {t('keys.totalCredits')}
+                  </span>
+                  <span className="font-mono text-2xs font-semibold tabular-nums text-status-active">
+                    {formattedCreditsTotal}
+                  </span>
+                </span>
+              )}
             <RefreshSchedule nextRefreshAt={serverStatus.data?.nextRefreshAt} />
             {!isDeepSeekView && (
               <span
@@ -1517,7 +1615,9 @@ function CreditsCell({
       ? Math.min(1, Math.max(0, value / total))
       : null;
   const barPct =
-    ratio === null ? null : Math.max(ratio > 0 ? 4 : 0, Math.round(ratio * 100));
+    ratio === null
+      ? null
+      : Math.max(ratio > 0 ? 4 : 0, Math.round(ratio * 100));
 
   return (
     <span

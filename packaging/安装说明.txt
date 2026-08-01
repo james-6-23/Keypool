@@ -1,0 +1,53 @@
+Keypool 安装说明
+================
+
+一、正常安装
+-----------
+1. 把「Keypool」图标拖到右侧的「Applications」（应用程序）文件夹
+2. 打开「应用程序」里的 Keypool
+
+二、若提示「已损坏，无法打开」
+------------------------------
+这不是安装包坏了，而是 macOS 对未签名/未公证软件的安全限制。
+从 QQ、微信、浏览器下载时特别常见。
+
+请打开「终端」（启动台 → 其他 → 终端），复制下面整行命令，粘贴后按回车：
+
+  xattr -cr /Applications/Keypool.app
+
+然后再双击打开 Keypool。
+
+如果还没拖进「应用程序」，按实际路径改，例如：
+
+  # 还在磁盘映像里
+  xattr -cr /Volumes/Keypool/Keypool.app
+
+  # 在「下载」文件夹
+  xattr -cr ~/Downloads/Keypool.app
+
+  # 在桌面
+  xattr -cr ~/Desktop/Keypool.app
+
+也可以先对 dmg 本身执行（挂载前）：
+
+  xattr -cr ~/Downloads/Keypool_0.1.0_aarch64.dmg
+
+三、备选方法（不用终端）
+------------------------
+1. 在「应用程序」里找到 Keypool
+2. 按住 Control 键点击图标（或右键）→ 选「打开」
+3. 在弹窗里再点「打开」
+
+若系统设置里出现「仍要打开 Keypool」：
+  系统设置 → 隐私与安全性 → 往下滚 → 点「仍要打开」
+
+四、系统要求
+------------
+macOS 13.0 或更高版本（Apple Silicon / Intel 对应各自的安装包）。
+
+五、第一次打开之后
+------------------
+数据保存在：
+  ~/Library/Application Support/com.kyx.keypool/
+
+关窗口不会退出，代理会继续跑；退出请用菜单栏托盘图标。

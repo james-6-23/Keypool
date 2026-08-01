@@ -366,6 +366,89 @@ describe('KeysScreen', () => {
     ).toBeInTheDocument();
   });
 
+  it('converts non-negative DeepSeek USD balances to CNY and adds CNY balances', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 0,
+      logCount: 0,
+    });
+    await ipc.keysAddBulk({
+      raw: ['c', 'u', 'n', 'm']
+        .map((suffix) => `sk-${suffix.repeat(32)}`)
+        .join('\n'),
+      provider: 'deepSeek',
+    });
+    const deepSeekKeys = await ipc.keysList();
+    const balances = [
+      { currency: 'CNY', value: 100 },
+      { currency: 'USD', value: 10 },
+      { currency: 'CNY', value: -50 },
+      { currency: 'USD', value: -5 },
+    ] as const;
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () =>
+        deepSeekKeys.map((key, index) => {
+          const balance = balances[index];
+          if (balance === undefined) throw new Error('missing test balance');
+          return {
+            ...key,
+            creditsRemaining: balance.value,
+            creditsCurrency: balance.currency,
+            creditsByCurrency: {
+              [balance.currency]: balance.value,
+            },
+          };
+        }),
+    });
+
+    renderScreen({ providerFilter: 'deepSeek' });
+
+    const total = await screen.findByTestId('provider-total-balance');
+    expect(total).toHaveTextContent('Total credits');
+    expect(total).toHaveTextContent('¥172.00');
+    expect(total).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('1 USD = 7.20 CNY'),
+    );
+  });
+
+  it('adds non-negative OpenRouter USD balances without currency conversion', async () => {
+    const ipc = createMockIpc({
+      liveEvents: false,
+      latency: 0,
+      keyCount: 3,
+      logCount: 0,
+    });
+    const openRouterKeys = await ipc.keysList();
+    const balances = [10.5, 2, -99];
+    __setIpcForTests({
+      ...ipc,
+      keysList: async () =>
+        openRouterKeys.map((key, index) => {
+          const balance = balances[index];
+          if (balance === undefined) throw new Error('missing test balance');
+          return {
+            ...key,
+            creditsRemaining: balance,
+            creditsCurrency: 'USD',
+            creditsByCurrency: { USD: balance },
+          };
+        }),
+    });
+
+    renderScreen({ providerFilter: 'openRouter' });
+
+    const total = await screen.findByTestId('provider-total-balance');
+    expect(total).toHaveTextContent('Total credits');
+    expect(total).toHaveTextContent('$12.50');
+    expect(total).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('non-negative USD balances'),
+    );
+  });
+
   it('shows and filters by every currency returned for a DeepSeek key', async () => {
     const ipc = createMockIpc({
       liveEvents: false,

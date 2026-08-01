@@ -7,6 +7,8 @@
 
 Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余额；DeepSeek 官方接口
 只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
+密钥页会汇总整个 Provider 池的非负余额：OpenRouter 保持 USD；DeepSeek 按固定
+`1 USD = 7.20 CNY` 把 USD 换算后与 CNY 相加，并使用人民币符号显示。
 OpenRouter Key 还会独立显示所选 Claude 模型是否可用；DeepSeek 直连 Key 不执行这项
 付费探测。Claude 请求只进入检测通过且余额大于 $5 的 OpenRouter Key，并优先调度
 余额最高者；余额相同才按 LRU 轮转。
@@ -63,7 +65,15 @@ DeepSeek 四条路由、池隔离、Bearer / `x-api-key` 注入、探活及余�
 ```bash
 pnpm install
 pnpm app          # tauri dev：热重载前端 + Rust
-pnpm app:build    # 产出 .app / .dmg
+pnpm app:build    # 产出 .app / .dmg（根目录会多一份 Keypool_*.dmg）
+```
+
+当前未做 Apple 公证。通过 QQ / 微信 / 浏览器下载的 dmg 在打开时可能被
+Gatekeeper 报「已损坏」。`pnpm app:build` 会在 dmg 里附带
+`安装说明.txt`（源文件在 `packaging/安装说明.txt`），核心是：
+
+```bash
+xattr -cr /Applications/Keypool.app
 ```
 
 首次启动会在 `~/Library/Application Support/com.kyx.keypool/` 建

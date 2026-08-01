@@ -242,6 +242,13 @@ export ANTHROPIC_API_KEY=""
   “当前可用余额”，所以 `creditsTotal` / `creditsUsed` 必须保持 `null`，不得伪造成
   remaining / 0
 
+密钥页的 Provider 总额度统计使用整个 Provider 池，不受搜索、状态、币种等表格筛选影响：
+
+- OpenRouter：只累加非负 USD 可用余额，保持美元显示，不换算人民币
+- DeepSeek：非负 CNY 直接累加，非负 USD 按固定展示汇率 `1 USD = 7.20 CNY`
+  换算后累加，并使用人民币符号显示
+- 负数、非有限数、未知币种和未获取余额均不计入；没有任何可识别余额时显示 `—`
+
 Claude 可用性只属于 **OpenRouter key**，并且是一个**独立状态**，不得复用或改写上述
 全局 `status`。DeepSeek key 的 Claude 字段始终为 `null`。检测时使用 OpenRouter key
 向 `{upstreamBase}/v1/messages` 发送：
