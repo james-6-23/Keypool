@@ -554,6 +554,7 @@
     "refreshPaused": "定时额度刷新已暂停",
     "delete": "删除",
     "clear": "取消选择",
+    "copySelected": "复制所选 Key",
     "selected": "已选 {{count}} 个",
     "emptyPool": "还没有 key。用「批量导入」粘一些进来。",
     "emptyFilter": "没有符合这个筛选条件的 key。",
@@ -628,6 +629,7 @@
       "toggleFailed": "无法修改这个 key",
       "labelFailed": "备注保存失败",
       "copied": "已复制到剪贴板",
+      "copiedSelected": "已复制 {{count}} 个 Key，每行一个",
       "copyFailed": "复制失败"
     }
   },

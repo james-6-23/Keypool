@@ -555,6 +555,7 @@
     "refreshPaused": "Scheduled credit refresh is paused",
     "delete": "Delete",
     "clear": "Clear",
+    "copySelected": "Copy selected",
     "selected": "{{count}} selected",
     "emptyPool": "No keys yet. Use “Bulk import” to paste some in.",
     "emptyFilter": "No keys match this filter.",
@@ -629,6 +630,7 @@
       "toggleFailed": "Could not change key",
       "labelFailed": "Could not save label",
       "copied": "Copied to clipboard",
+      "copiedSelected": "Copied {{count}} keys, one per line",
       "copyFailed": "Could not copy"
     }
   },

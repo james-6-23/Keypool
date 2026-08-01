@@ -459,6 +459,7 @@ export interface UsageSummary {
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
 | `keys_copy` | `{ id: string }` | `void`；明文只写入系统剪贴板，不返回前端 |
+| `keys_copy_bulk` | `{ ids: string[] }` | `void`；按 ids 顺序把完整 Key 以 `\n` 分隔后一次写入系统剪贴板，不返回前端；`[]` 为空操作 |
 | `keys_refresh_credits` | `{ ids?: string[] }`；**省略**=全部，**`[]`**=空操作；按 Provider 请求 OpenRouter `/v1/credits` 或 DeepSeek `/user/balance`，不改变存活或 Claude 状态 | `ApiKey[]` |
 | `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活与余额检测，只有 OpenRouter key 额外执行 Claude 检测 | `ApiKey[]` |
 | `settings_get` | — | `Settings` |
@@ -471,7 +472,11 @@ export interface UsageSummary {
 > 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
 > payload 的**键映射到命令的参数名**，所以一个裸 partial 会要求 Rust 侧
 > 每个设置项各有一个参数——而 partial 的键在编译期是未知的，做不到。
-> 其余 15 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
+> 其余 16 个 command 的入参都是扁平的，和表里写的一致；只有这一个需要包装。
+
+`keys_copy_bulk` 必须先在 Rust 后端按调用方给出的 id 顺序取齐全部明文，再用单次剪贴板
+写入拼成“一行一个 Key”的文本，行间只放一个 `\n`，末尾不追加换行。任何 id 不存在时
+整次调用失败；明文数组和拼接结果都不得序列化回 webview、写入事件或日志。
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。

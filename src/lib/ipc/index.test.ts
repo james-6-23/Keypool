@@ -49,6 +49,7 @@ describe('selectIpc', () => {
       'keysSetEnabled',
       'keysSetLabel',
       'keysCopy',
+      'keysCopyBulk',
       'keysRefreshCredits',
       'keysProbe',
       'settingsGet',

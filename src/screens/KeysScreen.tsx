@@ -30,6 +30,7 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { BulkImportDialog } from './BulkImportDialog';
 import {
   useCopyKey,
+  useCopyKeys,
   useDeleteKeys,
   useKeys,
   useServerStatus,
@@ -429,6 +430,7 @@ export function KeysScreen({
   } = useKeyCreditRefreshTask();
   const remove = useDeleteKeys();
   const copyKey = useCopyKey();
+  const copyKeys = useCopyKeys();
   const isDisplayOrderFrozen = isProbeBusy || isCreditsRefreshBusy;
   const claudeProbeModel =
     settings.data?.claudeProbeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
@@ -696,6 +698,8 @@ export function KeysScreen({
 
   const pageIds = useMemo(() => pageItems.map((k) => k.id), [pageItems]);
   const filteredIds = useMemo(() => filtered.map((k) => k.id), [filtered]);
+  const selectedIds = filteredIds.filter((id) => selected.has(id));
+  const selectedCount = selectedIds.length;
   const selectedOnPage = pageIds.filter((id) => selected.has(id));
   const allPageSelected =
     pageIds.length > 0 && selectedOnPage.length === pageIds.length;
@@ -757,6 +761,17 @@ export function KeysScreen({
     });
   };
 
+  const runCopySelected = (ids: string[]) => {
+    copyKeys.mutate(ids, {
+      onSuccess: () =>
+        toast.success(t('keys.toast.copiedSelected', { count: ids.length })),
+      onError: (error: Error) =>
+        toast.error(t('keys.toast.copyFailed'), {
+          description: error.message,
+        }),
+    });
+  };
+
   const startProbe = (ids: string[], source: ProbeSource) => {
     setStableDisplayOrder(liveFiltered.map((key) => key.id));
     runProbe(ids, source);
@@ -769,9 +784,6 @@ export function KeysScreen({
 
   const rangeStart = filtered.length === 0 ? 0 : safePage * PAGE_SIZE + 1;
   const rangeEnd = Math.min((safePage + 1) * PAGE_SIZE, filtered.length);
-  const selectedCount = [...selected].filter((id) =>
-    filteredIds.includes(id),
-  ).length;
   const probeProgressLabel =
     probeProgress === null
       ? null
@@ -1056,12 +1068,7 @@ export function KeysScreen({
           <Button
             variant="outline"
             size="xs"
-            onClick={() =>
-              startProbe(
-                [...selected].filter((id) => filteredIds.includes(id)),
-                'selection',
-              )
-            }
+            onClick={() => startProbe(selectedIds, 'selection')}
             disabled={isProbeBusy || isCreditsRefreshBusy}
           >
             {probeRun?.source === 'selection' ? (
@@ -1076,12 +1083,7 @@ export function KeysScreen({
           <Button
             variant="outline"
             size="xs"
-            onClick={() =>
-              void startCreditRefresh(
-                [...selected].filter((id) => filteredIds.includes(id)),
-                'selection',
-              )
-            }
+            onClick={() => void startCreditRefresh(selectedIds, 'selection')}
             disabled={isProbeBusy || isCreditsRefreshBusy}
           >
             {creditRefreshRun?.source === 'selection' ? (
@@ -1098,9 +1100,7 @@ export function KeysScreen({
           <Button
             variant="destructive"
             size="xs"
-            onClick={() =>
-              runDelete([...selected].filter((id) => filteredIds.includes(id)))
-            }
+            onClick={() => runDelete(selectedIds)}
             disabled={remove.isPending || isProbeBusy || isCreditsRefreshBusy}
           >
             <Trash2 className="h-3 w-3" />
@@ -1113,6 +1113,24 @@ export function KeysScreen({
             disabled={isProbeBusy}
           >
             {t('keys.clear')}
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => runCopySelected(selectedIds)}
+            disabled={
+              copyKeys.isPending ||
+              remove.isPending ||
+              isProbeBusy ||
+              isCreditsRefreshBusy
+            }
+          >
+            {copyKeys.isPending ? (
+              <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
+            {t('keys.copySelected')}
           </Button>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockIpc, keyVerdict } from './mock';
 import { allowedMethodFor, isKnownEndpoint } from './types';
 import type {
@@ -61,6 +61,40 @@ describe('mock ipc', () => {
 
   beforeEach(() => {
     ipc = freshIpc();
+  });
+
+  it('copies full keys as newline-delimited text in the requested order', async () => {
+    const first = 'sk-or-v1-firstcopy12345678';
+    const second = 'sk-or-v1-secondcopy87654321';
+    const imported = await ipc.keysAddBulk({
+      raw: `${first}\n${second}`,
+      provider: 'openRouter',
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    expect(imported.added).toHaveLength(2);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      await ipc.keysCopyBulk({
+        ids: [imported.added[1] as string, imported.added[0] as string],
+      });
+    } finally {
+      if (originalClipboard === undefined) {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      } else {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      }
+    }
+
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledWith(`${second}\n${first}`);
   });
 
   it('recognizes the OpenRouter Responses endpoint and its POST method', () => {

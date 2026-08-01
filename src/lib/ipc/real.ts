@@ -15,6 +15,7 @@ import type {
   IpcEventName,
   BulkImportResult,
   KeysAddBulkArgs,
+  KeysCopyBulkArgs,
   KeysDeleteArgs,
   KeysProbeArgs,
   KeysRefreshCreditsArgs,
@@ -45,6 +46,8 @@ export function createRealIpc(): IpcApi {
     keysSetLabel: (args: KeysSetLabelArgs) =>
       invoke<ApiKey>('keys_set_label', args),
     keysCopy: (args: { id: string }) => invoke<void>('keys_copy', args),
+    keysCopyBulk: (args: KeysCopyBulkArgs) =>
+      invoke<void>('keys_copy_bulk', args),
     keysRefreshCredits: (args: KeysRefreshCreditsArgs) =>
       invoke<ApiKey[]>('keys_refresh_credits', args),
     keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),

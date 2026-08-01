@@ -381,6 +381,21 @@ impl Store {
         .map_err(|_| Error::Config(format!("no key with id {id}")))
     }
 
+    /// Plaintext secrets for a single backend-only clipboard write. The
+    /// returned order exactly matches `ids`; callers must never serialize it.
+    pub fn key_secrets(&self, ids: &[String]) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT secret FROM keys WHERE id = ?1")?;
+        let mut secrets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let secret = stmt
+                .query_row(params![id], |row| row.get(0))
+                .map_err(|_| Error::Config(format!("no key with id {id}")))?;
+            secrets.push(secret);
+        }
+        Ok(secrets)
+    }
+
     pub fn key_by_id(&self, id: &str) -> Result<ApiKey> {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys WHERE id = ?1"))?;
@@ -751,6 +766,20 @@ mod tests {
         let rendered = format!("{:?}", s.keys_list().unwrap());
         assert!(!rendered.contains("SECRETTAIL9999"), "{rendered}");
         assert!(rendered.contains("sk-or-v1-SEC..."), "{rendered}");
+    }
+
+    #[test]
+    fn bulk_clipboard_lookup_preserves_requested_order() {
+        let s = store();
+        let imported = s
+            .keys_add_bulk("sk-or-v1-first1234\nsk-or-v1-second1234")
+            .unwrap();
+        let requested = vec![imported.added[1].clone(), imported.added[0].clone()];
+
+        assert_eq!(
+            s.key_secrets(&requested).unwrap(),
+            vec!["sk-or-v1-second1234", "sk-or-v1-first1234"]
+        );
     }
 
     #[test]

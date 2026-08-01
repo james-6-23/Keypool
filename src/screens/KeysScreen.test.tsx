@@ -1035,6 +1035,41 @@ describe('KeysScreen', () => {
     ).toBeInTheDocument();
   });
 
+  it('copies selected keys in their current table order', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const keysCopy = vi.fn().mockResolvedValue(undefined);
+    const keysCopyBulk = vi.fn().mockResolvedValue(undefined);
+    __setIpcForTests({ ...ipc, keysCopy, keysCopyBulk });
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    await user.click(
+      within(rows()[0] as HTMLElement).getByRole('button', {
+        name: 'Copy full key',
+      }),
+    );
+    await user.click(
+      within(rows()[2] as HTMLElement).getByRole('button', {
+        name: 'Copy full key',
+      }),
+    );
+    await waitFor(() => expect(keysCopy).toHaveBeenCalledTimes(2));
+    const firstRowId = keysCopy.mock.calls[0]?.[0].id as string;
+    const thirdRowId = keysCopy.mock.calls[1]?.[0].id as string;
+
+    await user.click(within(rows()[2] as HTMLElement).getByRole('checkbox'));
+    await user.click(within(rows()[0] as HTMLElement).getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Copy selected' }));
+
+    await waitFor(() => {
+      expect(keysCopyBulk).toHaveBeenCalledOnce();
+      expect(keysCopyBulk).toHaveBeenCalledWith({
+        ids: [firstRowId, thirdRowId],
+      });
+    });
+  });
+
   it('select-all covers only the filtered rows', async () => {
     const user = userEvent.setup();
     renderScreen();

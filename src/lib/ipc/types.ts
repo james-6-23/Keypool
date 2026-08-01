@@ -341,6 +341,11 @@ export type KeysDeleteArgs = {
   ids: string[];
 };
 
+export type KeysCopyBulkArgs = {
+  /** Clipboard line order; an empty array is an intentional no-op. */
+  ids: string[];
+};
+
 export type KeysSetEnabledArgs = {
   id: string;
   enabled: boolean;
@@ -492,6 +497,8 @@ export interface IpcApi {
   keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
   /** Puts the plaintext secret on the system clipboard; never returns it. */
   keysCopy(args: { id: string }): Promise<void>;
+  /** Puts full keys on the clipboard, one per line; never returns them. */
+  keysCopyBulk(args: KeysCopyBulkArgs): Promise<void>;
   /** Refreshes provider balance snapshots without probing key health. */
   keysRefreshCredits(args: KeysRefreshCreditsArgs): Promise<ApiKey[]>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;

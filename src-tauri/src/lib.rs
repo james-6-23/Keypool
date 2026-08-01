@@ -90,6 +90,7 @@ pub fn run() {
             commands::keys_set_enabled,
             commands::keys_set_label,
             commands::keys_copy,
+            commands::keys_copy_bulk,
             commands::keys_refresh_credits,
             commands::keys_probe,
             commands::settings_get,

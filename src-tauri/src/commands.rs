@@ -1,4 +1,4 @@
-//! The 16 commands of CONTRACT.md §3.2.
+//! The 17 commands of CONTRACT.md §3.2.
 //!
 //! Every one returns `Result<T, String>` per §3.2's error convention: the string
 //! is a sentence shown straight to the user, never a Rust `Debug` dump. That is
@@ -15,7 +15,7 @@ use orp_core::types::{
     ApiKey, BulkImportResult, ErrorKindFilter, KeyProvider, OpenRouterModel, RequestLog,
     ServerStatus, UsageSummary,
 };
-use orp_core::Config;
+use orp_core::{Config, Language};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -209,10 +209,28 @@ pub fn keys_set_label(
 pub fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(), String> {
     let lang = shared.settings().language;
     let secret = shared.store.key_secret(&id).map_err(|e| ui(&shared, e))?;
+    write_clipboard(lang, secret)
+}
+
+/// Copy selected plaintext keys in caller-provided order, one key per line.
+///
+/// The joined text remains entirely in the Rust backend and is written in one
+/// clipboard operation. No secret crosses back into the webview.
+#[tauri::command(rename_all = "camelCase")]
+pub fn keys_copy_bulk(shared: State<'_, Arc<Shared>>, ids: Vec<String>) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let lang = shared.settings().language;
+    let secrets = shared.store.key_secrets(&ids).map_err(|e| ui(&shared, e))?;
+    write_clipboard(lang, secrets.join("\n"))
+}
+
+fn write_clipboard(lang: Language, text: String) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
     clipboard
-        .set_text(secret)
+        .set_text(text)
         .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
     Ok(())
 }

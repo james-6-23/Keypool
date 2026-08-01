@@ -9,6 +9,8 @@ Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余�
 只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
 密钥页会汇总整个 Provider 池的非负余额：OpenRouter 保持 USD；DeepSeek 按固定
 `1 USD = 7.20 CNY` 把 USD 换算后与 CNY 相加，并使用人民币符号显示。
+勾选多个 Key 后可以批量复制，按当前表格顺序每行写入一个完整 Key；明文由
+Rust 后端直接写入系统剪贴板，不返回前端。
 OpenRouter Key 还会独立显示所选 Claude 模型是否可用；DeepSeek 直连 Key 不执行这项
 付费探测。Claude 请求只进入检测通过且余额大于 $5 的 OpenRouter Key，并优先调度
 余额最高者；余额相同才按 LRU 轮转。

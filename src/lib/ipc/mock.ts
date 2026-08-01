@@ -1419,6 +1419,19 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       }
     },
 
+    async keysCopyBulk(args: { ids: string[] }) {
+      await lag();
+      if (args.ids.length === 0) return;
+      const selectedSecrets = args.ids.map((id) => {
+        const secret = secrets.get(id);
+        if (secret === undefined) throw new Error('That key no longer exists.');
+        return secret;
+      });
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(selectedSecrets.join('\n'));
+      }
+    },
+
     async keysDelete(args: KeysDeleteArgs) {
       await lag();
       const doomed = new Set(args.ids);

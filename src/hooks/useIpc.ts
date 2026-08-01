@@ -175,6 +175,12 @@ export function useCopyKey(): UseMutationResult<void, Error, string> {
   });
 }
 
+export function useCopyKeys(): UseMutationResult<void, Error, string[]> {
+  return useMutation({
+    mutationFn: (ids: string[]) => getIpc().keysCopyBulk({ ids }),
+  });
+}
+
 // --- settings --------------------------------------------------------------
 
 export function useSettings(): UseQueryResult<Settings> {
