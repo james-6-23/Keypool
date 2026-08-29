@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   createMockIpc,
@@ -206,6 +207,7 @@ describe('KeysScreen', () => {
 
     finishImport({
       added: [],
+      unauthorizedRemoved: 0,
       duplicatesInPaste: 0,
       duplicatesExisting: 0,
       invalid: [],
@@ -539,6 +541,7 @@ describe('KeysScreen', () => {
     const ipc = createMockIpc({ liveEvents: false, latency: 0 });
     const importSpy = vi.spyOn(ipc, 'keysAddBulk').mockResolvedValue({
       added: [],
+      unauthorizedRemoved: 0,
       duplicatesInPaste: 0,
       duplicatesExisting: 0,
       invalid: [],
@@ -563,6 +566,45 @@ describe('KeysScreen', () => {
       raw: secret,
       provider: 'deepSeek',
     });
+  });
+
+  it('reports how many unauthorized DeepSeek keys were removed during import', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    vi.spyOn(ipc, 'keysAddBulk').mockResolvedValue({
+      added: [],
+      unauthorizedRemoved: 3,
+      duplicatesInPaste: 0,
+      duplicatesExisting: 0,
+      invalid: [],
+    });
+    const warning = vi.spyOn(toast, 'warning');
+    __setIpcForTests(ipc);
+    const user = userEvent.setup();
+    const secret = `sk-${'f'.repeat(32)}`;
+
+    renderScreen();
+    await user.click(
+      await screen.findByRole('button', { name: 'Bulk import' }),
+    );
+    await user.click(screen.getByRole('combobox', { name: 'Key pool' }));
+    await user.click(await screen.findByRole('option', { name: 'DeepSeek' }));
+    await user.type(
+      screen.getByRole('textbox', { name: 'Keys to import' }),
+      secret,
+    );
+    await user.click(screen.getByRole('button', { name: 'Import 1' }));
+
+    await waitFor(() =>
+      expect(warning).toHaveBeenCalledWith(
+        'Invalid DeepSeek keys removed',
+        expect.objectContaining({
+          description: expect.stringContaining(
+            '3 rejected by DeepSeek (HTTP 401) and removed',
+          ),
+        }),
+      ),
+    );
+    warning.mockRestore();
   });
 
   it('only animates the row action during a single-key probe', async () => {

@@ -42,6 +42,7 @@ const ERROR_KIND_VALUES: ReadonlyArray<string> = [
   'all',
   'success',
   'unauthorized',
+  'originBlocked',
   'notRouted',
   'upstreamStatus',
   'noKeys',

@@ -15,7 +15,7 @@
     "test:watch": "vitest",
     "tauri": "tauri",
     "app": "tauri dev",
-    "app:build": "tauri build && bash scripts/copy-dmg.sh",
+    "app:build": "tauri build --config src-tauri/tauri.production.conf.json && bash scripts/copy-dmg.sh",
     "app:copy-dmg": "bash scripts/copy-dmg.sh"
   },
   "dependencies": {
@@ -33,6 +33,7 @@
     "@tanstack/react-query": "^5.90.3",
     "@tanstack/react-virtual": "^3.13.23",
     "@tauri-apps/api": "^2.8.0",
+    "@tauri-apps/plugin-autostart": "^2.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "i18next": "^26.3.6",

@@ -1,6 +1,6 @@
 //! Request-log persistence and cursor paging. CONTRACT.md §3.1 / §3.2.
 
-use rusqlite::{params_from_iter, types::Value as SqlValue, Row};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Row};
 
 use super::{decode_ts, encode_ts, Store};
 use crate::types::{
@@ -94,6 +94,7 @@ fn error_kind_to_str(k: ErrorKind) -> &'static str {
         ErrorKind::UpstreamStatus => "upstreamStatus",
         ErrorKind::BadRequest => "badRequest",
         ErrorKind::Unauthorized => "unauthorized",
+        ErrorKind::OriginBlocked => "originBlocked",
         ErrorKind::StreamTruncated => "streamTruncated",
         ErrorKind::NotRouted => "notRouted",
     }
@@ -107,6 +108,7 @@ fn error_kind_from_str(s: &str) -> Result<ErrorKind> {
         "upstreamStatus" => ErrorKind::UpstreamStatus,
         "badRequest" => ErrorKind::BadRequest,
         "unauthorized" => ErrorKind::Unauthorized,
+        "originBlocked" => ErrorKind::OriginBlocked,
         "streamTruncated" => ErrorKind::StreamTruncated,
         "notRouted" => ErrorKind::NotRouted,
         other => return Err(Error::Config(format!("unknown error kind {other:?}"))),
@@ -154,6 +156,52 @@ fn row_to_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
         error: row.get(17)?,
         method: row.get(18)?,
     })
+}
+
+/// Default retention horizon for request logs: rows older than this are
+/// deleted by [`Store::prune_requests`]. Applied at every app start and
+/// once a day by the prober, so a long-running proxy keeps its history
+/// bounded without any UI input.
+pub const LOG_RETENTION_DAYS: i64 = 30;
+/// Upper bound on request-log rows regardless of age. Keeps `logs_list`'s
+/// `COUNT(*)` and `usage_summary`'s range scans cheap on a busy proxy.
+pub const LOG_MAX_ROWS: usize = 200_000;
+
+impl Store {
+    /// Enforce the request-log retention policy: delete rows older than
+    /// `older_than`, then, if the table still exceeds `keep_at_most` rows,
+    /// delete the oldest surplus. Returns how many rows were deleted in
+    /// total. Both bounds run in one transaction.
+    pub fn prune_requests(
+        &self,
+        older_than: chrono::DateTime<chrono::Utc>,
+        keep_at_most: usize,
+    ) -> Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let before = encode_ts(older_than);
+        // `usize::MAX` is a valid "no count cap" call; it must not wrap
+        // into a negative i64 and turn the OFFSET below into "everything".
+        let cap = i64::try_from(keep_at_most).unwrap_or(i64::MAX);
+        let by_age = tx.execute("DELETE FROM requests WHERE ts < ?1", params![before])?;
+        // The surplus query is keyed on the exact `(ts DESC, id DESC)` index
+        // that `logs_list` pages by, so ordering is guaranteed to agree.
+        let excess: i64 =
+            tx.query_row("SELECT COUNT(*) - ?1 FROM requests", params![cap], |r| {
+                r.get(0)
+            })?;
+        let by_count = if excess > 0 {
+            tx.execute(
+                "DELETE FROM requests WHERE id IN (SELECT id FROM requests \
+                 ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?1)",
+                params![cap],
+            )?
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok(by_age + by_count)
+    }
 }
 
 impl Store {
@@ -244,7 +292,9 @@ impl Store {
         // `total` counts everything matching the filters, ignoring the cursor,
         // so the UI can show "showing 20 of 4,312" while paging.
         let total: i64 = {
-            let conn = self.lock();
+            // Read connection: this COUNT may walk a large table and must
+            // not hold the writer's lock while the proxy is mid-request.
+            let conn = self.reader();
             conn.query_row(
                 &format!("SELECT COUNT(*) FROM requests {total_where}"),
                 params_from_iter(args.iter()),
@@ -278,7 +328,7 @@ impl Store {
         args.push(SqlValue::Integer(q.limit as i64));
 
         let items: Vec<RequestLog> = {
-            let conn = self.lock();
+            let conn = self.reader();
             let mut stmt = conn.prepare(&format!(
                 "SELECT {COLUMNS} FROM requests {page_where} \
                  ORDER BY ts DESC, id DESC LIMIT ?{limit_pos}"
@@ -325,7 +375,10 @@ impl Store {
         to: chrono::DateTime<chrono::Utc>,
     ) -> Result<UsageSummary> {
         let (lo, hi) = (encode_ts(from), encode_ts(to));
-        let conn = self.lock();
+        // Read connection: three passes over the time range. On the writer
+        // connection this would stall every proxied request's log write
+        // and key lease for the whole aggregate.
+        let conn = self.reader();
 
         let (total_requests, total_tokens, errors) = conn.query_row(
             "SELECT COUNT(*), \
@@ -475,6 +528,56 @@ mod tests {
     }
 
     #[test]
+    fn prune_removes_old_rows_then_caps_the_table() {
+        let s = store();
+        let now = Utc::now();
+        // 40 rows: 10 old, 30 recent.
+        for i in 0..10 {
+            s.log_request(&log_at(
+                now.timestamp() - 40 * 86400 + i,
+                "/v1/models",
+                None,
+            ))
+            .unwrap();
+        }
+        for i in 0..30 {
+            s.log_request(&log_at(now.timestamp() - 100 + i, "/v1/models", None))
+                .unwrap();
+        }
+        assert_eq!(
+            s.logs_list(&LogQuery {
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+            40
+        );
+
+        // Age horizon removes exactly the 10 old rows.
+        let removed = s
+            .prune_requests(now - chrono::Duration::days(30), usize::MAX)
+            .unwrap();
+        assert_eq!(removed, 10);
+
+        // Row cap keeps only the 10 most recent of the remaining 30.
+        let removed = s
+            .prune_requests(Utc::now() - chrono::Duration::days(1), 10)
+            .unwrap();
+        assert_eq!(removed, 20);
+        assert_eq!(
+            s.logs_list(&LogQuery {
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .len(),
+            10
+        );
+    }
+    #[test]
     fn every_error_kind_survives_the_database() {
         // A kind that does not round-trip would surface as a corrupt-row error
         // long after the request it described.
@@ -486,6 +589,7 @@ mod tests {
             ErrorKind::UpstreamStatus,
             ErrorKind::BadRequest,
             ErrorKind::Unauthorized,
+            ErrorKind::OriginBlocked,
             ErrorKind::StreamTruncated,
         ]
         .into_iter()
@@ -500,7 +604,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(page.items.len(), 7);
+        assert_eq!(page.items.len(), 8);
     }
 
     #[test]

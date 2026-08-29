@@ -57,14 +57,21 @@ SSE 以 `response.completed` / `response.incomplete` / `response.failed` 事件�
 1. 若 `Settings.proxyApiKey` 非空，客户端必须通过以下任一形式携带完全相同的值：
    `Authorization: Bearer ...`、`x-api-key: ...`、`api-key: ...`。缺失或不匹配返回
    `401`，且不得读取请求体、选择池中 key 或请求上游。`/health` 始终免鉴权
-2. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
-3. OpenRouter 路径和 DeepSeek OpenAI 路径注入
+2. **浏览器来源门**：带 `Origin` 头的请求必须是 Keypool 自己的 WebView
+   （`tauri://localhost` / `http(s)://tauri.localhost`）或 Vite 开发服务器
+   （`http://localhost:1420` / `http://127.0.0.1:1420`），否则返回 `403`，
+   `errorKind: 'originBlocked'`，且不得读取请求体、选择池中 key 或请求上游。
+   原生客户端（curl、Claude Code、各 SDK）不发 `Origin`，不受影响。这是防
+   「任意网页 fetch 本机代理盗刷 Key 池」的兜底：回环地址挡不住浏览器。
+   `Origin: null`（沙箱 iframe 等）同样拦截。
+3. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
+4. OpenRouter 路径和 DeepSeek OpenAI 路径注入
    `Authorization: Bearer {池中选出的 key}`；DeepSeek Anthropic 路径注入
    `x-api-key: {池中选出的 key}`
-4. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
+5. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
    `transfer-encoding`、`upgrade`、`keep-alive`、`proxy-*`、`te`、`trailer`
-5. **请求体原样透传**，不解析、不改写
-6. 仅 OpenRouter 路径可选注入排行榜头：
+6. **请求体原样透传**，不解析、不改写
+7. 仅 OpenRouter 路径可选注入排行榜头：
    `HTTP-Referer: http://localhost`、`X-Title: Keypool`；DeepSeek 路径不得注入
 
 ### 客户端配置示例
@@ -108,6 +115,7 @@ export ANTHROPIC_API_KEY=""
 | 试了多次，但**没有任何一次拿到响应头** | `502` | `retriesExhausted` |
 | 请求本身被代理拒绝（体积超限等） | `413` 等 | `badRequest` |
 | 客户端代理访问密钥缺失或错误 | `401` | `unauthorized` |
+| **浏览器来源被拦截**（带非白名单 `Origin` 头的请求） | `403` | `originBlocked` |
 | **路径不是我们服务的路由** | `404` | `notRouted` |
 | **路径对但方法不对**（如 `POST /v1/models`） | `405` | `notRouted` |
 
@@ -359,7 +367,7 @@ export interface Settings {
   autostartServer: boolean;      // app 启动时自动起代理，默认 true
   /** macOS：窗口隐藏时隐藏 Dock 图标，仅保留顶部菜单栏入口。默认 false。 */
   hideDockIcon: boolean;
-  launchAtLogin: boolean;        // 开机自启，默认 false
+  launchAtLogin: boolean;        // 开机自启，默认 false；写入即同步 macOS 登录项（LaunchAgent）
   language: Language;            // 默认 'zh-CN'
 }
 
@@ -378,6 +386,7 @@ export type ErrorKind =
   | 'upstreamStatus'   // 上游明确返回错误码，已原样透传
   | 'badRequest'       // 请求本身被代理拒绝（体积超限等），未到上游
   | 'unauthorized'     // 客户端代理访问密钥缺失/错误 → 401，未动用池中 key
+  | 'originBlocked'    // 浏览器来源被拦截 → 403，未动用池中 key（见 §1 规则 2）
   | 'streamTruncated'  // 响应头是 200，但流中途断了 —— 见下
   | 'notRouted'        // 路径/方法压根不是我们服务的路由 —— 见下
   | null;              // 成功
@@ -468,6 +477,10 @@ export interface UsageSummary {
 | `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
 
+> **`settings_update` 的副作用**：`launchAtLogin` 变化时后端会同步 macOS 登录项
+> （LaunchAgent，`tauri-plugin-autostart`），失败只记日志、不回滚已保存的设置；
+> `port` / `proxyApiKey` / 上游地址变化会重启运行中的代理。
+
 > **`settings_update` 的入参必须包一层 `patch`，不能直接传 partial 本身。**
 > 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
 > payload 的**键映射到命令的参数名**，所以一个裸 partial 会要求 Rust 侧
@@ -480,6 +493,9 @@ export interface UsageSummary {
 
 **`logs_list` 用游标不用 offset。** offset 分页在 `request:done` 持续插入新行时
 会让页码在用户脚下漂移。
+
+**`requests` 表有保留策略**：超过 30 天或超过 20 万行的记录在 `Store::open` 时和
+代理的每日后台任务中删除。UI 无需感知——游标分页只反映现存行。
 
 ```ts
 /**
@@ -512,6 +528,7 @@ export type ErrorKindFilter = Exclude<ErrorKind, null> | 'success';
 ```ts
 export interface BulkImportResult {
   added: string[];              // 新增 key 的 id，供 UI 高亮/滚动定位
+  unauthorizedRemoved: number; // 本批 DeepSeek key 因余额接口明确返回 HTTP 401 而删除的数量
   duplicatesInPaste: number;    // 粘贴内容里自身重复（多半是手滑）
   duplicatesExisting: number;   // 池里已经有了（重复导入 key 文件，很正常）
   invalid: Array<{
@@ -520,6 +537,12 @@ export interface BulkImportResult {
   }>;
 }
 ```
+
+DeepSeek 导入会在插入后立即请求 `/user/balance` 校验本批 key。只有该请求明确返回
+**HTTP 401** 时，后端才会删除对应的本批新增记录，从 `added` 中移除其 id，并累加
+`unauthorizedRemoved`。删除范围必须与本次 `added` 的 id 取交集，绝不能借此删除池中已有
+key；OpenRouter 导入也不执行这项剔除。HTTP 429、5xx、网络错误、响应解析错误等都保留
+记录和 `creditsError`，供用户稍后重试，不能被当成无效凭据自动删除。
 
 > **安全约束：`invalid` 里绝不回传原始行内容。** 一个「差一点就对」的行往往是被截断或
 > 打错的真 key，把它回显进 UI 和日志等于泄漏 key 形态的材料。只回 index 和原因。

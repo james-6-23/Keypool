@@ -115,11 +115,22 @@ export function BulkImportDialog({
               t('import.result.invalid', { count: result.invalid.length }),
             );
           }
+          if (result.unauthorizedRemoved > 0) {
+            bits.push(
+              t('import.result.unauthorizedRemoved', {
+                count: result.unauthorizedRemoved,
+              }),
+            );
+          }
           if (result.added.length > 0) {
             toast.success(t('import.toast.ok'), {
               description: bits.join(' · '),
             });
             onImported?.(result.added);
+          } else if (result.unauthorizedRemoved > 0) {
+            toast.warning(t('import.toast.unauthorizedRemoved'), {
+              description: bits.join(' · '),
+            });
           } else {
             toast.warning(t('import.toast.none'), {
               description: bits.join(' · '),

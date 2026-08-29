@@ -83,6 +83,39 @@ pub(crate) fn client_is_authorized(headers: &HeaderMap, configured: &str) -> boo
     })
 }
 
+/// Origins a browser may call the proxy from.
+///
+/// Loopback alone does not stop a browser: any website can fetch a loopback
+/// address without CORS preflight (simple requests), and the proxy is a
+/// paid-key spigot. Native clients — curl, Claude Code, the OpenAI and
+/// Anthropic SDKs — never send an `Origin` header, so its absence is the
+/// native-client signal and its presence is the browser signal. A browser
+/// request is allowed only when it came from the Keypool app itself (Tauri's
+/// custom protocol) or from the Vite dev server.
+///
+/// `Origin: null` (sandboxed iframes, privacy contexts, some file:// pages)
+/// is blocked like any other foreign origin rather than treated as absent:
+/// it costs nothing to be strict here and a sandboxed attacker page is a
+/// real browser context.
+const ALLOWED_ORIGINS: &[&str] = &[
+    "tauri://localhost",      // production webview (macOS)
+    "http://tauri.localhost", // production webview (Windows/Linux)
+    "https://tauri.localhost",
+    "http://localhost:1420", // Vite dev server
+    "http://127.0.0.1:1420",
+];
+
+pub(crate) fn client_origin_is_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get("origin") else {
+        // Native clients do not send Origin at all.
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    ALLOWED_ORIGINS.contains(&origin)
+}
+
 /// Avoid making a valid credential distinguishable byte-by-byte. This proxy is
 /// loopback-only, but the comparison is cheap and keeps authentication safe if
 /// the bind policy ever becomes configurable.
@@ -311,6 +344,43 @@ mod tests {
         let kept =
             upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", UpstreamAuth::OpenRouter);
         assert_eq!(kept.get("x-title").unwrap(), "my-app");
+    }
+    #[test]
+    fn native_clients_without_an_origin_header_are_allowed() {
+        assert!(client_origin_is_allowed(&hm(&[])));
+        assert!(client_origin_is_allowed(&hm(&[("user-agent", "curl/8")])));
+    }
+
+    #[test]
+    fn the_apps_own_webview_and_dev_server_are_allowed() {
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+        ] {
+            assert!(
+                client_origin_is_allowed(&hm(&[("origin", origin)])),
+                "{origin} should be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_browser_origin_is_blocked() {
+        for origin in [
+            "http://evil.example",
+            "https://evil.example",
+            "null",
+            "http://localhost:9999",
+            "tauri://localhost.evil.example",
+        ] {
+            assert!(
+                !client_origin_is_allowed(&hm(&[("origin", origin)])),
+                "{origin} must be blocked"
+            );
+        }
     }
 
     #[test]

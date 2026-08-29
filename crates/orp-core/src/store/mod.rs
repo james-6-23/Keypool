@@ -34,7 +34,7 @@ use rusqlite::Connection;
 use crate::{Error, Result};
 
 pub use keys::{probe_backoff, DbKeySource, MAX_PROBE_BACKOFF};
-pub use logs::{LogPage, LogQuery};
+pub use logs::{LogPage, LogQuery, LOG_MAX_ROWS, LOG_RETENTION_DAYS};
 pub use observer::SqliteObserver;
 
 /// Forward-only. To change the schema, append a new entry; never edit an
@@ -138,7 +138,15 @@ const MIGRATIONS: &[&str] = &[
 
 #[derive(Clone)]
 pub struct Store {
+    /// Every write in the system. Serialised by the mutex; see
+    /// `from_connections` for why writes and reads use separate
+    /// connections.
     conn: Arc<Mutex<Connection>>,
+    /// A second, read-only connection for long aggregate queries
+    /// (`logs_list`, `usage_summary`). WAL lets it read while the writer
+    /// commits, so paging through a month of logs no longer stalls the
+    /// proxy's per-request writes or key selection.
+    read: Arc<Mutex<Connection>>,
 }
 
 impl Store {
@@ -150,24 +158,49 @@ impl Store {
                 })?;
             }
         }
-        Self::from_connection(Connection::open(path)?)
+        let write = Connection::open(path.as_ref())?;
+        let read = Connection::open(path.as_ref())?;
+        let store = Self::from_connections(write, read)?;
+        // Enforce retention at every open (app start, CLI, tests). A prune
+        // failure must not brick startup: the next open or the prober's
+        // daily pass will retry.
+        if let Err(e) = store.prune_requests(
+            Utc::now() - chrono::Duration::days(crate::store::logs::LOG_RETENTION_DAYS),
+            crate::store::logs::LOG_MAX_ROWS,
+        ) {
+            tracing::warn!(error = %e, "request-log retention prune failed");
+        }
+        Ok(store)
     }
 
     /// A private database that vanishes with the `Store`. Used by the tests.
+    ///
+    /// A shared-cache URI rather than `open_in_memory`: the read connection
+    /// must see the same database as the writer, and plain in-memory
+    /// databases are per-connection.
     pub fn open_in_memory() -> Result<Self> {
-        Self::from_connection(Connection::open_in_memory()?)
+        let name = format!(
+            "file:orp-mem-{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let write = Connection::open_with_flags(&name, rusqlite::OpenFlags::default())?;
+        let read = Connection::open_with_flags(&name, rusqlite::OpenFlags::default())?;
+        Self::from_connections(write, read)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
-        // WAL lets a reader run while a writer commits, which is what keeps the
-        // brief lock in `on_request` from stalling a concurrent `logs_list`.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+    fn from_connections(write: Connection, read: Connection) -> Result<Self> {
+        // WAL lets a reader run while a writer commits. With the read
+        // connection on the other side of its own mutex, a long aggregate
+        // no longer holds the writer's lock for its whole duration.
+        write.pragma_update(None, "journal_mode", "WAL")?;
+        write.pragma_update(None, "foreign_keys", true)?;
         // Rather than failing instantly on a locked database.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        migrate(&conn)?;
+        write.busy_timeout(std::time::Duration::from_secs(5))?;
+        read.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&write)?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: Arc::new(Mutex::new(write)),
+            read: Arc::new(Mutex::new(read)),
         })
     }
 
@@ -176,6 +209,12 @@ impl Store {
     /// take the guard and carry on.
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The read-only connection for long aggregate queries. Same poisoning
+    /// policy as [`Self::lock`].
+    fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

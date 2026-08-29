@@ -92,6 +92,10 @@
       "label": "代理密钥错误",
       "help": "客户端没有携带设置页中配置的代理访问密钥，或携带的值不正确。请求在动用池中 key 之前已被拒绝。"
     },
+    "originBlocked": {
+      "label": "浏览器来源被拦截",
+      "help": "某个网页带上了代理不服务的 Origin 头 —— 通常是网站试图调用本代理。网站不应能动用你的 Key 池，所以请求在动用任何 key 之前就收到了 403。请改用 curl、Claude Code 或 SDK（它们不会发送 Origin）。"
+    },
     "notRouted": {
       "label": "无此路由",
       "help": "代理不服务这个路径，所以请求在动用任何 key 之前就被打回了。几乎总是客户端 base URL 配错：/api 和 /api/v1 搞混，或者客户端往一个已经以 /v1 结尾的地址后面又补了 /v1/...。把这一行的路径和你客户端配的 base URL 对一下。"
@@ -149,7 +153,8 @@
       "added": "新增 {{count}} 个",
       "duplicatesExisting": "{{count}} 个池里已有",
       "duplicatesInPaste": "{{count}} 个粘贴内重复",
-      "invalid": "{{count}} 个无效"
+      "invalid": "{{count}} 个无效",
+      "unauthorizedRemoved": "{{count}} 个 DeepSeek Key 返回 HTTP 401，已自动剔除"
     },
     "progress": {
       "title": "正在导入 {{count}} 个 {{provider}} Key",
@@ -160,6 +165,7 @@
     "toast": {
       "ok": "导入完成",
       "none": "没有导入任何 key",
+      "unauthorizedRemoved": "已剔除无效 DeepSeek Key",
       "failed": "导入失败"
     }
   },
@@ -436,6 +442,10 @@
         "title": "客户端使用了错误的代理访问密钥",
         "detail": "最近有 {{count}} 个请求在动用池中 key 之前收到 401。请把客户端的 API Key 改为设置页中保存的“代理访问密钥”。"
       },
+      "originBlocked": {
+        "title": "有网页正在尝试使用本代理",
+        "detail": "最近有 {{count}} 个请求来自代理不服务的浏览器来源，已在动用任何 key 之前以 403 拦截。这是正常的防护而非故障：如果你没有在本地网页里对接 Keypool，无需处理。"
+      },
       "notRouted": {
         "title": "有请求打在了本代理不服务的路径上",
         "detail": "最近 {{total}} 条里有 {{count}} 条在动用任何 key 之前就被打回了 —— {{paths}}。这是客户端 base URL 配错，不是 key 或上游的问题：把客户端指向上面那个 base URL，不要多加路径段 —— Claude Code 和 Codex 会自己补。"
@@ -499,6 +509,7 @@
       "all": "全部结果",
       "success": "只看成功",
       "unauthorized": "代理密钥错误",
+      "originBlocked": "浏览器来源被拦截",
       "notRouted": "路由未命中",
       "upstreamStatus": "上游错误",
       "noKeys": "无可用 key",

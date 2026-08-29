@@ -264,6 +264,16 @@ export function DashboardScreen({
       };
     }
 
+    if (count('originBlocked') > 0) {
+      return {
+        title: t('dashboard.banner.originBlocked.title'),
+        detail: t('dashboard.banner.originBlocked.detail', {
+          count: count('originBlocked'),
+        }),
+        tone: 'client',
+      };
+    }
+
     /**
      * Checked first, and on a threshold of one: a misconfigured client
      * produces nothing but these, and before v3.3 that situation rendered as

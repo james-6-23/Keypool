@@ -22,9 +22,18 @@ use tauri::{Manager, WindowEvent};
 
 use i18n::{t, M};
 use state::Shared;
+use tauri_plugin_autostart::MacosLauncher;
 
 pub fn run() {
     tauri::Builder::default()
+        // The LaunchAgent variant keeps the `launchAtLogin` setting honest on
+        // macOS: a plain login item would reopen the window, while Keypool
+        // starts hidden and stays in the tray (the window is restored by the
+        // Reopen handler when the user clicks the Dock or the tray icon).
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         // Must be first per the plugin's own docs: a second launch has to be
         // able to hand off to the first before anything else initialises.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -42,9 +51,36 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            let db_path = data_dir.join("orp.sqlite");
 
-            let store = Store::open(data_dir.join("orp.sqlite"))?;
+            let store = Store::open(&db_path)?;
+            // `orp.sqlite` holds plaintext keys, so it must not inherit a
+            // permissive umask like `settings.json` already avoids. The WAL
+            // side files are created by SQLite with the main file's mode.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(error) =
+                    std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))
+                {
+                    tracing::warn!(error = %error, "could not harden the data directory");
+                }
+                if let Err(error) =
+                    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600))
+                {
+                    tracing::warn!(error = %error, "could not harden the key database");
+                }
+            }
             let cfg = settings::load(&data_dir);
+            // The setting is the source of truth; reconcile the OS login item
+            // with it in case it was removed behind our back (or the setting
+            // predates the plugin). Best-effort, like the toggle path.
+            if cfg.launch_at_login {
+                use tauri_plugin_autostart::ManagerExt;
+                if let Err(error) = app.autolaunch().enable() {
+                    tracing::warn!(error = %error, "could not register the login item");
+                }
+            }
             let autostart = cfg.autostart_server;
 
             let shared = Arc::new(Shared::new(data_dir, store, cfg));

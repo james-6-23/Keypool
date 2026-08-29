@@ -115,6 +115,15 @@ pub enum ErrorKind {
     /// The local client omitted or supplied the wrong configured proxy access
     /// key. Rejected before a pool key or the upstream is touched.
     Unauthorized,
+    /// A browser sent an `Origin` header that is not the Keypool app itself.
+    ///
+    /// Loopback does not stop a website from fetching this proxy (simple
+    /// requests skip CORS preflight), and every successful call spends a pool
+    /// key. Native clients never send `Origin`, so its presence is the browser
+    /// signal; foreign origins get a 403 before any key or upstream is
+    /// touched. Distinct from `Unauthorized` so the log can tell "wrong key"
+    /// from "not your browser".
+    OriginBlocked,
     /// The path/method is not one we serve at all.
     ///
     /// Base-URL confusion is the most likely misconfiguration for this proxy —
@@ -257,6 +266,10 @@ pub struct RequestStarted {
 pub struct BulkImportResult {
     /// Ids of newly added keys, so the UI can highlight and scroll to them.
     pub added: Vec<String>,
+    /// Newly inserted DeepSeek keys removed after the initial balance request
+    /// returned an explicit HTTP 401.
+    #[serde(default)]
+    pub unauthorized_removed: usize,
     pub duplicates_in_paste: usize,
     pub duplicates_existing: usize,
     pub invalid: Vec<InvalidKeyLine>,

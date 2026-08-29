@@ -185,6 +185,13 @@ export type ErrorKind =
   /** Missing or wrong configured local proxy credential. Client gets 401. */
   | 'unauthorized'
   /**
+   * A browser sent an Origin header that is not the Keypool app itself.
+   * Client gets 403, before any pool key is touched. Native clients never
+   * send Origin, so its presence is the browser signal — and a website
+   * fetching the loopback proxy must not be able to spend pool keys.
+   */
+  | 'originBlocked'
+  /**
    * Response head was 200 but the body died mid-stream. §2.1 forbids retrying
    * once a stream has started, so this is recorded and never repaired. Without
    * this marker such a request is indistinguishable from a success in the log:
@@ -332,6 +339,8 @@ export interface InvalidKeyEntry {
 export interface BulkImportResult {
   /** Ids of newly added keys, so the UI can highlight and scroll to them. */
   added: string[];
+  /** Newly inserted DeepSeek keys removed after balance returned HTTP 401. */
+  unauthorizedRemoved: number;
   duplicatesInPaste: number;
   duplicatesExisting: number;
   invalid: InvalidKeyEntry[];

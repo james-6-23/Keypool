@@ -188,6 +188,30 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         return response;
     }
 
+    // Browser-origin gate, after authentication and before buffering the body
+    // or touching the key pool. A website must not be able to spend pool keys
+    // through this proxy: loopback blocks other machines, but any page in the
+    // user's browser can fetch a loopback address without CORS preflight.
+    // Native clients never send `Origin`, so only the Keypool webview itself
+    // and the Vite dev server are allowed to arrive with one.
+    if !headers::client_origin_is_allowed(&parts.headers) {
+        let message = "requests from this browser origin are blocked: only the ".to_string()
+            + "Keypool app itself may call the proxy from a browser; use curl, "
+            + "Claude Code or an SDK (which send no Origin header) instead";
+        rec.finish_proxy(
+            &state,
+            StatusCode::FORBIDDEN,
+            Some(ErrorKind::OriginBlocked),
+            &message,
+        );
+        return error_response(
+            StatusCode::FORBIDDEN,
+            dialect,
+            AUTHENTICATION_ERROR,
+            message,
+        );
+    }
+
     // CONTRACT.md §2.1, first line of the pseudocode: buffer the body up front.
     // There is no retry yet, but doing it now is the whole point — an axum
     // `Body` is a one-shot stream and cannot be re-sent, whereas `Bytes` clones

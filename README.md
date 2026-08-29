@@ -7,6 +7,8 @@
 
 Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余额；DeepSeek 官方接口
 只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
+DeepSeek 批量导入后会立即校验余额；本批中明确返回 HTTP 401 的无效 Key 会自动剔除，
+Toast 显示剔除数量。限流、网络错误和其他刷新失败仍保留，供稍后重试。
 密钥页会汇总整个 Provider 池的非负余额：OpenRouter 保持 USD；DeepSeek 按固定
 `1 USD = 7.20 CNY` 把 USD 换算后与 CNY 相加，并使用人民币符号显示。
 勾选多个 Key 后可以批量复制，按当前表格顺序每行写入一个完整 Key；明文由
@@ -54,7 +56,15 @@ DeepSeek 四条路由、池隔离、Bearer / `x-api-key` 注入、探活及余�
   这和 token 统计是同一次重构，做两遍是最差的选项
 - **token / 成本统计**（Phase 10）——`prompt_tokens` / `completion_tokens` 列存在但为
   NULL，所以 Usage 界面的请求数和错误率是真的，token 数诚实地为 0
-- 开机自启（`launchAtLogin` 已在设置里，尚未接系统 API）、自动更新、公证签名
+- 自动更新、公证签名
+
+安全与健壮性收尾（已完成）：
+
+- 浏览器来源门（非白名单 `Origin` → 403）与生产构建严格 CSP
+- `orp.sqlite` / 数据目录权限加固（0600 / 0700）
+- 请求日志保留策略（30 天 / 20 万行，启动与每日清理）
+- `logs_list` / `usage_summary` 走独立只读连接，不再阻塞代理写路径
+- 优雅停机 30 秒超时兜底；`launchAtLogin` 已接入 macOS LaunchAgent；GitHub Actions CI
 
 完整阶段表和前后端接口契约见 `CONTRACT.md`。**改接口先改那份文件。**
 
@@ -161,7 +171,15 @@ open "http://localhost:1420/?misrouted=1"          # base URL 配错的场景
 
 - 只监听 `127.0.0.1`，并支持设置可选的代理访问密钥。密钥为空时地址本身仍是安全边界；
   即使配置了密钥，也不要在没有额外网络边界控制的情况下改成 `0.0.0.0`。
-- `settings.json` 含代理访问密钥时在 macOS/Unix 上以 `0600` 权限保存。
+- **浏览器来源门**：回环地址挡不住浏览器——任意网页都能 `fetch` 本机地址而不触发
+  CORS 预检。因此带 `Origin` 头的请求只放行 Keypool 自己的 WebView 和 Vite 开发
+  服务器，其余一律 `403`（`errorKind: 'originBlocked'`），在动用任何 key 之前拒绝。
+  原生客户端（curl、Claude Code、各 SDK）不发 `Origin`，不受影响。
+- 生产构建带严格 CSP（`script-src 'self'` 等，见 `src-tauri/tauri.production.conf.json`），
+  由 `pnpm app:build` 通过 `tauri build --config` 合并。
+- `settings.json` 含代理访问密钥时在 macOS/Unix 上以 `0600` 权限保存；
+  `orp.sqlite`（含明文 key）同样 `0600`，数据目录 `0700`。
+- 请求日志有保留策略：超过 30 天或超过 20 万行的记录会在启动时与每日后台任务中清理。
 - 不跟随重定向：跟随会把注入的 `Authorization` 发到一个我们没选择的主机。
 - key 明文只存在于 SQLite 和内存中，**永不跨 IPC 边界**，前端只拿得到 `keyMasked`。
   批量导入的失败行只回传**行号和原因，绝不回传行内容**——一个「差一点就对」的行

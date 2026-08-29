@@ -4,13 +4,14 @@
 //! is a sentence shown straight to the user, never a Rust `Debug` dump. That is
 //! why `orp_core::Error`'s `Display` impls are written as sentences.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
-use orp_core::keypool::Prober;
+use orp_core::keypool::{CreditsRefreshOutcome, Prober};
 use orp_core::proxy::TracingKeyObserver;
-use orp_core::store::LogQuery;
+use orp_core::store::{LogQuery, Store};
 use orp_core::types::{
     ApiKey, BulkImportResult, ErrorKindFilter, KeyProvider, OpenRouterModel, RequestLog,
     ServerStatus, UsageSummary,
@@ -122,7 +123,7 @@ pub async fn keys_add_bulk(
 ) -> Result<BulkImportResult, String> {
     let shared = shared.inner().clone();
     let provider = provider.unwrap_or_default();
-    let result = shared
+    let mut result = shared
         .store
         .keys_add_bulk_for(&raw, provider)
         .map_err(|e| ui(&shared, e))?;
@@ -147,7 +148,13 @@ pub async fn keys_add_bulk(
         );
         // Best-effort: import already succeeded; an upstream outage must not
         // roll the bulk result back into an error for the user.
-        let _ = prober.refresh_credits(Some(result.added.as_slice())).await;
+        if let Ok(outcomes) = prober
+            .refresh_credits_detailed(Some(result.added.as_slice()))
+            .await
+        {
+            prune_unauthorized_imports(&shared.store, provider, &mut result, &outcomes)
+                .map_err(|e| ui(&shared, e))?;
+        }
         if include_claude {
             progress.start_claude();
             let _ = prober.probe_claude(Some(result.added.as_slice())).await;
@@ -157,6 +164,38 @@ pub async fn keys_add_bulk(
     }
 
     Ok(result)
+}
+
+/// Initial DeepSeek balance validation may remove only keys created by this
+/// import and only when the upstream status is explicitly HTTP 401. Other
+/// failures remain stored on the row so the user can retry them later.
+fn prune_unauthorized_imports(
+    store: &Store,
+    provider: KeyProvider,
+    result: &mut BulkImportResult,
+    outcomes: &[CreditsRefreshOutcome],
+) -> orp_core::Result<()> {
+    if provider != KeyProvider::DeepSeek {
+        return Ok(());
+    }
+
+    let imported: HashSet<String> = result.added.iter().cloned().collect();
+    let unauthorized: Vec<String> = outcomes
+        .iter()
+        .filter(|outcome| {
+            outcome.http_status == Some(401) && imported.contains(outcome.key.id.as_str())
+        })
+        .map(|outcome| outcome.key.id.clone())
+        .collect();
+    if unauthorized.is_empty() {
+        return Ok(());
+    }
+
+    store.keys_delete(&unauthorized)?;
+    let removed: HashSet<String> = unauthorized.iter().cloned().collect();
+    result.added.retain(|id| !removed.contains(id));
+    result.unauthorized_removed += unauthorized.len();
+    Ok(())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -360,6 +399,21 @@ pub async fn settings_update(
         crate::sync_dock_visibility(&app);
     }
 
+    // `launchAtLogin` is a real OS integration now, not just a stored flag.
+    // Best-effort: a failure to register the login item must not fail the
+    // settings save the user already committed to.
+    if next.launch_at_login != current.launch_at_login {
+        use tauri_plugin_autostart::ManagerExt;
+        let result = if next.launch_at_login {
+            app.autolaunch().enable()
+        } else {
+            app.autolaunch().disable()
+        };
+        if let Err(error) = result {
+            tracing::error!(error = %error, "could not update the login item");
+        }
+    }
+
     let _ = app.emit(EV_SETTINGS_UPDATED, &next);
     emit_status(&app, &shared);
     Ok(next)
@@ -428,4 +482,55 @@ fn emit_status(app: &AppHandle, shared: &Arc<Shared>) {
         let status = shared.status().await;
         let _ = app.emit(EV_SERVER_STATUS, &status);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deepseek_import_prunes_only_new_keys_with_an_explicit_401() {
+        let store = Store::open_in_memory().unwrap();
+        let existing_id = store
+            .keys_add_bulk_for("sk-existing1234", KeyProvider::DeepSeek)
+            .unwrap()
+            .added[0]
+            .clone();
+        let mut result = store
+            .keys_add_bulk_for(
+                "sk-newunauthorized1234\nsk-newratelimited1234",
+                KeyProvider::DeepSeek,
+            )
+            .unwrap();
+        let unauthorized_id = result.added[0].clone();
+        let rate_limited_id = result.added[1].clone();
+        let outcomes = vec![
+            CreditsRefreshOutcome {
+                key: store.key_by_id(&unauthorized_id).unwrap(),
+                http_status: Some(401),
+            },
+            CreditsRefreshOutcome {
+                key: store.key_by_id(&rate_limited_id).unwrap(),
+                http_status: Some(429),
+            },
+            CreditsRefreshOutcome {
+                key: store.key_by_id(&existing_id).unwrap(),
+                http_status: Some(401),
+            },
+        ];
+
+        prune_unauthorized_imports(&store, KeyProvider::OpenRouter, &mut result, &outcomes)
+            .unwrap();
+        assert_eq!(result.added.len(), 2);
+        assert_eq!(result.unauthorized_removed, 0);
+        assert!(store.key_by_id(&unauthorized_id).is_ok());
+
+        prune_unauthorized_imports(&store, KeyProvider::DeepSeek, &mut result, &outcomes).unwrap();
+
+        assert_eq!(result.added, vec![rate_limited_id.clone()]);
+        assert_eq!(result.unauthorized_removed, 1);
+        assert!(store.key_by_id(&unauthorized_id).is_err());
+        assert!(store.key_by_id(&rate_limited_id).is_ok());
+        assert!(store.key_by_id(&existing_id).is_ok());
+    }
 }

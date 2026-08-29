@@ -72,6 +72,11 @@ const PRESENTATION: Record<Exclude<ErrorKind, null>, KindPresentation> = {
     key: 'failure.unauthorized',
     tone: 'client',
   },
+  originBlocked: {
+    icon: ShieldX,
+    key: 'failure.originBlocked',
+    tone: 'client',
+  },
   // Only used for the 404 flavour; 405 is handled by presentationFor below.
   notRouted: { icon: SignpostBig, key: 'failure.notRouted', tone: 'client' },
   streamTruncated: {

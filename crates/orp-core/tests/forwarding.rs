@@ -319,6 +319,67 @@ async fn configured_proxy_key_guards_model_routes_without_leaking_upstream() {
 }
 
 #[tokio::test]
+async fn browser_origins_are_blocked_before_touching_a_key_or_upstream() {
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+
+    // A website's fetch() carries a foreign Origin and must be refused.
+    let blocked = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .header("origin", "http://evil.example")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 403);
+    let openai_error: Value = blocked.json().await.unwrap();
+    assert_eq!(openai_error["error"]["type"], "authentication_error");
+
+    // The app's own webview is a browser too, and stays welcome.
+    let allowed = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .header("origin", "tauri://localhost")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), 200);
+
+    // `Origin: null` (sandboxed iframes) is a browser context, not absence.
+    let null_origin = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .header("origin", "null")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(null_origin.status(), 403);
+
+    let forwarded = mock.requests();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "blocked origins must never reach the upstream"
+    );
+
+    let blocked_logs = logs
+        .logs()
+        .into_iter()
+        .filter(|log| log.error_kind == Some(ErrorKind::OriginBlocked))
+        .collect::<Vec<_>>();
+    assert_eq!(blocked_logs.len(), 2);
+    assert!(blocked_logs.iter().all(|log| {
+        log.origin == RequestOrigin::Proxy
+            && log.client_status == 403
+            && log.status_code.is_none()
+            && log.attempted_key_ids.is_empty()
+    }));
+}
+
+#[tokio::test]
 async fn hop_by_hop_headers_are_stripped_and_others_pass_through() {
     let mock = MockUpstream::start(Behavior::Echo).await;
     let proxy = start_proxy(&mock.base, keys()).await;

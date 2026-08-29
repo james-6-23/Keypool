@@ -199,6 +199,8 @@ const NO_KEYS_ERROR =
   'No usable key in the pool (all cooling, dead, or none configured).';
 const BAD_REQUEST_ERROR =
   'Request rejected by the proxy: body exceeds the size limit.';
+const ORIGIN_BLOCKED_ERROR =
+  'Blocked: this browser origin is not allowed to call the proxy.';
 const TRUNCATED_ERROR =
   'Upstream closed the connection mid-stream. A partial response was already sent to the client.';
 
@@ -702,6 +704,14 @@ function buildSeedLogs(
       errorKind = 'retriesExhausted';
       error = RETRIES_ERROR;
       retryCount = 3;
+    } else if (roll < 0.972) {
+      // A website tried to call the loopback proxy; refused before any key.
+      statusCode = null;
+      clientStatus = 403;
+      origin = 'proxy';
+      errorKind = 'originBlocked';
+      error = ORIGIN_BLOCKED_ERROR;
+      retryCount = 0;
     } else if (roll < 0.978) {
       // Proxy rejected the request itself; never reached upstream.
       statusCode = null;
@@ -730,9 +740,12 @@ function buildSeedLogs(
 
     const ok = errorKind === null;
     const truncated = errorKind === 'streamTruncated';
-    // These two never reach a key at all: the pool was empty, or the proxy
-    // rejected the request before selecting one.
-    const keyless = errorKind === 'noKeys' || errorKind === 'badRequest';
+    // These never reach a key at all: the pool was empty, or the proxy
+    // rejected the request before selecting one (bad body, blocked origin).
+    const keyless =
+      errorKind === 'noKeys' ||
+      errorKind === 'badRequest' ||
+      errorKind === 'originBlocked';
     const attempted = keyless
       ? []
       : buildAttemptChain(rng, keys, key.id, retryCount);
@@ -1404,6 +1417,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
       return {
         added,
+        unauthorizedRemoved: 0,
         duplicatesInPaste: parsed.duplicatesInPaste,
         duplicatesExisting,
         invalid: parsed.invalid,

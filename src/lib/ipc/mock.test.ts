@@ -534,6 +534,7 @@ describe('mock ipc', () => {
       raw: [a, b, a, 'garbage'].join('\n'),
     });
     expect(result.added).toHaveLength(2);
+    expect(result.unauthorizedRemoved).toBe(0);
     expect(result.duplicatesInPaste).toBe(1);
     expect(result.duplicatesExisting).toBe(0);
     // Physical line 3, 0-based.

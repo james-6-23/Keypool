@@ -92,6 +92,10 @@
       "label": "Wrong proxy key",
       "help": "The client omitted the proxy access key configured in Settings, or sent the wrong value. The request was rejected before any pool key was touched."
     },
+    "originBlocked": {
+      "label": "Browser origin blocked",
+      "help": "A browser page sent an Origin header the proxy does not serve — normally a website trying to call it. Websites must not be able to spend your pool keys, so the request got a 403 before any key was touched. Use curl, Claude Code or an SDK, which do not send Origin."
+    },
     "notRouted": {
       "label": "No route",
       "help": "This path is not served by the proxy, so the request was turned away before any key was touched. Almost always a client base-URL mistake: /api versus /api/v1, or a client appending /v1/... to a base that already ends in /v1. Compare the path in this row against the base URL your client is configured with."
@@ -150,7 +154,8 @@
       "added": "{{count}} added",
       "duplicatesExisting": "{{count}} already in pool",
       "duplicatesInPaste": "{{count}} repeated in paste",
-      "invalid": "{{count}} invalid"
+      "invalid": "{{count}} invalid",
+      "unauthorizedRemoved": "{{count}} rejected by DeepSeek (HTTP 401) and removed"
     },
     "progress": {
       "title": "Importing {{count}} {{provider}} keys",
@@ -161,6 +166,7 @@
     "toast": {
       "ok": "Keys imported",
       "none": "Nothing imported",
+      "unauthorizedRemoved": "Invalid DeepSeek keys removed",
       "failed": "Import failed"
     }
   },
@@ -437,6 +443,10 @@
         "title": "A client is using the wrong proxy access key",
         "detail": "{{count}} recent request(s) received a 401 before any pool key was touched. Set the client's API key to the Proxy access key saved in Settings."
       },
+      "originBlocked": {
+        "title": "A website is trying to use this proxy",
+        "detail": "{{count}} recent request(s) came from a browser origin the proxy does not serve and were blocked with 403 before any key was touched. This is normal protection, not a fault: if you are not running a local web page against Keypool, nothing to do."
+      },
       "notRouted": {
         "title": "Requests are hitting paths this proxy does not serve",
         "detail": "{{count}} of the last {{total}} were turned away before any key was used — {{paths}}. That is a client base-URL mistake, not a key or upstream problem: point your client at the base URL above with no extra path segments, since Claude Code and Codex append their own."
@@ -500,6 +510,7 @@
       "all": "Any outcome",
       "success": "Successes only",
       "unauthorized": "Wrong proxy key",
+      "originBlocked": "Blocked browser origin",
       "notRouted": "Routing misses",
       "upstreamStatus": "Upstream errors",
       "noKeys": "No usable key",

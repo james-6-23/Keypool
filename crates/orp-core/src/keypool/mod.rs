@@ -21,7 +21,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often the background loop re-applies request-log retention.
+const RETENTION_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
@@ -29,7 +32,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::proxy::KeyObserver;
-use crate::store::Store;
+use crate::store::{Store, LOG_MAX_ROWS, LOG_RETENTION_DAYS};
 use crate::types::{ApiKey, KeyProvider, KeyStatus, OpenRouterModel};
 use crate::{Config, Error, Result};
 
@@ -55,6 +58,29 @@ struct Credits {
     remaining: f64,
     currency: String,
     by_currency: BTreeMap<String, f64>,
+}
+
+#[derive(Debug)]
+struct CreditsFetchFailure {
+    message: String,
+    http_status: Option<u16>,
+}
+
+impl From<String> for CreditsFetchFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            http_status: None,
+        }
+    }
+}
+
+/// Stored result plus the structured upstream failure status, if one existed.
+/// This is backend-only metadata and is never serialized with [`ApiKey`].
+#[derive(Debug, Clone)]
+pub struct CreditsRefreshOutcome {
+    pub key: ApiKey,
+    pub http_status: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -148,7 +174,7 @@ impl Prober {
         upstream_base: &str,
         provider: KeyProvider,
         secret: &str,
-    ) -> std::result::Result<Credits, String> {
+    ) -> std::result::Result<Credits, CreditsFetchFailure> {
         let path = match provider {
             KeyProvider::OpenRouter => "/v1/credits",
             KeyProvider::DeepSeek => "/user/balance",
@@ -162,15 +188,18 @@ impl Prober {
             .await
             .map_err(|error| format!("could not reach the upstream: {error}"))?;
         let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|error| format!("credits response ended unexpectedly: {error}"))?;
+        let body = resp.text().await.map_err(|error| CreditsFetchFailure {
+            message: format!("credits response ended unexpectedly: {error}"),
+            http_status: (!status.is_success()).then_some(status.as_u16()),
+        })?;
         if !status.is_success() {
             let detail = concise_error(&body)
                 .or_else(|| status.canonical_reason().map(str::to_string))
                 .unwrap_or_else(|| "upstream rejected the request".to_string());
-            return Err(format!("HTTP {}: {detail}", status.as_u16()));
+            return Err(CreditsFetchFailure {
+                message: format!("HTTP {}: {detail}", status.as_u16()),
+                http_status: Some(status.as_u16()),
+            });
         }
         let body: Value = serde_json::from_str(&body)
             .map_err(|error| format!("invalid credits response: {error}"))?;
@@ -299,7 +328,7 @@ impl Prober {
         provider: KeyProvider,
         id: String,
         secret: String,
-    ) -> Result<ApiKey> {
+    ) -> Result<CreditsRefreshOutcome> {
         let result = {
             let _permit = context
                 .permits
@@ -309,19 +338,28 @@ impl Prober {
                 .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
             Self::fetch_credits(&context.http, &upstream, provider, &secret).await
         };
-        let updated = match result {
-            Ok(credits) => context.store.keys_set_balance(
-                &id,
-                credits.total,
-                credits.used,
-                credits.remaining,
-                &credits.currency,
-                &credits.by_currency,
-            )?,
-            Err(error) => context.store.keys_set_credits_error(&id, &error)?,
+        let (updated, http_status) = match result {
+            Ok(credits) => (
+                context.store.keys_set_balance(
+                    &id,
+                    credits.total,
+                    credits.used,
+                    credits.remaining,
+                    &credits.currency,
+                    &credits.by_currency,
+                )?,
+                None,
+            ),
+            Err(error) => (
+                context.store.keys_set_credits_error(&id, &error.message)?,
+                error.http_status,
+            ),
         };
         context.observer.on_key_updated(updated.clone());
-        Ok(updated)
+        Ok(CreditsRefreshOutcome {
+            key: updated,
+            http_status,
+        })
     }
 
     async fn probe_one_claude(
@@ -489,7 +527,7 @@ impl Prober {
                         KeyProvider::OpenRouter => openrouter_upstream,
                         KeyProvider::DeepSeek => deepseek_upstream,
                     };
-                    let balance_updated = Self::refresh_one_credits(
+                    let balance_outcome = Self::refresh_one_credits(
                         context.clone(),
                         upstream.clone(),
                         provider,
@@ -500,7 +538,7 @@ impl Prober {
                     let updated = if provider == KeyProvider::OpenRouter {
                         Self::probe_one_claude(context, upstream, model, id.clone(), secret).await?
                     } else {
-                        balance_updated
+                        balance_outcome.key
                     };
                     Ok((id, updated))
                 }
@@ -533,6 +571,20 @@ impl Prober {
     /// Emits `key:updated` after every completed attempt so the UI paints a new
     /// snapshot or a refresh failure as soon as it arrives.
     pub async fn refresh_credits(&self, ids: Option<&[String]>) -> Result<Vec<ApiKey>> {
+        Ok(self
+            .refresh_credits_detailed(ids)
+            .await?
+            .into_iter()
+            .map(|outcome| outcome.key)
+            .collect())
+    }
+
+    /// Detailed form used by import validation, where an explicit HTTP 401
+    /// must remain distinguishable from transport failures and other statuses.
+    pub async fn refresh_credits_detailed(
+        &self,
+        ids: Option<&[String]>,
+    ) -> Result<Vec<CreditsRefreshOutcome>> {
         let targets = self.store.keys_for_manual_probe(ids)?;
         if targets.is_empty() {
             return Ok(Vec::new());
@@ -551,7 +603,7 @@ impl Prober {
         };
 
         // buffer_unordered completes out of order; reassemble with `order`.
-        let results: Vec<(String, Result<ApiKey>)> = stream::iter(targets)
+        let results: Vec<(String, Result<CreditsRefreshOutcome>)> = stream::iter(targets)
             .map(|(id, secret, provider)| {
                 let context = context.clone();
                 let upstream = match provider {
@@ -559,17 +611,17 @@ impl Prober {
                     KeyProvider::DeepSeek => deepseek_upstream.clone(),
                 };
                 async move {
-                    let key =
+                    let outcome =
                         Self::refresh_one_credits(context, upstream, provider, id.clone(), secret)
                             .await;
-                    (id, key)
+                    (id, outcome)
                 }
             })
             .buffer_unordered(concurrency)
             .collect()
             .await;
 
-        let mut by_id: std::collections::HashMap<String, ApiKey> =
+        let mut by_id: std::collections::HashMap<String, CreditsRefreshOutcome> =
             std::collections::HashMap::with_capacity(results.len());
         for (id, res) in results {
             by_id.insert(id, res?);
@@ -577,8 +629,8 @@ impl Prober {
 
         let mut out = Vec::with_capacity(order.len());
         for id in order {
-            if let Some(k) = by_id.remove(&id) {
-                out.push(k);
+            if let Some(outcome) = by_id.remove(&id) {
+                out.push(outcome);
             }
         }
         Ok(out)
@@ -657,8 +709,20 @@ impl Prober {
         // The first tick fires immediately; skipping it avoids a probe storm
         // at startup when a restart has just reloaded a pool of cooling keys.
         ticker.tick().await;
+        // Retention runs here so a proxy that stays up for months keeps its
+        // request log bounded; `Store::open` already pruned once at startup.
+        let mut last_prune = Instant::now();
         loop {
             ticker.tick().await;
+            if last_prune.elapsed() >= RETENTION_PERIOD {
+                if let Err(e) = self.store.prune_requests(
+                    chrono::Utc::now() - chrono::Duration::days(LOG_RETENTION_DAYS),
+                    LOG_MAX_ROWS,
+                ) {
+                    tracing::error!(error = %e, "request-log retention prune failed");
+                }
+                last_prune = Instant::now();
+            }
             if let Err(e) = self.sweep().await {
                 tracing::error!(error = %e, "probe sweep failed");
             }

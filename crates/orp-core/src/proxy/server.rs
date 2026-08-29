@@ -29,6 +29,10 @@ use crate::{Config, Error, Result};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Idle gap allowed between two reads. See [`build_http_client`].
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long [`ServerHandle::shutdown`] waits for in-flight requests before
+/// aborting them. Longer than any normal stream; far shorter than the
+/// 120s read timeout that a hung upstream can burn.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -183,12 +187,22 @@ impl ServerHandle {
     ///
     /// Graceful rather than an abort because an in-flight request holds an
     /// upstream connection we have already paid for; tearing it down mid-stream
-    /// would bill the user for tokens they never see.
+    /// would bill the user for tokens they never see. The grace period exists
+    /// because "paid for" must stay bounded: an upstream that has gone silent
+    /// (read timeout 120s) would otherwise pin a Quit in the tray for minutes.
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
-        let _ = self.server.await;
+        if tokio::time::timeout(SHUTDOWN_GRACE, &mut self.server)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown timed out after {SHUTDOWN_GRACE:?}; aborting in-flight requests"
+            );
+            self.server.abort();
+        }
         // The prober has no shutdown channel: it is a `select!`-free sleep loop
         // and aborting between ticks cannot corrupt anything, since every state
         // change it makes is a committed sqlite write.

@@ -177,6 +177,38 @@ async fn a_failed_credits_refresh_keeps_the_last_good_balance_and_reports_error(
 }
 
 #[tokio::test]
+async fn a_credits_refresh_exposes_an_explicit_http_401_structurally() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 401,
+        body: r#"{"error":{"message":"Authentication Fails"}}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store
+        .keys_add_bulk_for("sk-deepseek12345678", KeyProvider::DeepSeek)
+        .unwrap()
+        .added[0]
+        .clone();
+    let config = Config {
+        deepseek_upstream_base: mock.base.clone(),
+        ..Config::default()
+    };
+    let (p, _obs) = prober(&mock.base, store, config);
+
+    let outcomes = p
+        .refresh_credits_detailed(Some(std::slice::from_ref(&id)))
+        .await
+        .unwrap();
+
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].http_status, Some(401));
+    assert_eq!(
+        outcomes[0].key.credits_error.as_deref(),
+        Some("HTTP 401: Authentication Fails")
+    );
+}
+
+#[tokio::test]
 async fn a_sweep_returns_a_recovered_key_to_service() {
     let mock = MockUpstream::start(Behavior::Json {
         status: 200,

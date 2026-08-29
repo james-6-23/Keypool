@@ -221,6 +221,7 @@ impl Store {
 
         Ok(BulkImportResult {
             added,
+            unauthorized_removed: 0,
             duplicates_in_paste: parsed.duplicates_in_paste,
             duplicates_existing,
             invalid: parsed.invalid,
