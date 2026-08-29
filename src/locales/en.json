@@ -55,6 +55,10 @@
     "disabled": {
       "label": "Disabled",
       "help": "Manually turned off. Will not be used until you re-enable it."
+    },
+    "unauthorized": {
+      "label": "401",
+      "help": "The credits endpoint returned HTTP 401 — this key is invalid or revoked."
     }
   },
   "failure": {
@@ -565,14 +569,13 @@
     "nextRefreshAria": "Next scheduled credit refresh: in {{countdown}}, at {{time}}",
     "refreshPaused": "Scheduled credit refresh is paused",
     "delete": "Delete",
+    "deleteUnauthorized": "Delete all 401",
+    "deleteUnauthorizedAria": "Delete all keys whose credit check returned HTTP 401 ({{count}})",
     "clear": "Clear",
     "copySelected": "Copy selected",
     "selected": "{{count}} selected",
     "emptyPool": "No keys yet. Use “Bulk import” to paste some in.",
     "emptyFilter": "No keys match this filter.",
-    "addLabel": "add label…",
-    "labelFor": "Label for {{mask}}",
-    "editLabelFor": "Edit label for {{mask}}",
     "enableKey": "Enable key",
     "disableKey": "Disable key",
     "probeThis": "Probe key",
@@ -590,11 +593,9 @@
       "claude": "Claude availability",
       "fails-desc": "Fails high→low",
       "lastUsed-desc": "Recently used",
-      "label-asc": "Label A→Z",
       "key-asc": "Key A→Z"
     },
     "col": {
-      "label": "Label",
       "status": "Status",
       "claude": "Claude",
       "remaining": "Balance",
@@ -639,7 +640,6 @@
       "deleted": "Deleted {{count}} keys",
       "deleteFailed": "Delete failed",
       "toggleFailed": "Could not change key",
-      "labelFailed": "Could not save label",
       "copied": "Copied to clipboard",
       "copiedSelected": "Copied {{count}} keys, one per line",
       "copyFailed": "Could not copy"

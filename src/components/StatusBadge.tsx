@@ -28,32 +28,49 @@ function useCountdown(until: string | null): number {
 export function StatusBadge({
   status,
   cooldownUntil = null,
+  creditsHttpStatus = null,
 }: {
   status: KeyStatus;
   cooldownUntil?: string | null;
+  creditsHttpStatus?: number | null;
 }) {
   const { t } = useTranslation();
   const remaining = useCountdown(status === 'cooling' ? cooldownUntil : null);
+  const unauthorized = creditsHttpStatus === 401;
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         {/* `status` stays the untranslated discriminator — it drives the variant
-            and every filter. Only its label is translated (§3.2.0). */}
-        <Badge variant={status} className="cursor-help">
+            and every filter. Only its label is translated (§3.2.0). A credits
+            401 is a display override: the pool row is still `active`, but the
+            credential already failed auth. */}
+        <Badge
+          variant={unauthorized ? 'dead' : status}
+          className="cursor-help"
+          aria-label={
+            unauthorized ? t('keyStatus.unauthorized.label') : undefined
+          }
+        >
           <span
             className="h-1.5 w-1.5 rounded-full bg-current"
             aria-hidden="true"
           />
-          {t(`keyStatus.${status}.label`)}
-          {status === 'cooling' && remaining > 0 && (
+          {unauthorized
+            ? t('keyStatus.unauthorized.label')
+            : t(`keyStatus.${status}.label`)}
+          {!unauthorized && status === 'cooling' && remaining > 0 && (
             <span className="tabular opacity-80">
               {t('keyStatus.cooling.remaining', { secs: remaining })}
             </span>
           )}
         </Badge>
       </TooltipTrigger>
-      <TooltipContent>{t(`keyStatus.${status}.help`)}</TooltipContent>
+      <TooltipContent>
+        {unauthorized
+          ? t('keyStatus.unauthorized.help')
+          : t(`keyStatus.${status}.help`)}
+      </TooltipContent>
     </Tooltip>
   );
 }

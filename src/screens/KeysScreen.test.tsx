@@ -256,6 +256,93 @@ describe('KeysScreen', () => {
     );
   });
 
+  it('shows 401 in the status column when a credit refresh returns HTTP 401', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const seeded = await ipc.keysList();
+    const unauthorizedId = seeded[0]?.id;
+    expect(unauthorizedId).toBeDefined();
+    __setIpcForTests({
+      ...ipc,
+      async keysList() {
+        const keys = await ipc.keysList();
+        return keys.map((key) =>
+          key.id === unauthorizedId
+            ? {
+                ...key,
+                status: 'active',
+                creditsError:
+                  'HTTP 401: Authentication Fails, Your api key: ****b975 is invalid',
+                creditsAttemptedAt: '2026-08-29T07:18:31.000Z',
+              }
+            : key,
+        );
+      },
+    });
+
+    renderScreen();
+    const badge = await screen.findByLabelText('401');
+    const row = badge.closest('[data-testid="key-row"]');
+    expect(row).not.toBeNull();
+    expect(
+      within(row as HTMLElement).queryByText('Active'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(row as HTMLElement).getByLabelText(
+        /Credit refresh failed: HTTP 401: Authentication Fails/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('filters 401 keys and deletes all of them in one action', async () => {
+    const ipc = createMockIpc({ liveEvents: false, latency: 0 });
+    const seeded = await ipc.keysList();
+    const unauthorizedIds = new Set(seeded.slice(0, 2).map((key) => key.id));
+    expect(unauthorizedIds.size).toBe(2);
+    const keysDelete = vi.spyOn(ipc, 'keysDelete');
+    __setIpcForTests({
+      ...ipc,
+      async keysList() {
+        const keys = await ipc.keysList();
+        return keys.map((key) =>
+          unauthorizedIds.has(key.id)
+            ? {
+                ...key,
+                status: 'active',
+                creditsError:
+                  'HTTP 401: Authentication Fails, Your api key is invalid',
+                creditsAttemptedAt: '2026-08-29T07:18:31.000Z',
+              }
+            : key,
+        );
+      },
+    });
+
+    const user = userEvent.setup();
+    renderScreen();
+    await waitFor(() => expect(rows().length).toBe(12));
+
+    await user.click(screen.getByLabelText('Filter by status'));
+    await user.click(await screen.findByRole('option', { name: '401' }));
+    await waitFor(() => expect(rows().length).toBe(2));
+    expect(screen.getByText('2 of 12')).toBeInTheDocument();
+    for (const row of rows()) {
+      expect(within(row as HTMLElement).getByText('401')).toBeInTheDocument();
+    }
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Delete all keys whose credit check returned HTTP 401 (2)',
+      }),
+    );
+    await waitFor(() => {
+      expect(keysDelete).toHaveBeenCalledWith({
+        ids: expect.arrayContaining([...unauthorizedIds]),
+      });
+    });
+    expect(keysDelete.mock.calls[0]?.[0].ids).toHaveLength(2);
+    await waitFor(() => expect(rows().length).toBe(0));
+  });
+
   it('keeps the last balance visible when a credit refresh fails', async () => {
     const ipc = createMockIpc({ liveEvents: false, latency: 0 });
     const listKeys = ipc.keysList.bind(ipc);
@@ -945,10 +1032,12 @@ describe('KeysScreen', () => {
     );
   });
 
-  it('renders a dash for keys with no label', async () => {
+  it('renders a row for each seeded key without a label column', async () => {
     renderScreen();
     await waitFor(() => expect(rows().length).toBe(12));
-    expect(screen.getByText('main-01')).toBeInTheDocument();
+    expect(screen.queryByText('main-01')).not.toBeInTheDocument();
+    expect(screen.queryByText('add label…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Label')).not.toBeInTheDocument();
   });
 
   it('filters by search term against the label', async () => {
@@ -1151,23 +1240,6 @@ describe('KeysScreen', () => {
       within(rows()[0] as HTMLElement).getByLabelText('Enable key'),
     );
     await waitFor(() => expect(rows().length).toBe(1));
-  });
-
-  it('edits a label inline and persists it', async () => {
-    const user = userEvent.setup();
-    renderScreen();
-    await waitFor(() => expect(rows().length).toBe(12));
-
-    // The empty-label row shows a prompt rather than a blank cell.
-    const prompts = screen.getAllByText('add label…');
-    expect(prompts.length).toBeGreaterThan(0);
-
-    await user.click(prompts[0] as HTMLElement);
-    const input = await screen.findByRole('textbox', { name: /^Label for/ });
-    await user.type(input, 'my-new-label');
-    await user.tab();
-
-    expect(await screen.findByText('my-new-label')).toBeInTheDocument();
   });
 
   describe('at a realistic pool size', () => {

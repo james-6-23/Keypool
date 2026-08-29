@@ -36,7 +36,6 @@ import {
   useServerStatus,
   useSettings,
   useSetKeyEnabled,
-  useSetKeyLabel,
 } from '@/hooks/useIpc';
 import {
   useKeyCreditRefreshTask,
@@ -52,7 +51,9 @@ import {
 } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
 import {
+  creditsHttpStatus,
   isClaudeRoutable,
+  isUnauthorizedCreditsKey,
   persistedClaudeProbeState,
   type PersistedClaudeProbeState,
 } from '@/lib/keyHealth';
@@ -70,6 +71,7 @@ const STATUS_FILTERS = [
   'cooling',
   'dead',
   'disabled',
+  'unauthorized',
 ] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 
@@ -93,7 +95,6 @@ const SORT_OPTIONS = [
   'claude',
   'fails-desc',
   'lastUsed-desc',
-  'label-asc',
   'key-asc',
 ] as const;
 type SortOption = (typeof SORT_OPTIONS)[number];
@@ -104,7 +105,6 @@ const DEEPSEEK_SORT_OPTIONS: readonly SortOption[] = [
   'status',
   'fails-desc',
   'lastUsed-desc',
-  'label-asc',
   'key-asc',
 ];
 type ClaudeProbeState =
@@ -178,9 +178,9 @@ function matchesQuickView(
 
 /** Column widths shared by the header and the virtualized rows. */
 const COLS_WITH_CLAUDE =
-  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6rem_6.5rem_5.5rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
+  'grid grid-cols-[2rem_minmax(9rem,1fr)_6rem_6.5rem_5.5rem_4.25rem_4.25rem_2.75rem_minmax(5rem,0.8fr)_5rem_6rem] items-center gap-2 px-3';
 const DEEPSEEK_COLS =
-  'grid grid-cols-[2rem_minmax(11rem,1.3fr)_7rem_6.5rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
+  'grid grid-cols-[2rem_minmax(11rem,1.3fr)_6.5rem_6rem_3rem_minmax(8rem,1fr)_6rem_6rem] items-center gap-2 px-3';
 
 function compareNullableNumber(
   a: number | null,
@@ -308,8 +308,11 @@ function sortKeys(
         return compareNullableNumber(a.creditsUsed, b.creditsUsed, -1);
       case 'total-desc':
         return compareNullableNumber(a.creditsTotal, b.creditsTotal, -1);
-      case 'status':
-        return STATUS_RANK[a.status] - STATUS_RANK[b.status];
+      case 'status': {
+        const aRank = isUnauthorizedCreditsKey(a) ? -1 : STATUS_RANK[a.status];
+        const bRank = isUnauthorizedCreditsKey(b) ? -1 : STATUS_RANK[b.status];
+        return aRank - bRank;
+      }
       case 'claude':
         return (
           CLAUDE_STATUS_RANK[persistedClaudeProbeState(a, claudeProbeModel)] -
@@ -322,8 +325,6 @@ function sortKeys(
         const bt = b.lastUsedAt ? Date.parse(b.lastUsedAt) : 0;
         return bt - at;
       }
-      case 'label-asc':
-        return a.label.localeCompare(b.label);
       case 'key-asc':
         return a.keyMasked.localeCompare(b.keyMasked);
       default:
@@ -415,7 +416,6 @@ export function KeysScreen({
   const serverStatus = useServerStatus();
   const settings = useSettings();
   const setEnabled = useSetKeyEnabled();
-  const setLabel = useSetKeyLabel();
   const {
     run: probeRun,
     progress: probeProgress,
@@ -445,7 +445,6 @@ export function KeysScreen({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** Ids from the last import, highlighted briefly so they are findable. */
   const [justImported, setJustImported] = useState<Set<string>>(new Set());
-  const [editingLabel, setEditingLabel] = useState<string | null>(null);
   const [stableDisplayOrder, setStableDisplayOrder] = useState<string[] | null>(
     null,
   );
@@ -487,7 +486,14 @@ export function KeysScreen({
       ) {
         return false;
       }
-      if (statusFilter !== 'all' && key.status !== statusFilter) return false;
+      if (statusFilter === 'unauthorized') {
+        if (!isUnauthorizedCreditsKey(key)) return false;
+      } else if (statusFilter !== 'all') {
+        if (key.status !== statusFilter) return false;
+        if (statusFilter === 'active' && isUnauthorizedCreditsKey(key)) {
+          return false;
+        }
+      }
       if (
         !isDeepSeekView &&
         claudeFilter !== 'all' &&
@@ -698,6 +704,18 @@ export function KeysScreen({
 
   const pageIds = useMemo(() => pageItems.map((k) => k.id), [pageItems]);
   const filteredIds = useMemo(() => filtered.map((k) => k.id), [filtered]);
+  const unauthorizedIds = useMemo(
+    () =>
+      (keys.data ?? [])
+        .filter((key) => {
+          if (providerFilter !== 'all' && key.provider !== providerFilter) {
+            return false;
+          }
+          return isUnauthorizedCreditsKey(key);
+        })
+        .map((key) => key.id),
+    [keys.data, providerFilter],
+  );
   const selectedIds = filteredIds.filter((id) => selected.has(id));
   const selectedCount = selectedIds.length;
   const selectedOnPage = pageIds.filter((id) => selected.has(id));
@@ -1009,6 +1027,21 @@ export function KeysScreen({
         </Select>
 
         <div className="ml-auto flex items-center gap-2">
+          {unauthorizedIds.length > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => runDelete(unauthorizedIds)}
+              disabled={remove.isPending || isProbeBusy || isCreditsRefreshBusy}
+              aria-label={t('keys.deleteUnauthorizedAria', {
+                count: unauthorizedIds.length,
+              })}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t('keys.deleteUnauthorized')}
+              <span className="tabular-nums">({unauthorizedIds.length})</span>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -1150,7 +1183,6 @@ export function KeysScreen({
           disabled={pageIds.length === 0 || isProbeBusy}
         />
         <span>Key</span>
-        <span>{t('keys.col.label')}</span>
         <span>{t('keys.col.status')}</span>
         {!isDeepSeekView && (
           <span
@@ -1260,55 +1292,11 @@ export function KeysScreen({
                     </button>
                   </span>
 
-                  {editingLabel === key.id ? (
-                    <Input
-                      autoFocus
-                      defaultValue={key.label}
-                      aria-label={t('keys.labelFor', { mask: key.keyMasked })}
-                      className="h-6 px-1 text-xs"
-                      onBlur={(e) => {
-                        const next = e.target.value.trim();
-                        setEditingLabel(null);
-                        if (next !== key.label) {
-                          setLabel.mutate(
-                            { id: key.id, label: next },
-                            {
-                              onError: (error: Error) =>
-                                toast.error(t('keys.toast.labelFailed'), {
-                                  description: error.message,
-                                }),
-                            },
-                          );
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                        if (e.key === 'Escape') {
-                          e.currentTarget.value = key.label;
-                          e.currentTarget.blur();
-                        }
-                      }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setEditingLabel(key.id)}
-                      aria-label={t('keys.editLabelFor', {
-                        mask: key.keyMasked,
-                      })}
-                      className={cn(
-                        'truncate rounded px-1 py-0.5 text-left hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        key.label === '' && 'text-muted-foreground',
-                      )}
-                    >
-                      {key.label === '' ? t('keys.addLabel') : key.label}
-                    </button>
-                  )}
-
                   <span>
                     <StatusBadge
                       status={key.status}
                       cooldownUntil={key.cooldownUntil}
+                      creditsHttpStatus={creditsHttpStatus(key.creditsError)}
                     />
                   </span>
 

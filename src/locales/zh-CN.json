@@ -55,6 +55,10 @@
     "disabled": {
       "label": "已停用",
       "help": "你手动关闭了它。重新启用前不会被使用。"
+    },
+    "unauthorized": {
+      "label": "401",
+      "help": "额度接口返回 HTTP 401，key 无效或已被吊销。"
     }
   },
   "failure": {
@@ -564,14 +568,13 @@
     "nextRefreshAria": "下次定时额度刷新：{{countdown}} 后，{{time}}",
     "refreshPaused": "定时额度刷新已暂停",
     "delete": "删除",
+    "deleteUnauthorized": "删除全部 401",
+    "deleteUnauthorizedAria": "删除全部额度校验返回 401 的 key（{{count}} 个）",
     "clear": "取消选择",
     "copySelected": "复制所选 Key",
     "selected": "已选 {{count}} 个",
     "emptyPool": "还没有 key。用「批量导入」粘一些进来。",
     "emptyFilter": "没有符合这个筛选条件的 key。",
-    "addLabel": "添加备注…",
-    "labelFor": "{{mask}} 的备注",
-    "editLabelFor": "编辑 {{mask}} 的备注",
     "enableKey": "启用这个 key",
     "disableKey": "停用这个 key",
     "probeThis": "探活 Key",
@@ -589,11 +592,9 @@
       "claude": "Claude 可用性",
       "fails-desc": "失败次数多→少",
       "lastUsed-desc": "最近使用",
-      "label-asc": "备注 A→Z",
       "key-asc": "Key A→Z"
     },
     "col": {
-      "label": "备注",
       "status": "状态",
       "claude": "Claude",
       "remaining": "余额",
@@ -638,7 +639,6 @@
       "deleted": "已删除 {{count}} 个 key",
       "deleteFailed": "删除失败",
       "toggleFailed": "无法修改这个 key",
-      "labelFailed": "备注保存失败",
       "copied": "已复制到剪贴板",
       "copiedSelected": "已复制 {{count}} 个 Key，每行一个",
       "copyFailed": "复制失败"
