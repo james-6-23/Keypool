@@ -335,6 +335,18 @@ pub struct UsageByModel {
     pub tokens: u64,
 }
 
+/// One equal-width slice of a `usage_summary` range. `start` is inclusive;
+/// the slice ends where the next one starts (the last one ends at `rangeTo`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBucket {
+    pub start: DateTime<Utc>,
+    pub requests: u64,
+    /// Requests in the slice with a non-null `error_kind`.
+    pub errors: u64,
+    pub tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
@@ -348,6 +360,10 @@ pub struct UsageSummary {
     /// while appearing in neither breakdown. The UI says so explicitly.
     pub by_key: Vec<UsageByKey>,
     pub by_model: Vec<UsageByModel>,
+    /// The range split into equal-width buckets, oldest first. Empty buckets
+    /// are present with zero counts so a chart never has to fill gaps.
+    #[serde(default)]
+    pub timeline: Vec<UsageBucket>,
 }
 
 #[cfg(test)]

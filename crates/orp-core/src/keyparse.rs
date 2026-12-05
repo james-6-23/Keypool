@@ -12,10 +12,9 @@
 
 use std::collections::HashSet;
 
+use crate::provider::provider_spec;
 use crate::types::{InvalidKeyLine, InvalidKeyReason, KeyProvider};
 
-const OPENROUTER_PREFIX: &str = "sk-or-v1-";
-const DEEPSEEK_PREFIX: &str = "sk-";
 /// Bytes required after the prefix. **Bytes, not characters** — §3.2.1 clause 4
 /// is explicit, and the two differ for any non-ASCII paste.
 const MIN_REMAINDER_BYTES: usize = 8;
@@ -38,24 +37,20 @@ pub struct ParsedImport {
 
 /// §3.2.1 clause 4.
 fn validate(segment: &str, provider: KeyProvider) -> Result<(), InvalidKeyReason> {
-    let prefix = match provider {
-        KeyProvider::OpenRouter => OPENROUTER_PREFIX,
-        KeyProvider::DeepSeek => {
-            // OpenRouter keys also begin with `sk-`; reject them explicitly so a
-            // provider-selection slip is caught before credentials are sent to
-            // the wrong upstream.
-            if segment.starts_with(OPENROUTER_PREFIX) {
-                return Err(InvalidKeyReason::BadPrefix);
-            }
-            DEEPSEEK_PREFIX
-        }
-    };
-    if !segment.starts_with(prefix) {
+    let spec = provider_spec(provider);
+    if spec
+        .forbidden_prefixes
+        .iter()
+        .any(|forbidden| segment.starts_with(forbidden))
+    {
         return Err(InvalidKeyReason::BadPrefix);
     }
-    // Both prefixes are pure ASCII and `starts_with` just matched, so this byte
+    if !segment.starts_with(spec.key_prefix) {
+        return Err(InvalidKeyReason::BadPrefix);
+    }
+    // Prefixes are pure ASCII and `starts_with` just matched, so this byte
     // index is guaranteed to be a char boundary.
-    let remainder = &segment[prefix.len()..];
+    let remainder = &segment[spec.key_prefix.len()..];
     // `str::len()` is a byte count, which is exactly what clause 4 asks for.
     if remainder.len() < MIN_REMAINDER_BYTES {
         return Err(InvalidKeyReason::TooShort);
@@ -161,8 +156,9 @@ mod tests {
         // so this is VALID. A `chars().count()` implementation calls it
         // `tooShort` and the two sides disagree in front of the user.
         let key = "sk-or-v1-中文中文";
-        assert_eq!(key[OPENROUTER_PREFIX.len()..].chars().count(), 4);
-        assert_eq!(key[OPENROUTER_PREFIX.len()..].len(), 12);
+        let prefix_len = provider_spec(KeyProvider::OpenRouter).key_prefix.len();
+        assert_eq!(key[prefix_len..].chars().count(), 4);
+        assert_eq!(key[prefix_len..].len(), 12);
 
         let p = parse_bulk(key);
         assert_eq!(secrets(&p), [key], "byte rule must accept 4 CJK chars");

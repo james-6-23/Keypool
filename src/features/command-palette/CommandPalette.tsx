@@ -1,0 +1,436 @@
+import { useEffect, useMemo, useState } from 'react';
+import { DeepSeek, OpenRouter } from '@lobehub/icons';
+import {
+  Activity,
+  BarChart3,
+  Copy,
+  KeyRound,
+  Languages,
+  Moon,
+  Play,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Settings2,
+  Square,
+  Stethoscope,
+  Sun,
+  Upload,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  useKeys,
+  useServerStatus,
+  useServerToggle,
+  useSettings,
+  useUpdateSettings,
+} from '@/hooks/useIpc';
+import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
+import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
+import { useTheme } from '@/hooks/useTheme';
+import { setLanguage, useTranslation } from '@/lib/i18n';
+import { useWorkbench, type ScreenId } from '@/stores/workbenchStore';
+import { cn } from '@/lib/utils';
+
+interface CommandItem {
+  id: string;
+  group: 'nav' | 'actions' | 'connect' | 'keys';
+  label: string;
+  subtitle?: string;
+  shortcut?: string;
+  keywords: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+function buildSnippet(
+  provider: 'openRouter' | 'deepSeek',
+  client: 'claude' | 'openai',
+  port: number,
+  proxyApiKey: string,
+): string {
+  const token = proxyApiKey.trim() || 'dummy';
+  const base =
+    provider === 'deepSeek'
+      ? `http://127.0.0.1:${port}/deepseek`
+      : `http://127.0.0.1:${port}`;
+  if (client === 'claude') {
+    return [
+      `export ANTHROPIC_BASE_URL="${base}"`,
+      `export ANTHROPIC_AUTH_TOKEN="${token}"`,
+      'export ANTHROPIC_API_KEY=""',
+    ].join('\n');
+  }
+  return [
+    `export OPENAI_BASE_URL="${base}/v1"`,
+    `export OPENAI_API_KEY="${token}"`,
+  ].join('\n');
+}
+
+export function CommandPalette() {
+  const { t, i18n } = useTranslation();
+  const wb = useWorkbench();
+  const status = useServerStatus();
+  const toggleServer = useServerToggle();
+  const keys = useKeys();
+  const settings = useSettings();
+  const updateSettings = useUpdateSettings();
+  const probeTask = useKeyProbeTask();
+  const creditTask = useKeyCreditRefreshTask();
+  const [theme, toggleTheme] = useTheme();
+
+  const [query, setQuery] = useState('');
+  const [selectedIndex, setSelectedIndex] = useState(0);
+
+  useEffect(() => {
+    if (wb.commandPaletteOpen) {
+      setQuery('');
+      setSelectedIndex(0);
+    }
+  }, [wb.commandPaletteOpen]);
+
+  const port = status.data?.port ?? settings.data?.port ?? 3100;
+  const proxyApiKey = settings.data?.proxyApiKey ?? '';
+  const running = status.data?.running ?? false;
+
+  const items = useMemo<CommandItem[]>(() => {
+    const close = () => wb.setCommandPaletteOpen(false);
+    const navItems: Array<{ id: ScreenId; icon: React.ReactNode; shortcut: string }> = [
+      { id: 'dashboard', icon: <Activity className="h-3.5 w-3.5" />, shortcut: '⌘1' },
+      { id: 'keys', icon: <KeyRound className="h-3.5 w-3.5" />, shortcut: '⌘2' },
+      { id: 'logs', icon: <ScrollText className="h-3.5 w-3.5" />, shortcut: '⌘3' },
+      { id: 'usage', icon: <BarChart3 className="h-3.5 w-3.5" />, shortcut: '⌘4' },
+      { id: 'settings', icon: <Settings2 className="h-3.5 w-3.5" />, shortcut: '⌘5' },
+    ];
+
+    const list: CommandItem[] = [
+      ...navItems.map((n) => ({
+        id: `nav:${n.id}`,
+        group: 'nav' as const,
+        label: t(`app.nav.${n.id}`),
+        shortcut: n.shortcut,
+        keywords: `${n.id} ${t(`app.nav.${n.id}`)}`,
+        icon: n.icon,
+        run: () => {
+          wb.navigate(n.id);
+          close();
+        },
+      })),
+      {
+        id: 'scope:all',
+        group: 'nav',
+        label: t('workbench.scope.all'),
+        shortcut: '⌥1',
+        keywords: 'all provider scope 全部',
+        icon: <KeyRound className="h-3.5 w-3.5" />,
+        run: () => {
+          wb.setProviderScope('all');
+          close();
+        },
+      },
+      {
+        id: 'scope:openRouter',
+        group: 'nav',
+        label: 'OpenRouter',
+        shortcut: '⌥2',
+        keywords: 'openrouter provider scope',
+        icon: <OpenRouter size={14} />,
+        run: () => {
+          wb.setProviderScope('openRouter');
+          close();
+        },
+      },
+      {
+        id: 'scope:deepSeek',
+        group: 'nav',
+        label: 'DeepSeek',
+        shortcut: '⌥3',
+        keywords: 'deepseek provider scope',
+        icon: <DeepSeek.Color size={14} />,
+        run: () => {
+          wb.setProviderScope('deepSeek');
+          close();
+        },
+      },
+      {
+        id: 'act:toggle-server',
+        group: 'actions',
+        label: running
+          ? t('workbench.command.stopProxy')
+          : t('workbench.command.startProxy'),
+        keywords: 'proxy server start stop 启动 停止',
+        icon: running ? (
+          <Square className="h-3.5 w-3.5 text-destructive" />
+        ) : (
+          <Play className="h-3.5 w-3.5 text-status-active" />
+        ),
+        run: () => {
+          toggleServer.mutate(!running);
+          close();
+        },
+      },
+      {
+        id: 'act:import',
+        group: 'actions',
+        label: t('workbench.command.importKeys'),
+        shortcut: '⌘I',
+        keywords: 'import keys bulk add 导入',
+        icon: <Upload className="h-3.5 w-3.5" />,
+        run: () => {
+          close();
+          wb.openImportDialog();
+        },
+      },
+      {
+        id: 'act:probe-all',
+        group: 'actions',
+        label: t('workbench.command.probeAll'),
+        keywords: 'probe check health claude 探测 检测',
+        icon: <Stethoscope className="h-3.5 w-3.5" />,
+        run: () => {
+          const allIds = (keys.data ?? []).map((k) => k.id);
+          if (allIds.length > 0) probeTask.runProbe(allIds, 'all');
+          close();
+        },
+      },
+      {
+        id: 'act:refresh-credits',
+        group: 'actions',
+        label: t('workbench.command.refreshAllCredits'),
+        keywords: 'credits balance refresh 余额 刷新',
+        icon: <RefreshCw className="h-3.5 w-3.5" />,
+        run: () => {
+          const allIds = (keys.data ?? []).map((k) => k.id);
+          if (allIds.length > 0) creditTask.refreshCredits(allIds, 'all');
+          close();
+        },
+      },
+      {
+        id: 'act:theme',
+        group: 'actions',
+        label: t('workbench.command.toggleTheme'),
+        keywords: 'theme dark light 主题 暗色 浅色',
+        icon:
+          theme === 'dark' ? (
+            <Sun className="h-3.5 w-3.5" />
+          ) : (
+            <Moon className="h-3.5 w-3.5" />
+          ),
+        run: () => {
+          toggleTheme();
+          close();
+        },
+      },
+      {
+        id: 'act:lang',
+        group: 'actions',
+        label: t('workbench.command.toggleLang'),
+        keywords: 'language chinese english 语言 中文 英文',
+        icon: <Languages className="h-3.5 w-3.5" />,
+        run: () => {
+          const nextLang = i18n.language === 'zh-CN' ? 'en' : 'zh-CN';
+          setLanguage(nextLang);
+          updateSettings.mutate({ language: nextLang });
+          close();
+        },
+      },
+    ];
+
+    for (const provider of ['openRouter', 'deepSeek'] as const) {
+      const providerName = provider === 'deepSeek' ? 'DeepSeek' : 'OpenRouter';
+      for (const client of ['claude', 'openai'] as const) {
+        const clientName = client === 'claude' ? 'Claude Code' : 'OpenAI SDK';
+        list.push({
+          id: `copy:${provider}:${client}`,
+          group: 'connect',
+          label: t('workbench.command.copyClient', {
+            provider: providerName,
+            client: clientName,
+          }),
+          keywords: `copy env config ${providerName} ${clientName} 复制 配置`,
+          icon: <Copy className="h-3.5 w-3.5" />,
+          run: () => {
+            const text = buildSnippet(provider, client, port, proxyApiKey);
+            void navigator.clipboard?.writeText(text);
+            toast.success(
+              t('workbench.command.copiedSnippet', {
+                provider: providerName,
+                client: clientName,
+              }),
+            );
+            close();
+          },
+        });
+      }
+    }
+
+    const q = query.trim().toLowerCase();
+    if (q.length > 0) {
+      for (const key of (keys.data ?? []).slice(0, 200)) {
+        if (
+          key.keyMasked.toLowerCase().includes(q) ||
+          key.label.toLowerCase().includes(q)
+        ) {
+          list.push({
+            id: `key:${key.id}`,
+            group: 'keys',
+            label: key.label || key.keyMasked,
+            subtitle: key.label ? key.keyMasked : key.provider,
+            keywords: `${key.label} ${key.keyMasked} ${key.provider}`,
+            icon:
+              key.provider === 'deepSeek' ? (
+                <DeepSeek.Color size={14} />
+              ) : (
+                <OpenRouter size={14} />
+              ),
+            run: () => {
+              wb.openKeyInspector(key.id, key.provider);
+              close();
+            },
+          });
+        }
+      }
+    }
+
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.keywords.toLowerCase().includes(q) ||
+        (item.subtitle?.toLowerCase().includes(q) ?? false),
+    );
+  }, [
+    wb,
+    t,
+    running,
+    toggleServer,
+    keys.data,
+    probeTask,
+    creditTask,
+    theme,
+    toggleTheme,
+    i18n.language,
+    updateSettings,
+    port,
+    proxyApiKey,
+    query,
+  ]);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [query]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedIndex((i) => (items.length === 0 ? 0 : (i + 1) % items.length));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedIndex((i) =>
+        items.length === 0 ? 0 : (i - 1 + items.length) % items.length,
+      );
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      items[selectedIndex]?.run();
+    }
+  };
+
+  const groups: Array<{ id: CommandItem['group']; title: string }> = [
+    { id: 'nav', title: t('workbench.command.groupNav') },
+    { id: 'actions', title: t('workbench.command.groupActions') },
+    { id: 'connect', title: t('workbench.command.groupConnect') },
+    { id: 'keys', title: t('workbench.command.groupKeys') },
+  ];
+
+  let flatCursor = 0;
+
+  return (
+    <Dialog
+      open={wb.commandPaletteOpen}
+      onOpenChange={wb.setCommandPaletteOpen}
+    >
+      <DialogContent
+        className="max-w-[34rem] gap-0 overflow-hidden p-0"
+        onKeyDown={onKeyDown}
+      >
+        <DialogTitle className="sr-only">
+          {t('workbench.command.trigger')}
+        </DialogTitle>
+        <div className="flex items-center gap-2.5 border-b border-border/80 px-3.5 py-2.5">
+          <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+          <input
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('workbench.command.placeholder')}
+            className="h-7 w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+          <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-[24rem] overflow-y-auto p-1.5">
+          {items.length === 0 ? (
+            <div className="py-10 text-center text-[12.5px] text-muted-foreground">
+              {t('workbench.command.empty')}
+            </div>
+          ) : (
+            groups.map((group) => {
+              const groupItems = items.filter((item) => item.group === group.id);
+              if (groupItems.length === 0) return null;
+              return (
+                <div key={group.id} className="mb-1.5 last:mb-0">
+                  <div className="px-2.5 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {group.title}
+                  </div>
+                  {groupItems.map((item) => {
+                    const idx = flatCursor++;
+                    const active = idx === selectedIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={item.run}
+                        className={cn(
+                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors',
+                          active
+                            ? 'bg-primary/12 text-foreground'
+                            : 'text-foreground/85 hover:bg-muted/60',
+                        )}
+                      >
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                          {item.icon}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {item.label}
+                        </span>
+                        {item.subtitle && (
+                          <span className="truncate font-mono text-[11px] text-muted-foreground">
+                            {item.subtitle}
+                          </span>
+                        )}
+                        {item.shortcut && (
+                          <kbd className="rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {item.shortcut}
+                          </kbd>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

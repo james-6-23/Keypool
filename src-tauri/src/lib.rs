@@ -83,7 +83,12 @@ pub fn run() {
             }
             let autostart = cfg.autostart_server;
 
-            let shared = Arc::new(Shared::new(data_dir, store, cfg));
+            let shared = Arc::new(Shared::new(
+                data_dir,
+                store,
+                cfg,
+                events::EmitKeyObserver::new(app.handle().clone()),
+            )?);
             app.manage(shared.clone());
 
             build_tray(app.handle(), shared.settings().language)?;
@@ -293,14 +298,10 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
                     });
                 }
                 "quit" => {
-                    // Stop the proxy before exiting so in-flight requests finish
-                    // rather than being cut mid-stream — the user already paid
-                    // for those tokens.
-                    let shared = app.state::<Arc<Shared>>().inner().clone();
-                    tauri::async_runtime::spawn(async move {
-                        commands::stop(&shared).await;
-                        std::process::exit(0);
-                    });
+                    // Route through Tauri's standard exit lifecycle so
+                    // `RunEvent::ExitRequested` stops the proxy gracefully and
+                    // `tauri-plugin-window-state` persists window bounds.
+                    app.exit(0);
                 }
                 _ => {}
             }

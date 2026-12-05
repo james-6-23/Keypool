@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::{decode_ts, encode_ts, Store};
 use crate::keyparse::parse_bulk_for;
-use crate::proxy::{KeyAction, KeyLease, KeySelection, KeySource};
+use crate::proxy::keysource::{KeyCapability, KeyLease, KeySelection, KeySource, SelectionQuery};
+use crate::proxy::KeyAction;
 use crate::types::{mask_key, ApiKey, BulkImportResult, KeyProvider, KeyStatus};
 use crate::{Error, Result};
 
@@ -149,25 +150,60 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
     })
 }
 
+/// Internal full record (including plaintext secret and SQLite rowid) used to
+/// hydrate [`crate::keypool::InMemoryKeyPool`]. Never leaves `orp-core`.
+#[derive(Clone)]
+pub struct StoredKeyRecord {
+    pub key: ApiKey,
+    pub secret: String,
+    pub rowid: i64,
+}
+
 impl Store {
     /// Insertion order, which is what the UI shows and what `DbKeySource`
     /// selects from. `rowid` gives it for free and survives restarts.
     pub fn keys_list(&self) -> Result<Vec<ApiKey>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt =
             conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys ORDER BY rowid"))?;
         let rows = stmt.query_map([], row_to_api_key)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Load all keys with their secrets and rowids for in-memory pool hydration.
+    pub fn keys_list_with_secrets(&self) -> Result<Vec<StoredKeyRecord>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SELECT_COLUMNS}, rowid FROM keys ORDER BY rowid"
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            let key = row_to_api_key(row)?;
+            let secret: String = row.get(1)?;
+            let rowid: i64 = row.get("rowid")?;
+            Ok(StoredKeyRecord { key, secret, rowid })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// O(1) SQLite count of `(total_keys, active_keys)` on the read connection.
+    pub fn keys_pool_counts(&self) -> Result<(usize, usize)> {
+        let conn = self.reader();
+        let (total, active): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) FROM keys",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((total as usize, active as usize))
+    }
+
     pub fn keys_count(&self) -> Result<usize> {
-        let conn = self.lock();
+        let conn = self.reader();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM keys", [], |r| r.get(0))?;
         Ok(n as usize)
     }
 
     pub fn keys_count_for(&self, provider: KeyProvider) -> Result<usize> {
-        let conn = self.lock();
+        let conn = self.reader();
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM keys WHERE provider = ?1",
             params![provider_to_str(provider)],
@@ -398,7 +434,7 @@ impl Store {
     }
 
     pub fn key_by_id(&self, id: &str) -> Result<ApiKey> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys WHERE id = ?1"))?;
         stmt.query_row(params![id], row_to_api_key)
             .map_err(|e| match e {
@@ -430,40 +466,58 @@ impl Store {
     /// `mark_probe_result` — keeping the three apart is what stops one of them
     /// quietly undoing another.
     pub(crate) fn apply_key_action(&self, id: &str, action: KeyAction) -> Result<()> {
-        let conn = self.lock();
-        match action {
-            KeyAction::Untouched => {}
-            KeyAction::Succeeded => {
-                conn.execute(
-                    "UPDATE keys SET consecutive_failures = 0, last_error = NULL, \
-                     status = CASE WHEN status = 'cooling' THEN 'active' ELSE status END, \
-                     cooldown_until = CASE WHEN status = 'cooling' THEN NULL ELSE cooldown_until END \
-                     WHERE id = ?1",
-                    params![id],
-                )?;
-            }
-            KeyAction::Cool(d) => {
-                let until = Utc::now() + chrono::Duration::from_std(d).unwrap_or_default();
-                // A disabled key must not be quietly promoted to cooling —
-                // that would put it back in the selection pool when its
-                // cooldown lapsed, undoing an explicit user decision.
-                conn.execute(
-                    "UPDATE keys SET status = CASE WHEN status IN ('dead','disabled') \
-                     THEN status ELSE 'cooling' END, \
-                     cooldown_until = ?1, consecutive_failures = consecutive_failures + 1 \
-                     WHERE id = ?2",
-                    params![encode_ts(until), id],
-                )?;
-            }
-            KeyAction::Kill => {
-                conn.execute(
-                    "UPDATE keys SET status = 'dead', cooldown_until = NULL, \
-                     consecutive_failures = consecutive_failures + 1 WHERE id = ?1",
-                    params![id],
-                )?;
+        self.apply_key_action_with_reason(id, action, None)?;
+        Ok(())
+    }
+
+    pub(crate) fn apply_key_action_with_reason(
+        &self,
+        id: &str,
+        action: KeyAction,
+        reason: Option<&str>,
+    ) -> Result<Option<ApiKey>> {
+        {
+            let conn = self.lock();
+            match action {
+                KeyAction::Untouched => return Ok(None),
+                KeyAction::Succeeded => {
+                    conn.execute(
+                        "UPDATE keys SET consecutive_failures = 0, last_error = NULL, \
+                         status = CASE WHEN status = 'cooling' THEN 'active' ELSE status END, \
+                         cooldown_until = CASE WHEN status = 'cooling' THEN NULL ELSE cooldown_until END \
+                         WHERE id = ?1",
+                        params![id],
+                    )?;
+                }
+                KeyAction::Cool(d) => {
+                    let until = Utc::now() + chrono::Duration::from_std(d).unwrap_or_default();
+                    // A dead or disabled key must not be promoted to cooling or
+                    // receive a cooldown_until timestamp (CONTRACT.md §3.1).
+                    conn.execute(
+                        "UPDATE keys SET \
+                         status = CASE WHEN status IN ('dead','disabled') THEN status ELSE 'cooling' END, \
+                         cooldown_until = CASE WHEN status IN ('dead','disabled') THEN NULL ELSE ?1 END, \
+                         consecutive_failures = consecutive_failures + 1, \
+                         last_error = COALESCE(?2, last_error) \
+                         WHERE id = ?3",
+                        params![encode_ts(until), reason, id],
+                    )?;
+                }
+                KeyAction::Kill => {
+                    conn.execute(
+                        "UPDATE keys SET status = 'dead', cooldown_until = NULL, \
+                         consecutive_failures = consecutive_failures + 1, \
+                         last_error = COALESCE(?1, last_error) \
+                         WHERE id = ?2",
+                        params![reason, id],
+                    )?;
+                }
             }
         }
-        Ok(())
+        match self.key_by_id(id) {
+            Ok(key) => Ok(Some(key)),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Cooling keys whose cooldown has elapsed, as `(id, secret, provider)`.
@@ -547,8 +601,9 @@ impl Store {
     }
 
     /// §2.3: a failed probe re-cools with the interval doubled, capped at 30
-    /// minutes. The doubling is derived from `consecutive_failures` rather than
-    /// stored separately, so there is only one counter to keep honest.
+    /// minutes. `dead` and `disabled` keys remain in their existing state and
+    /// never receive a `cooldown_until` timestamp (so a failed manual probe of
+    /// a `dead` key never resurrects it into automatic background probing).
     pub fn mark_probe_failure(&self, id: &str, base: Duration, error: &str) -> Result<ApiKey> {
         {
             let conn = self.lock();
@@ -560,9 +615,10 @@ impl Store {
             let backoff = probe_backoff(base, failures + 1);
             let until = Utc::now() + chrono::Duration::from_std(backoff).unwrap_or_default();
             conn.execute(
-                "UPDATE keys SET status = CASE WHEN status = 'disabled' THEN status \
-                 ELSE 'cooling' END, \
-                 cooldown_until = ?1, consecutive_failures = ?2, last_error = ?3 WHERE id = ?4",
+                "UPDATE keys SET \
+                 status = CASE WHEN status IN ('disabled', 'dead') THEN status ELSE 'cooling' END, \
+                 cooldown_until = CASE WHEN status IN ('disabled', 'dead') THEN NULL ELSE ?1 END, \
+                 consecutive_failures = ?2, last_error = ?3 WHERE id = ?4",
                 params![encode_ts(until), failures + 1, error, id],
             )?;
         }
@@ -581,8 +637,7 @@ impl Store {
         self.apply_key_action(id, KeyAction::Cool(cooldown))
     }
 
-    /// Per-key accounting after a request. Touches counters only — never
-    /// `status`, which belongs to `apply_key_action`.
+    #[cfg(test)]
     pub(crate) fn record_key_usage(&self, key_id: &str, tokens: u64) -> Result<()> {
         let conn = self.lock();
         conn.execute(
@@ -618,23 +673,15 @@ impl DbKeySource {
         Self { store }
     }
 
-    fn select(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
-        // Cooling keys whose time has passed are usable again. Reading the
-        // expiry here rather than waiting for §2.3's prober means a 60s
-        // rate-limit cooldown ends on time even if the probe tick is late.
-        // The *status* stays `cooling` until the prober confirms — this only
-        // governs selection.
+    fn select(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
         let now = encode_ts(Utc::now());
-        let conn = self.store.lock();
+        let conn = self.store.reader();
 
-        let (provider, capability_clause, exclude_param_start) = match selection {
-            KeySelection::General => (KeyProvider::OpenRouter, "", 3),
-            KeySelection::Claude => (
-                KeyProvider::OpenRouter,
-                "AND claude_usable = 1 AND credits_remaining > ?3",
-                4,
-            ),
-            KeySelection::DeepSeek => (KeyProvider::DeepSeek, "", 3),
+        let is_claude = query.capability == Some(KeyCapability::Claude);
+        let (capability_clause, exclude_param_start) = if is_claude {
+            ("AND claude_usable = 1 AND credits_remaining > ?3", 4)
+        } else {
+            ("", 3)
         };
 
         let placeholders = if exclude.is_empty() {
@@ -647,13 +694,10 @@ impl DbKeySource {
             format!("AND id NOT IN ({list})")
         };
 
-        let order_clause = match selection {
-            KeySelection::Claude => {
-                "credits_remaining DESC, last_used_at IS NOT NULL, last_used_at, rowid"
-            }
-            KeySelection::General | KeySelection::DeepSeek => {
-                "last_used_at IS NOT NULL, last_used_at, rowid"
-            }
+        let order_clause = if is_claude {
+            "credits_remaining DESC, last_used_at IS NOT NULL, last_used_at, rowid"
+        } else {
+            "last_used_at IS NOT NULL, last_used_at, rowid"
         };
 
         let sql = format!(
@@ -665,9 +709,9 @@ impl DbKeySource {
         );
 
         let minimum_credits = CLAUDE_MIN_REMAINING_CREDITS;
-        let provider = provider_to_str(provider);
+        let provider = provider_to_str(query.provider);
         let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &provider];
-        if selection == KeySelection::Claude {
+        if is_claude {
             params.push(&minimum_credits);
         }
         for id in exclude {
@@ -686,18 +730,28 @@ impl DbKeySource {
 
 impl KeySource for DbKeySource {
     fn next(&self, exclude: &[String]) -> Option<KeyLease> {
-        self.select(exclude, KeySelection::General)
+        self.select(exclude, SelectionQuery::provider(KeyProvider::OpenRouter))
     }
 
     fn next_for(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
-        self.select(exclude, selection)
+        self.select(exclude, selection.into())
+    }
+
+    fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
+        self.select(exclude, query)
+    }
+
+    fn has_usable_key(&self, query: SelectionQuery) -> bool {
+        self.select(&[], query).is_some()
     }
 
     fn report(&self, lease: &KeyLease, action: KeyAction) {
+        self.report_with_reason(lease, action, None);
+    }
+
+    fn report_with_reason(&self, lease: &KeyLease, action: KeyAction, reason: Option<&str>) {
         let Some(id) = &lease.id else { return };
-        if let Err(e) = self.store.apply_key_action(id, action) {
-            // Losing a verdict degrades rotation quality but must not fail a
-            // request that has already been answered.
+        if let Err(e) = self.store.apply_key_action_with_reason(id, action, reason) {
             tracing::error!(key = %lease.masked(), error = %e, "could not record key outcome");
         }
     }

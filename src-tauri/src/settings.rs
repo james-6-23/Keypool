@@ -41,30 +41,49 @@ pub fn save(data_dir: &Path, cfg: &Config) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| t(lang, M::SettingsSerialiseFailed(&e.to_string())))?;
     let path = settings_path(data_dir);
+    let tmp_path = data_dir.join(format!("settings.{}.tmp", uuid::Uuid::new_v4()));
 
-    // `settings.json` now contains the optional local proxy credential. Create
-    // and keep it owner-only on Unix rather than inheriting a permissive umask.
+    // Atomic write: create owner-only temp file, fsync, then rename into place
+    // so a crash mid-write never corrupts settings.json.
     #[cfg(unix)]
     {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(&path)
+            .open(&tmp_path)
             .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))?;
         file.write_all(json.as_bytes())
-            .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
+            .and_then(|()| file.sync_all())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                t(lang, M::SettingsWriteFailed(&e.to_string()))
+            })?;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)).map_err(
+            |e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                t(lang, M::SettingsWriteFailed(&e.to_string()))
+            },
+        )?;
+        std::fs::rename(&tmp_path, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            t(lang, M::SettingsWriteFailed(&e.to_string()))
+        })
     }
 
     #[cfg(not(unix))]
     {
-        std::fs::write(path, json).map_err(|e| t(lang, M::SettingsWriteFailed(&e.to_string())))
+        std::fs::write(&tmp_path, json).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            t(lang, M::SettingsWriteFailed(&e.to_string()))
+        })?;
+        std::fs::rename(&tmp_path, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            t(lang, M::SettingsWriteFailed(&e.to_string()))
+        })
     }
 }
 

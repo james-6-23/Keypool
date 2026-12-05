@@ -53,7 +53,7 @@ export function StatusBadge({
           }
         >
           <span
-            className="h-1.5 w-1.5 rounded-full bg-current"
+            className="h-[5px] w-[5px] shrink-0 rounded-full bg-current"
             aria-hidden="true"
           />
           {unauthorized

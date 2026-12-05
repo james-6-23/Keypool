@@ -1,4 +1,4 @@
-# Keypool — 前后端契约 (v1)
+# Keypool — 前后端契约 (v2)
 
 > **这份文件是主干上的冻结契约。** 前端 worktree 和后端 worktree 都对着它开发，
 > 谁都不许单方面改。要改先回主干改这里，两边同步。
@@ -448,10 +448,13 @@ export interface RequestLog {
 
 export interface UsageByKey  { keyId: string; keyMasked: string; requests: number; tokens: number }
 export interface UsageByModel{ model: string; requests: number; tokens: number }
+// 等宽时间片；start 含，结束于下一片的 start（最后一片结束于 rangeTo，含端点）
+export interface UsageBucket { start: string; requests: number; errors: number; tokens: number }
 export interface UsageSummary {
   rangeFrom: string; rangeTo: string;
   totalRequests: number; totalTokens: number; errorRate: number;
   byKey: UsageByKey[]; byModel: UsageByModel[];
+  timeline: UsageBucket[];       // 从旧到新，恒为 buckets 个，空片补 0
 }
 ```
 
@@ -474,12 +477,13 @@ export interface UsageSummary {
 | `settings_get` | — | `Settings` |
 | `models_list` | —；后端请求 `{upstreamBase}/v1/models`，不携带池中 key | `OpenRouterModel[]` |
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
-| `logs_list` | `{ limit: number; before?: string; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
-| `usage_summary` | `{ rangeFrom: string; rangeTo: string }` | `UsageSummary` |
+| `logs_list` | `{ limit: number; before?: string; provider?: KeyProvider; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean; keyId?: string; model?: string; search?: string }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
+| `usage_summary` | `{ rangeFrom: string; rangeTo: string; buckets?: number; provider?: KeyProvider }`；`buckets` 省略=24，后端钳到 `1..=96` | `UsageSummary` |
 
 > **`settings_update` 的副作用**：`launchAtLogin` 变化时后端会同步 macOS 登录项
 > （LaunchAgent，`tauri-plugin-autostart`），失败只记日志、不回滚已保存的设置；
-> `port` / `proxyApiKey` / 上游地址变化会重启运行中的代理。
+> 运行时配置（`proxyApiKey` / 上游地址 / 重试 / 冷却 / 探活并发 / Claude 探测模型）通过
+> `ArcSwap<Config>` **热生效**，不中断在途流；仅 `port` 变化会平滑重启运行中的代理。
 
 > **`settings_update` 的入参必须包一层 `patch`，不能直接传 partial 本身。**
 > 这是又一处「TS 形状跨不过序列化边界」（§3.2.2）：Tauri 的调用约定把 invoke
@@ -626,16 +630,19 @@ mock 是 JS，区分在那里是真实存在的。
 | Event | Payload | 触发时机 |
 |---|---|---|
 | `server:status` | `ServerStatus` | 启停、端口变更、key 数量变化 |
-| `key:updated` | `ApiKey` | 单个 key 状态变化（冷却/恢复/拉黑） |
+| `key:updated` | `ApiKey` | 单个 key 状态变化（含流量触发的冷却/拉黑、探活恢复、余额/备注更新） |
+| `keys:deleted` | `{ ids: string[] }` | 批量或单个 key 被删除时发出 |
 | `keys:import-progress` | `{ runId, provider, phase, completed, total, phaseCompleted, phaseTotal }` | 导入后的余额刷新，以及 OpenRouter 的 Claude 检测逐 key 进度；只含计数，不含 key |
+| `keys:task-progress` | `{ runId, kind: 'import' \| 'probe' \| 'credits', provider?: KeyProvider, phase, completed, total, phaseCompleted, phaseTotal, done?: boolean }` | 统一后台任务进度事件（覆盖导入校验、探活与余额刷新）；只含计数，不含 key |
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
-| `request:done` | `RequestLog` | 响应体传完（或失败）时发 |
+| `request:done` | `RequestLog` | 响应体传完（或失败/流中断）时发（Phase 10 正式生效） |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
 
 ```ts
 export interface RequestStarted {
   id: string;        // 与后续 request:done 的 RequestLog.id 相同
   ts: string;
+  method: string;
   endpoint: string;
   model: string | null;
   keyId: string | null;
@@ -644,13 +651,10 @@ export interface RequestStarted {
 }
 ```
 
-> **为什么要有 `request:started`。** Phase 10 会把 `request:done` 挪到流结束才发，
-> 因为 token 用量在最后一个 chunk 里。一次长回答的流可以跑好几分钟——如果只有
-> `request:done`，仪表盘的实时请求条在这几分钟里什么都不显示，「实时」就名存实亡。
-> 前端按 `id` 把两个事件配对：收到 `started` 先插一行「进行中」，收到 `done` 再补全。
->
-> **Phase 10 之前的过渡行为**：两个事件在响应头到达时**连续发出**，`totalMs === latencyMs`，
-> `streamTruncated` 永不出现。前端现在就要按最终形态写，不要依赖这个过渡行为。
+> **Phase 10 正式行为**：
+> - `request:started` 在上游响应头到达时发出（`latencyMs` 固定为首字/响应头耗时）。
+> - 非流式请求在完整读取上游响应体后提取 `usage` 并落库 `RequestLog`、发 `request:done`；读体失败记 `clientStatus = 502, errorKind = 'streamTruncated'`。
+> - 流式请求通过零 `tokio::spawn` 的 `UsageTeeStream` 原样透传上游字节，并增量提取未压缩 UTF-8 SSE 帧中的 `promptTokens` / `completionTokens`（OpenAI Chat、OpenAI/DeepSeek Responses、Anthropic Messages）；上游中途报错记 `errorKind = 'streamTruncated'`，流自然结束或客户端中途断开均补发配对 `request:done` 与真实 `totalMs`。
 
 > ### ⚠️ `request:done` 可能没有配对的 `request:started`
 >

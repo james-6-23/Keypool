@@ -23,7 +23,12 @@
     "proxyStatusAria": "代理状态",
     "proxyRunningPort": "运行中 · :{{port}}",
     "proxyStoppedPort": "已停止 · :{{port}}",
-    "proxyErrorPort": "异常 · :{{port}}"
+    "proxyErrorPort": "异常 · :{{port}}",
+    "tagline": "本地 Key 池路由",
+    "section": {
+      "workspace": "工作区",
+      "system": "系统"
+    }
   },
   "tasks": {
     "title": "后台任务",
@@ -121,7 +126,13 @@
     "none": "—",
     "close": "关闭",
     "loading": "加载中…",
-    "loadFailed": "无法加载数据"
+    "loadFailed": "无法加载数据",
+    "copy": "复制",
+    "clear": "清除",
+    "delete": "删除",
+    "refresh": "刷新",
+    "prev": "上一页",
+    "next": "下一页"
   },
   "providers": {
     "openRouter": "OpenRouter",
@@ -146,7 +157,11 @@
     "preview": {
       "ready": "个可以导入",
       "repeated": "个在粘贴内重复",
-      "skipped_other": "行会被跳过"
+      "skipped_other": "行会被跳过",
+      "valid": "{{count}} 个有效",
+      "duplicates": "{{count}} 个粘贴重复",
+      "invalid": "{{count}} 个无效",
+      "existingNote": "池内已有重复将在提交时去重。"
     },
     "reason": {
       "badPrefix": "不是以 sk-or-v1- 开头",
@@ -170,8 +185,16 @@
       "ok": "导入完成",
       "none": "没有导入任何 key",
       "unauthorizedRemoved": "已剔除无效 DeepSeek Key",
-      "failed": "导入失败"
-    }
+      "failed": "导入失败",
+      "fail": "导入失败"
+    },
+    "placeholder": "粘贴 OpenRouter Key（sk-or-v1-...），支持换行或逗号分隔…",
+    "placeholderDeepSeek": "粘贴 DeepSeek Key（sk-...），支持换行或逗号分隔…",
+    "desc": "粘贴或拖入 OpenRouter Key。明文仅存于本地后端，永不回传前端。",
+    "descDeepSeek": "粘贴或拖入 DeepSeek Key。导入后立即校验余额并自动剔除 HTTP 401 无效 Key。",
+    "providerLabel": "目标密钥池",
+    "invalidHeading": "有 {{count}} 行包含无效密钥（已隐藏原文）",
+    "invalidLine": "第 {{line}} 行：{{reasons}}"
   },
   "usage": {
     "rangeAria": "时间范围",
@@ -184,7 +207,10 @@
     },
     "inRange": "范围内 {{formatted}} 次请求",
     "loading": "正在加载用量…",
-    "empty": "这个时间范围内没有请求",
+    "empty": {
+      "title": "当前时间窗口暂无用量",
+      "desc": "所选时间范围内的请求与 Token 统计将在此展示。"
+    },
     "emptyHint": "启动代理并让流量经过 Keypool 后，这里会出现请求数与明细。",
     "loadFailed": "无法加载用量",
     "moreKeys": "还有 {{count}} 个 key",
@@ -199,15 +225,34 @@
       "distinct": "范围内去重",
       "tokensPending": "尚未采集 token 总量"
     },
-    "byKey": "按 key 统计",
-    "byModel": "按模型统计",
+    "byKey": {
+      "title": "按密钥分布"
+    },
+    "byModel": {
+      "title": "按模型分布"
+    },
     "col": {
       "key": "Key",
       "model": "模型",
       "requests": "请求数",
       "tokens": "Token"
     },
-    "attributionNote": "只有真正用到了 key 的请求才会被归因。池子为空导致的失败没有 key 可归，所以它们计入错误率，但不会出现在上面两张表里。"
+    "attributionNote": "只有真正用到了 key 的请求才会被归因。池子为空导致的失败没有 key 可归，所以它们计入错误率，但不会出现在上面两张表里。",
+    "trend": {
+      "title": "请求趋势",
+      "success": "成功",
+      "errors": "失败",
+      "aria": "请求趋势图：共 {{total}} 次请求，单段峰值 {{peak}} 次"
+    },
+    "kpi": {
+      "requests": "总请求数",
+      "tokens": "总 Token 数",
+      "errorRate": "错误率",
+      "keysUsed": "活跃密钥"
+    },
+    "timeline": {
+      "title": "请求与 Token 趋势"
+    }
   },
   "settings": {
     "seconds": "秒",
@@ -278,7 +323,7 @@
     },
     "retryMax": {
       "label": "最大尝试次数",
-      "help": "一个请求总共尝试几次，**包含第一次** —— 所以 3 表示 1 次首发加 2 次重试，不是 4 次。每次尝试换一个 key。重试只发生在上游开始响应之前；一旦字节已经在往你的客户端流，失败就是终局。",
+      "help": "一个请求总共尝试几次，包含第一次 —— 所以 3 表示 1 次首发加 2 次重试，不是 4 次。每次尝试换一个 key。重试只发生在上游开始响应之前；一旦字节已经在往你的客户端流，失败就是终局。",
       "suffix": "次（含首次）"
     },
     "retryBudget": {
@@ -334,6 +379,45 @@
       "creditsConcurrencyLow": "并发至少为 1",
       "creditsConcurrencyHigh": "并发上限 50，再高容易被限流",
       "claudeProbeModel": "请选择 anthropic/claude- 开头的标准 Claude 模型"
+    },
+    "loading": "正在加载设置…",
+    "validation": {
+      "portMin": "端口号不能小于 1024",
+      "portMax": "端口号不能超过 65535",
+      "urlScheme": "地址必须以 http:// 或 https:// 开头",
+      "openRouterNoV1": "不要以 /v1 结尾，路由会自动拼接 /v1/*",
+      "deepSeekNoSuffix": "请填写 DeepSeek 根地址，不要带 /v1 或 /anthropic",
+      "proxyApiKey": "留空表示免鉴权，或填写 8–128 位安全字符",
+      "claudeProbeModel": "必须是有效的 anthropic/claude-* 模型 ID"
+    },
+    "bar": {
+      "unsaved": "有未保存的更改",
+      "saved": "所有更改已保存",
+      "reset": "重置",
+      "save": "保存"
+    },
+    "upstreamBase": {
+      "label": "OpenRouter 上游地址"
+    },
+    "deepseekUpstreamBase": {
+      "label": "DeepSeek 上游地址"
+    },
+    "cooldownRateLimit": {
+      "label": "限流冷却时间（秒）"
+    },
+    "cooldownServerError": {
+      "label": "服务端错误冷却（秒）"
+    },
+    "probeInterval": {
+      "label": "后台探活周期（秒）"
+    },
+    "launchAtLogin": {
+      "label": "登录 macOS 时自动启动",
+      "help": "开机登录后自动在后台拉起 Keypool。"
+    },
+    "hideDockIcon": {
+      "label": "关闭窗口后隐藏 Dock 图标",
+      "help": "仅保留顶部菜单栏托盘入口。"
     }
   },
   "dashboard": {
@@ -410,7 +494,9 @@
         "title": "没有已验证可用的 Claude Key",
         "detail": "检查尚未检测、待重测或不可用的 Key，确认当前测试模型。",
         "action": "检查 Claude 状态"
-      }
+      },
+      "allClear": "一切正常",
+      "allClearDetail": "代理和密钥池目前没有需要处理的事项。"
     },
     "toast": {
       "started": "代理已启动",
@@ -475,7 +561,51 @@
         "detail": "请求在到达当前请求对应的上游之前就被拒绝了 —— 通常是请求体过大。检查一下客户端发的内容。"
       }
     },
-    "up": "已运行 {{uptime}}"
+    "up": "已运行 {{uptime}}",
+    "pool": {
+      "title": "密钥池",
+      "subtitle": "点击任一指标，直接打开带有对应筛选的密钥列表。",
+      "claudeRoutable": "Claude 可路由",
+      "claudeAvailable": "Claude 可用"
+    },
+    "openLogs": "全部日志",
+    "hero": {
+      "requests24h": "近 24 小时请求",
+      "errorRate": "错误率",
+      "avgLatency": "平均延迟",
+      "avgLatencyHint": "按打开此页后最近 {{count}} 次完成的请求计算"
+    },
+    "balance": {
+      "title": "额度速览",
+      "subtitle": "各 Key 池当前余额合计，点击查看对应密钥。",
+      "keys": "{{count}} 个 Key",
+      "low": "{{count}} 个低于 $5",
+      "depleted": "{{count}} 个已耗尽",
+      "open": "查看 {{provider}} 密钥"
+    },
+    "balances": {
+      "checkedCount": "已查 {{checked}} / {{total}}"
+    },
+    "server": {
+      "running": "代理运行中",
+      "stopped": "代理已停止",
+      "start": "启动代理",
+      "stop": "停止代理"
+    },
+    "stats": {
+      "requests24h": "24h 请求",
+      "errorRate": "错误率",
+      "avgLatency": "平均首字延迟"
+    },
+    "connect": {
+      "title": "客户端快捷接入"
+    },
+    "live": {
+      "title": "实时请求流",
+      "openLogs": "查看完整日志",
+      "empty": "暂无实时请求。向本地代理发起请求后将在此实时显示。",
+      "streaming": "流式输出中…"
+    }
   },
   "logs": {
     "filterEndpointAria": "按路径筛选",
@@ -484,7 +614,10 @@
     "allEndpoints": "全部路径",
     "errorsOnly": "只看错误",
     "loading": "正在加载日志…",
-    "empty": "没有符合这些筛选条件的请求",
+    "empty": {
+      "title": "没有匹配的请求日志",
+      "desc": "尝试清空筛选条件，或通过本地代理发送一次请求。"
+    },
     "emptyHint": "放宽筛选条件，或先让代理收到流量以积累历史。",
     "totalRequests": "共 {{total}} 条请求",
     "newSince": "{{count}} 条新记录 —— 点击刷新",
@@ -507,7 +640,9 @@
       "latency": "延迟",
       "tokens": "Token",
       "stream": "流式",
-      "tried": "尝试"
+      "tried": "尝试",
+      "endpoint": "端点",
+      "outcome": "结果"
     },
     "outcome": {
       "all": "全部结果",
@@ -528,7 +663,18 @@
       "toBody": "到响应体结束",
       "identical": "（流式计时上线前，两者相同）",
       "keysTried": "尝试过的 key（{{count}} 个，按顺序）",
-      "final": "（最终）"
+      "final": "（最终）",
+      "attemptedKeys": "重试链路"
+    },
+    "filter": {
+      "allEndpoints": "全部端点",
+      "allOutcomes": "全部结果",
+      "success": "成功",
+      "onlyErrors": "仅看错误"
+    },
+    "newCount": "{{count}} 条新请求",
+    "pagination": {
+      "total": "共 {{count}} 条请求"
     }
   },
   "keys": {
@@ -605,7 +751,9 @@
       "lastUsed": "最近使用",
       "reqs": "请求",
       "tokens": "Token",
-      "actions": "操作"
+      "actions": "操作",
+      "key": "密钥 / 备注",
+      "requests": "请求数"
     },
     "claude": {
       "available": "可用",
@@ -621,7 +769,9 @@
       "unknownModel": "未知模型",
       "uncheckedHelp": "尚未检测；导入或手动探活时会使用设置中选择的模型测试。",
       "notApplicable": "—",
-      "notApplicableHelp": "Claude 可用性是 OpenRouter Key 池能力，不适用于 DeepSeek 官方直连 key。"
+      "notApplicableHelp": "Claude 可用性是 OpenRouter Key 池能力，不适用于 DeepSeek 官方直连 key。",
+      "usable": "可用",
+      "unknown": "未测"
     },
     "credits": {
       "refreshFailed": "额度更新失败：{{error}}\n尝试时间：{{attempted}}。",
@@ -641,8 +791,46 @@
       "toggleFailed": "无法修改这个 key",
       "copied": "已复制到剪贴板",
       "copiedSelected": "已复制 {{count}} 个 Key，每行一个",
-      "copyFailed": "复制失败"
-    }
+      "copyFailed": "复制失败",
+      "copiedBulk": "已复制 {{count}} 个 Key 到剪贴板"
+    },
+    "loading": "正在加载密钥…",
+    "detail": {
+      "title": "Key 详情",
+      "open": "查看 {{key}} 的详情",
+      "balance": "余额",
+      "neverChecked": "尚未获取余额",
+      "checkedAt": "检测时间",
+      "refreshFailed": "最近一次刷新失败",
+      "claude": "Claude 可用性",
+      "model": "测试模型",
+      "activity": "运行情况",
+      "requests": "累计请求",
+      "tokens": "累计 Token",
+      "cooldownUntil": "冷却至",
+      "createdAt": "导入时间",
+      "none": "无"
+    },
+    "import": "导入 Key",
+    "filter": {
+      "allStatuses": "全部状态",
+      "allCurrencies": "全部币种"
+    },
+    "view": {
+      "claudeNeedsCheck": "Claude 待检测",
+      "creditsRefreshFailed": "余额异常"
+    },
+    "empty": {
+      "title": "当前视图暂无密钥",
+      "desc": "导入 OpenRouter 或 DeepSeek Key，或调整筛选条件。"
+    },
+    "selectAll": "全选当前筛选结果",
+    "enable": "启用密钥",
+    "disable": "停用密钥",
+    "bulk": {
+      "selected": "已选 {{count}} 项"
+    },
+    "probeSelected": "探测选中"
   },
   "time": {
     "never": "从未",
@@ -652,5 +840,82 @@
     "minsAgo": "{{n}} 分钟前",
     "hoursAgo": "{{n}} 小时前",
     "daysAgo": "{{n}} 天前"
+  },
+  "workbench": {
+    "scope": {
+      "aria": "供应商视角",
+      "all": "全部池",
+      "openRouter": "OpenRouter",
+      "deepSeek": "DeepSeek"
+    },
+    "command": {
+      "trigger": "搜索命令或 Key…",
+      "placeholder": "输入命令、页面、客户端配置或 Key 备注/掩码…",
+      "empty": "没有匹配的命令或密钥",
+      "groupNav": "导航与视角",
+      "groupActions": "快捷操作",
+      "groupConnect": "一键复制客户端配置",
+      "groupKeys": "密钥直达",
+      "startProxy": "启动本地代理",
+      "stopProxy": "停止本地代理",
+      "importKeys": "批量导入 Key",
+      "probeAll": "探测全部密钥",
+      "refreshAllCredits": "刷新全部余额",
+      "toggleTheme": "切换浅色 / 深色主题",
+      "toggleLang": "切换中文 / English",
+      "copyClient": "复制 {{provider}} · {{client}} 环境变量",
+      "copiedSnippet": "已复制 {{provider}} · {{client}} 配置"
+    },
+    "confirm": {
+      "cancel": "取消",
+      "deleteTitle": "确认删除密钥？",
+      "deleteOne": "将永久移除密钥 {{key}}，此操作不可撤销。",
+      "deleteMany": "将永久移除已选中的 {{count}} 个密钥，此操作不可撤销。",
+      "deleteUnauthorized": "将永久移除 {{count}} 个返回 HTTP 401 的无效密钥，此操作不可撤销。",
+      "deleteConfirm": "确认删除",
+      "unsavedTitle": "有未保存的设置更改",
+      "unsavedDesc": "离开当前页面将丢弃尚未保存的配置修改，确定要继续吗？",
+      "discardAndLeave": "放弃并离开",
+      "stay": "留在本页"
+    },
+    "inspector": {
+      "editLabel": "编辑备注",
+      "labelPlaceholder": "添加备注（如：主力账号 / 个人卡）…",
+      "saveLabel": "保存",
+      "labelSaved": "备注已更新",
+      "viewLogs": "查看此 Key 请求日志",
+      "noLabel": "未命名"
+    },
+    "import": {
+      "dropHint": "拖拽 .txt / .env / .csv 文件到此处，或点击选择文件",
+      "pickFile": "从文件导入",
+      "pasteClipboard": "粘贴剪贴板",
+      "fileLoaded": "已载入文件 {{name}}",
+      "clipboardEmpty": "剪贴板为空或无法读取"
+    },
+    "logs": {
+      "searchPlaceholder": "搜索模型、报错文本、Key 掩码或路径…",
+      "filteredByKey": "密钥：{{label}}",
+      "filteredByModel": "模型：{{model}}",
+      "clearChip": "清除筛选",
+      "tokens": "Token",
+      "loadError": "加载请求日志失败",
+      "retryLoad": "重试",
+      "streamActive": "SSE 流式响应",
+      "nonStream": "普通响应",
+      "originProxy": "代理侧",
+      "originUpstream": "上游"
+    },
+    "usage": {
+      "showAllKeys": "展开全部 {{count}} 个密钥",
+      "showTopKeys": "仅看前 20 个",
+      "clickToInspect": "点击查看详情或关联日志",
+      "tokensAxis": "{{count}} Token"
+    },
+    "settings": {
+      "hotApplied": "设置已保存并实时生效（无需重启代理）",
+      "portRestarted": "端口已更新，代理已平滑重启至 :{{port}}",
+      "rotationNote": "普通请求按原子 LRU 轮询；OpenRouter Claude 请求优先路由给探测通过且余额大于 $5 的最高余额 Key。"
+    }
   }
 }

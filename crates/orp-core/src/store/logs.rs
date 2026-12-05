@@ -3,8 +3,10 @@
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Row};
 
 use super::{decode_ts, encode_ts, Store};
+use crate::provider::provider_client_paths;
 use crate::types::{
-    ErrorKind, ErrorKindFilter, RequestLog, RequestOrigin, UsageByKey, UsageByModel, UsageSummary,
+    ErrorKind, ErrorKindFilter, KeyProvider, RequestLog, RequestOrigin, UsageBucket, UsageByKey,
+    UsageByModel, UsageSummary,
 };
 use crate::{Error, Result};
 
@@ -43,24 +45,20 @@ fn decode_cursor(cursor: &str) -> Result<(String, String)> {
     Ok((ts.to_string(), id.to_string()))
 }
 
-/// CONTRACT.md §3.2 `logs_list` parameters.
+/// CONTRACT.md §3.2 `logs_list` parameters (extended in CONTRACT v2).
 #[derive(Debug, Clone, Default)]
 pub struct LogQuery {
     pub limit: usize,
     /// The previous page's `next_before`, passed back verbatim. Omitted for
     /// page one. Opaque — never construct or parse one.
     pub before: Option<String>,
+    pub provider: Option<KeyProvider>,
     pub endpoint: Option<String>,
-    /// Exact-match on the failure kind. CONTRACT.md §3.2: this is the correct
-    /// dimension for "show me only the 404s", because `endpoint` is exact-match
-    /// and cannot express "a path that is **not** one of our known routes" —
-    /// which is the only thing `notRouted`'s target user wants to see.
-    ///
-    /// Applied to the whole table rather than to a fetched page: filtering
-    /// client-side would leave `total` and the cursor describing the unfiltered
-    /// set, which is worse than offering no filter at all.
     pub error_kind: Option<ErrorKindFilter>,
     pub only_errors: bool,
+    pub key_id: Option<String>,
+    pub model: Option<String>,
+    pub search: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +164,11 @@ pub const LOG_RETENTION_DAYS: i64 = 30;
 /// Upper bound on request-log rows regardless of age. Keeps `logs_list`'s
 /// `COUNT(*)` and `usage_summary`'s range scans cheap on a busy proxy.
 pub const LOG_MAX_ROWS: usize = 200_000;
+/// `usage_summary` timeline resolution when the caller does not ask for one.
+pub const USAGE_DEFAULT_BUCKETS: usize = 24;
+/// Upper bound on timeline buckets, so a caller cannot ask for a per-second
+/// series over thirty days.
+pub const USAGE_MAX_BUCKETS: usize = 96;
 
 impl Store {
     /// Enforce the request-log retention policy: delete rows older than
@@ -205,45 +208,49 @@ impl Store {
 }
 
 impl Store {
-    /// Persist one finished request, and roll its token usage into the key.
+    /// Persist one finished request, and roll its token usage into the key in
+    /// one atomic SQLite transaction.
     pub fn log_request(&self, log: &RequestLog) -> Result<()> {
         let tokens = log.prompt_tokens.unwrap_or(0) + log.completion_tokens.unwrap_or(0);
-        {
-            let conn = self.lock();
-            conn.execute(
-                &format!(
-                    "INSERT INTO requests ({COLUMNS}) VALUES \
-                     (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
-                ),
-                rusqlite::params![
-                    &log.id,
-                    encode_ts(log.ts),
-                    &log.endpoint,
-                    &log.model,
-                    &log.key_id,
-                    &log.key_masked,
-                    serde_json::to_string(&log.attempted_key_ids)
-                        .map_err(|e| Error::Config(e.to_string()))?,
-                    origin_to_str(log.origin),
-                    log.error_kind.map(error_kind_to_str),
-                    log.status_code.map(|v| v as i64),
-                    log.client_status as i64,
-                    log.latency_ms as i64,
-                    log.total_ms as i64,
-                    log.streamed,
-                    log.prompt_tokens.map(|v| v as i64),
-                    log.completion_tokens.map(|v| v as i64),
-                    log.retry_count as i64,
-                    &log.error,
-                    &log.method,
-                ],
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            &format!(
+                "INSERT INTO requests ({COLUMNS}) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
+            ),
+            rusqlite::params![
+                &log.id,
+                encode_ts(log.ts),
+                &log.endpoint,
+                &log.model,
+                &log.key_id,
+                &log.key_masked,
+                serde_json::to_string(&log.attempted_key_ids)
+                    .map_err(|e| Error::Config(e.to_string()))?,
+                origin_to_str(log.origin),
+                log.error_kind.map(error_kind_to_str),
+                log.status_code.map(|v| v as i64),
+                log.client_status as i64,
+                log.latency_ms as i64,
+                log.total_ms as i64,
+                log.streamed,
+                log.prompt_tokens.map(|v| v as i64),
+                log.completion_tokens.map(|v| v as i64),
+                log.retry_count as i64,
+                &log.error,
+                &log.method,
+            ],
+        )?;
+
+        if let Some(key_id) = &log.key_id {
+            tx.execute(
+                "UPDATE keys SET total_requests = total_requests + 1, \
+                 total_tokens = total_tokens + ?1, last_used_at = ?2 WHERE id = ?3",
+                params![tokens as i64, encode_ts(chrono::Utc::now()), key_id],
             )?;
         }
-
-        // Counters only — never status. Key state transitions are Phase 5-7.
-        if let Some(key_id) = &log.key_id {
-            self.record_key_usage(key_id, tokens)?;
-        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -262,14 +269,24 @@ impl Store {
         let mut filters = Vec::new();
         let mut args: Vec<SqlValue> = Vec::new();
 
+        if let Some(provider) = q.provider {
+            let paths = provider_client_paths(provider);
+            let placeholders: Vec<String> = paths
+                .iter()
+                .map(|path| {
+                    let pos = args.len() + 1;
+                    args.push(SqlValue::Text((*path).to_string()));
+                    format!("?{pos}")
+                })
+                .collect();
+            filters.push(format!("endpoint IN ({})", placeholders.join(", ")));
+        }
         if let Some(endpoint) = &q.endpoint {
             filters.push(format!("endpoint = ?{}", args.len() + 1));
             args.push(SqlValue::Text(endpoint.clone()));
         }
         match q.error_kind {
             None => {}
-            // The variant that did not exist before v3.6, and the one most
-            // easily implemented as "no filter" by accident.
             Some(ErrorKindFilter::Success) => filters.push("error_kind IS NULL".to_string()),
             Some(ErrorKindFilter::Kind(kind)) => {
                 filters.push(format!("error_kind = ?{}", args.len() + 1));
@@ -277,10 +294,29 @@ impl Store {
             }
         }
         if q.only_errors {
-            // "Not a success" is `errorKind IS NOT NULL` — that is precisely
-            // what the discriminator is for, and it is why `badRequest` had to
-            // exist rather than being left as a null kind.
             filters.push("error_kind IS NOT NULL".to_string());
+        }
+        if let Some(key_id) = &q.key_id {
+            filters.push(format!("key_id = ?{}", args.len() + 1));
+            args.push(SqlValue::Text(key_id.clone()));
+        }
+        if let Some(model) = &q.model {
+            filters.push(format!("model = ?{}", args.len() + 1));
+            args.push(SqlValue::Text(model.clone()));
+        }
+        if let Some(search) = &q.search {
+            let trimmed = search.trim();
+            if !trimmed.is_empty() {
+                let pattern = format!("%{}%", trimmed.to_lowercase());
+                let pos = args.len() + 1;
+                args.push(SqlValue::Text(pattern));
+                filters.push(format!(
+                    "(LOWER(COALESCE(model, '')) LIKE ?{pos} \
+                      OR LOWER(COALESCE(error, '')) LIKE ?{pos} \
+                      OR LOWER(COALESCE(key_masked, '')) LIKE ?{pos} \
+                      OR LOWER(endpoint) LIKE ?{pos})"
+                ));
+            }
         }
 
         let total_where = if filters.is_empty() {
@@ -369,23 +405,52 @@ impl Store {
     /// have a model when their body was successfully read. Both exclusions
     /// still count towards `error_rate`, which is why the totals do not equal
     /// the sum of either breakdown.
+    ///
+    /// `buckets` is clamped to `1..=USAGE_MAX_BUCKETS`; the timeline always
+    /// has exactly that many entries.
     pub fn usage_summary(
         &self,
         from: chrono::DateTime<chrono::Utc>,
         to: chrono::DateTime<chrono::Utc>,
+        buckets: usize,
+    ) -> Result<UsageSummary> {
+        self.usage_summary_filtered(from, to, buckets, None)
+    }
+
+    pub fn usage_summary_filtered(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+        buckets: usize,
+        provider: Option<KeyProvider>,
     ) -> Result<UsageSummary> {
         let (lo, hi) = (encode_ts(from), encode_ts(to));
-        // Read connection: three passes over the time range. On the writer
-        // connection this would stall every proxied request's log write
-        // and key lease for the whole aggregate.
         let conn = self.reader();
 
+        let mut base_args: Vec<SqlValue> = vec![SqlValue::Text(lo.clone()), SqlValue::Text(hi.clone())];
+        let provider_clause = if let Some(provider) = provider {
+            let paths = provider_client_paths(provider);
+            let placeholders: Vec<String> = paths
+                .iter()
+                .map(|path| {
+                    let pos = base_args.len() + 1;
+                    base_args.push(SqlValue::Text((*path).to_string()));
+                    format!("?{pos}")
+                })
+                .collect();
+            format!("AND endpoint IN ({})", placeholders.join(", "))
+        } else {
+            String::new()
+        };
+
         let (total_requests, total_tokens, errors) = conn.query_row(
-            "SELECT COUNT(*), \
-                    COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0), \
-                    COALESCE(SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END), 0) \
-             FROM requests WHERE ts >= ?1 AND ts <= ?2",
-            rusqlite::params![&lo, &hi],
+            &format!(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0), \
+                        COALESCE(SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END), 0) \
+                 FROM requests WHERE ts >= ?1 AND ts <= ?2 {provider_clause}"
+            ),
+            params_from_iter(base_args.iter()),
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -395,17 +460,17 @@ impl Store {
             },
         )?;
 
-        let mut by_key_stmt = conn.prepare(
+        let mut by_key_stmt = conn.prepare(&format!(
             "SELECT key_id, \
                     COALESCE(MAX(key_masked), ''), \
                     COUNT(*), \
                     COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
              FROM requests \
-             WHERE ts >= ?1 AND ts <= ?2 AND key_id IS NOT NULL \
-             GROUP BY key_id ORDER BY 3 DESC",
-        )?;
+             WHERE ts >= ?1 AND ts <= ?2 AND key_id IS NOT NULL {provider_clause} \
+             GROUP BY key_id ORDER BY 3 DESC"
+        ))?;
         let by_key = by_key_stmt
-            .query_map(rusqlite::params![&lo, &hi], |r| {
+            .query_map(params_from_iter(base_args.iter()), |r| {
                 Ok(UsageByKey {
                     key_id: r.get(0)?,
                     key_masked: r.get(1)?,
@@ -415,16 +480,16 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut by_model_stmt = conn.prepare(
+        let mut by_model_stmt = conn.prepare(&format!(
             "SELECT model, \
                     COUNT(*), \
                     COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
              FROM requests \
-             WHERE ts >= ?1 AND ts <= ?2 AND model IS NOT NULL \
-             GROUP BY model ORDER BY 2 DESC",
-        )?;
+             WHERE ts >= ?1 AND ts <= ?2 AND model IS NOT NULL {provider_clause} \
+             GROUP BY model ORDER BY 2 DESC"
+        ))?;
         let by_model = by_model_stmt
-            .query_map(rusqlite::params![&lo, &hi], |r| {
+            .query_map(params_from_iter(base_args.iter()), |r| {
                 Ok(UsageByModel {
                     model: r.get(0)?,
                     requests: r.get::<_, i64>(1)? as u64,
@@ -432,6 +497,46 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let bucket_count = buckets.clamp(1, USAGE_MAX_BUCKETS);
+        let width_ms = ((to - from).num_milliseconds().max(1) as f64) / bucket_count as f64;
+        let mut timeline: Vec<UsageBucket> = (0..bucket_count)
+            .map(|i| UsageBucket {
+                start: from + chrono::Duration::milliseconds((width_ms * i as f64).round() as i64),
+                requests: 0,
+                errors: 0,
+                tokens: 0,
+            })
+            .collect();
+
+        let mut timeline_args = base_args;
+        let width_pos = timeline_args.len() + 1;
+        timeline_args.push(SqlValue::Real(width_ms));
+
+        let mut timeline_stmt = conn.prepare(&format!(
+            "SELECT CAST((julianday(ts) - julianday(?1)) * 86400000.0 / ?{width_pos} AS INTEGER), \
+                    COUNT(*), \
+                    COALESCE(SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END), 0), \
+                    COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
+             FROM requests WHERE ts >= ?1 AND ts <= ?2 {provider_clause} \
+             GROUP BY 1"
+        ))?;
+        let rows = timeline_stmt.query_map(params_from_iter(timeline_args.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (index, requests, errors, tokens) = row?;
+            let index = (index.max(0) as usize).min(bucket_count - 1);
+            let bucket = &mut timeline[index];
+            bucket.requests += requests as u64;
+            bucket.errors += errors as u64;
+            bucket.tokens += tokens as u64;
+        }
 
         Ok(UsageSummary {
             range_from: from,
@@ -445,6 +550,7 @@ impl Store {
             },
             by_key,
             by_model,
+            timeline,
         })
     }
 }
@@ -484,6 +590,57 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn usage_timeline_buckets_requests_and_errors_by_time() {
+        let s = store();
+        let base = 1_700_000_000;
+        s.log_request(&log_at(base, "/v1/messages", None)).unwrap();
+        s.log_request(&log_at(
+            base + 10,
+            "/v1/messages",
+            Some(ErrorKind::ConnectFailed),
+        ))
+        .unwrap();
+        s.log_request(&log_at(base + 3_700, "/v1/messages", None))
+            .unwrap();
+        // Exactly at `to`: inclusive, so it must land in the last bucket.
+        s.log_request(&log_at(base + 4 * 3_600, "/v1/messages", None))
+            .unwrap();
+        // Outside the range entirely.
+        s.log_request(&log_at(base - 1, "/v1/messages", None))
+            .unwrap();
+
+        let from = Utc.timestamp_opt(base, 0).unwrap();
+        let to = Utc.timestamp_opt(base + 4 * 3_600, 0).unwrap();
+        let summary = s.usage_summary(from, to, 4).unwrap();
+
+        let counts: Vec<(u64, u64)> = summary
+            .timeline
+            .iter()
+            .map(|b| (b.requests, b.errors))
+            .collect();
+        assert_eq!(counts, vec![(2, 1), (1, 0), (0, 0), (1, 0)]);
+        assert_eq!(summary.timeline[0].start, from);
+        assert_eq!(
+            summary.timeline[1].start,
+            Utc.timestamp_opt(base + 3_600, 0).unwrap()
+        );
+        let bucketed: u64 = summary.timeline.iter().map(|b| b.requests).sum();
+        assert_eq!(bucketed, summary.total_requests);
+    }
+
+    #[test]
+    fn usage_timeline_clamps_bucket_count() {
+        let s = store();
+        let from = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let to = Utc.timestamp_opt(1_700_086_400, 0).unwrap();
+        assert_eq!(s.usage_summary(from, to, 0).unwrap().timeline.len(), 1);
+        assert_eq!(
+            s.usage_summary(from, to, 10_000).unwrap().timeline.len(),
+            USAGE_MAX_BUCKETS
+        );
     }
 
     #[test]

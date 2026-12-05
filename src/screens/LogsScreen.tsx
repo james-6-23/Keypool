@@ -1,13 +1,16 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
+  Radio,
   RefreshCw,
-  ScrollText,
+  Search,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
   Select,
   SelectContent,
@@ -16,439 +19,479 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Label } from '@/components/ui/label';
-import { EmptyState, LoadingState } from '@/components/EmptyState';
-import { OriginTag, OutcomeCell } from '@/components/FailureCell';
-import { useLogs } from '@/hooks/useIpc';
+import { EmptyState } from '@/components/EmptyState';
+import { OutcomeCell } from '@/components/FailureCell';
+import { TableSkeleton } from '@/components/Skeleton';
+import { useKeys, useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
-import { cn, formatCompact, formatDateTime } from '@/lib/utils';
-import { currentLocale, useTranslation } from '@/lib/i18n';
-import { allowedMethodFor, isKnownEndpoint, KNOWN_ENDPOINTS } from '@/lib/ipc';
-import type { ErrorKindFilter, LogsListArgs } from '@/lib/ipc';
+import {
+  KNOWN_ENDPOINTS,
+  type ErrorKindFilter,
+  type LogsListArgs,
+} from '@/lib/ipc';
+import { useTranslation } from '@/lib/i18n';
+import { useWorkbench } from '@/stores/workbenchStore';
+import { cn, formatClock, formatDateTime, formatNumber } from '@/lib/utils';
 
 const PAGE_SIZE = 50;
 
-/** Endpoint paths are data, so they are their own label; only "all" is prose. */
-const ENDPOINT_VALUES: ReadonlyArray<string> = ['all', ...KNOWN_ENDPOINTS];
-
-/**
- * Filtering by failure kind (§3.2, v3.5). This is the axis that makes "show me
- * only the routing misses" expressible at all: `endpoint` is exact-match, so
- * "any path that is NOT one of our known routes" has no query form — and isolating
- * those is precisely what a user drowning in 404s needs.
- */
-/** Values are the wire filter (§3.2 `ErrorKindFilter`); only labels translate. */
-const ERROR_KIND_VALUES: ReadonlyArray<string> = [
-  'all',
+const ERROR_KIND_OPTIONS: readonly ErrorKindFilter[] = [
   'success',
-  'unauthorized',
-  'originBlocked',
-  'notRouted',
   'upstreamStatus',
   'noKeys',
-  'connectFailed',
   'retriesExhausted',
+  'connectFailed',
   'streamTruncated',
+  'notRouted',
+  'unauthorized',
+  'originBlocked',
   'badRequest',
 ];
 
 export function LogsScreen() {
   const { t } = useTranslation();
-  const [endpoint, setEndpoint] = useState<string>('all');
-  const [errorKind, setErrorKind] = useState<string>('all');
-  const [onlyErrors, setOnlyErrors] = useState(false);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const wb = useWorkbench();
+  const keysQuery = useKeys();
 
-  /**
-   * Cursor pagination (§3.2). `cursors` is a stack: index 0 is the first page
-   * (no cursor) and each Next pushes the `nextBefore` the server handed back;
-   * Prev pops. No random page access, by design — offsets drifted under the
-   * user as `request:done` inserted rows at the head.
-   */
-  const [cursors, setCursors] = useState<Array<string | undefined>>([
+  const { logsFilter, setLogsFilter, providerScope } = wb;
+
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
     undefined,
   ]);
-  const pageIndex = cursors.length - 1;
-
   const [refreshToken, setRefreshToken] = useState(0);
-  const newSinceRefresh = useNewRequestCount(refreshToken);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const args = useMemo<LogsListArgs>(() => {
-    const base: LogsListArgs = { limit: PAGE_SIZE };
-    const cursor = cursors[pageIndex];
-    if (cursor !== undefined) base.before = cursor;
-    if (endpoint !== 'all') base.endpoint = endpoint;
-    // 'all' means omit the field entirely; every other value is sent as-is.
-    // 'success' is a real wire value standing in for null, because null and
-    // absent are indistinguishable once serialised (see ErrorKindFilter).
-    if (errorKind !== 'all') {
-      base.errorKind = errorKind as ErrorKindFilter;
-    }
-    if (onlyErrors) base.onlyErrors = true;
-    return base;
-  }, [cursors, pageIndex, endpoint, errorKind, onlyErrors]);
+  // Reset cursor whenever any filter dimension changes.
+  useEffect(() => {
+    setCursorStack([undefined]);
+    setExpandedId(null);
+  }, [
+    providerScope,
+    logsFilter.endpoint,
+    logsFilter.errorKind,
+    logsFilter.onlyErrors,
+    logsFilter.keyId,
+    logsFilter.model,
+    logsFilter.search,
+  ]);
 
-  const logs = useLogs(args, refreshToken);
+  const currentBefore = cursorStack[cursorStack.length - 1];
+  const pageNumber = cursorStack.length;
 
-  const items = logs.data?.items ?? [];
-  const total = logs.data?.total ?? 0;
-  const nextBefore = logs.data?.nextBefore ?? null;
+  const queryArgs = useMemo<LogsListArgs>(() => {
+    const args: LogsListArgs = {
+      limit: PAGE_SIZE,
+    };
+    if (currentBefore !== undefined) args.before = currentBefore;
+    if (providerScope !== 'all') args.provider = providerScope;
+    if (logsFilter.endpoint !== 'all') args.endpoint = logsFilter.endpoint;
+    if (logsFilter.errorKind !== 'all') args.errorKind = logsFilter.errorKind;
+    if (logsFilter.onlyErrors) args.onlyErrors = true;
+    if (logsFilter.keyId) args.keyId = logsFilter.keyId;
+    if (logsFilter.model) args.model = logsFilter.model;
+    if (logsFilter.search.trim()) args.search = logsFilter.search.trim();
+    return args;
+  }, [currentBefore, providerScope, logsFilter]);
 
-  const toggleExpanded = (id: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  const logsQuery = useLogs(queryArgs, refreshToken);
+  const newCount = useNewRequestCount(refreshToken);
 
-  const resetToFirstPage = () => setCursors([undefined]);
+  const keyById = useMemo(
+    () => new Map((keysQuery.data ?? []).map((k) => [k.id, k])),
+    [keysQuery.data],
+  );
+
+  const endpointOptions = useMemo(() => {
+    if (providerScope === 'all') return KNOWN_ENDPOINTS;
+    return KNOWN_ENDPOINTS.filter((ep) =>
+      providerScope === 'deepSeek'
+        ? ep.startsWith('/deepseek/')
+        : ep.startsWith('/v1/'),
+    );
+  }, [providerScope]);
 
   const refresh = () => {
-    resetToFirstPage();
-    setRefreshToken((t) => t + 1);
+    setCursorStack([undefined]);
+    setRefreshToken((n) => n + 1);
   };
 
-  const rangeStart = pageIndex * PAGE_SIZE + 1;
-  const rangeEnd = pageIndex * PAGE_SIZE + items.length;
+  const activeKeyObj = logsFilter.keyId
+    ? keyById.get(logsFilter.keyId)
+    : undefined;
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="shrink-0 border-b border-border/50 px-5 pb-3 pt-5">
-        <h1 className="page-title">{t('app.nav.logs')}</h1>
-        <p className="page-subtitle">
-          {t('logs.totalRequests', {
-            total: total.toLocaleString(currentLocale()),
-          })}
-        </p>
-      </div>
-
-      <div className="toolbar gap-3">
-        <Select
-          value={endpoint}
-          onValueChange={(v) => {
-            resetToFirstPage();
-            setEndpoint(v);
-          }}
-        >
-          <SelectTrigger
-            className="w-52 rounded-full border-border/60 bg-card shadow-none"
-            aria-label={t('logs.filterEndpointAria')}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ENDPOINT_VALUES.map((value) => (
-              <SelectItem key={value} value={value}>
-                <span className="font-mono text-xs">
-                  {value === 'all' ? t('logs.allEndpoints') : value}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
-          value={errorKind}
-          onValueChange={(v) => {
-            resetToFirstPage();
-            setErrorKind(v);
-          }}
-        >
-          <SelectTrigger
-            className="w-48 rounded-full border-border/60 bg-card shadow-none"
-            aria-label={t('logs.filterOutcomeAria')}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ERROR_KIND_VALUES.map((value) => (
-              <SelectItem key={value} value={value}>
-                {t(`logs.outcome.${value}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className="flex items-center gap-2">
-          <Switch
-            id="only-errors"
-            checked={onlyErrors}
-            onCheckedChange={(v) => {
-              resetToFirstPage();
-              setOnlyErrors(v);
-            }}
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Toolbar */}
+      <div className="toolbar gap-2 px-5 py-2.5">
+        <div className="relative min-w-[12rem] max-w-[20rem] flex-1">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
           />
-          <Label htmlFor="only-errors" className="cursor-pointer text-[12px]">
-            {t('logs.errorsOnly')}
-          </Label>
+          <Input
+            value={logsFilter.search}
+            onChange={(e) =>
+              setLogsFilter((prev) => ({ ...prev, search: e.target.value }))
+            }
+            placeholder={t('workbench.logs.searchPlaceholder')}
+            className="h-8 pl-8 text-[12px]"
+          />
         </div>
 
+        <Select
+          value={logsFilter.endpoint}
+          onValueChange={(value) =>
+            setLogsFilter((prev) => ({ ...prev, endpoint: value }))
+          }
+        >
+          <SelectTrigger className="h-8 w-[12.5rem] text-[12px]">
+            <SelectValue placeholder={t('logs.filter.allEndpoints')} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t('logs.filter.allEndpoints')}</SelectItem>
+            {endpointOptions.map((ep) => (
+              <SelectItem key={ep} value={ep} className="font-mono text-[11.5px]">
+                {ep}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={logsFilter.errorKind}
+          onValueChange={(value) => {
+            const nextKind = value as ErrorKindFilter | 'all';
+            setLogsFilter((prev) => ({
+              ...prev,
+              errorKind: nextKind,
+              // Mutually exclusive with `success` to prevent impossible 0-row state.
+              onlyErrors: nextKind === 'success' ? false : prev.onlyErrors,
+            }));
+          }}
+        >
+          <SelectTrigger className="h-8 w-[10.5rem] text-[12px]">
+            <SelectValue placeholder={t('logs.filter.allOutcomes')} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t('logs.filter.allOutcomes')}</SelectItem>
+            {ERROR_KIND_OPTIONS.map((kind) => (
+              <SelectItem key={kind} value={kind}>
+                {kind === 'success'
+                  ? t('logs.filter.success')
+                  : t(`failure.${kind}.label`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-card px-2.5 py-1 text-[12px]">
+          <Switch
+            checked={logsFilter.onlyErrors}
+            onCheckedChange={(checked) =>
+              setLogsFilter((prev) => ({
+                ...prev,
+                onlyErrors: checked,
+                errorKind:
+                  checked && prev.errorKind === 'success'
+                    ? 'all'
+                    : prev.errorKind,
+              }))
+            }
+          />
+          <span>{t('logs.filter.onlyErrors')}</span>
+        </label>
+
         <div className="ml-auto flex items-center gap-2">
-          {newSinceRefresh > 0 && (
-            <button
+          {newCount > 0 && (
+            <Button
               type="button"
+              size="sm"
+              variant="outline"
               onClick={refresh}
-              className="rounded-full border border-status-active/30 bg-status-active/10 px-2.5 py-1 text-2xs font-medium text-status-active transition-colors hover:bg-status-active/18"
+              className="h-7 gap-1.5 border-status-active/40 bg-status-active/10 text-[11.5px] text-status-active hover:bg-status-active/15"
             >
-              {t('logs.newSince', { count: newSinceRefresh })}
-            </button>
+              <span className="h-1.5 w-1.5 rounded-full bg-status-active" />
+              <span>{t('logs.newCount', { count: newCount })}</span>
+            </Button>
           )}
           <Button
-            variant="ghost"
-            size="icon"
-            className="rounded-full"
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={refresh}
-            aria-label={t('logs.refreshAria')}
+            className="h-8 gap-1.5 text-[12px]"
           >
             <RefreshCw
-              className={cn('h-3.5 w-3.5', logs.isFetching && 'animate-spin')}
+              className={cn(
+                'h-3.5 w-3.5',
+                logsQuery.isFetching && 'animate-spin',
+              )}
+              aria-hidden
             />
+            <span className="workbench-label-wide">{t('common.refresh')}</span>
           </Button>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {logs.isLoading ? (
-          <LoadingState label={t('logs.loading')} />
-        ) : items.length === 0 ? (
+      {/* Active cross-link filter chips (Key / Model) */}
+      {(logsFilter.keyId || logsFilter.model) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/30 px-5 py-1.5 text-[11.5px]">
+          {logsFilter.keyId && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
+              <span>
+                {t('workbench.logs.filteredByKey', {
+                  label:
+                    activeKeyObj?.label ||
+                    activeKeyObj?.keyMasked ||
+                    logsFilter.keyId,
+                })}
+              </span>
+              <button
+                type="button"
+                aria-label={t('workbench.logs.clearChip')}
+                onClick={() =>
+                  setLogsFilter((prev) => ({ ...prev, keyId: null }))
+                }
+                className="rounded-full hover:bg-primary/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+          {logsFilter.model && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-primary">
+              <span>
+                {t('workbench.logs.filteredByModel', {
+                  model: logsFilter.model,
+                })}
+              </span>
+              <button
+                type="button"
+                aria-label={t('workbench.logs.clearChip')}
+                onClick={() =>
+                  setLogsFilter((prev) => ({ ...prev, model: null }))
+                }
+                className="rounded-full hover:bg-primary/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Main table region */}
+      <div className="min-h-0 flex-1 overflow-auto">
+        {logsQuery.isLoading ? (
+          <div className="p-5">
+            <TableSkeleton label={t('logs.loading')} rows={10} />
+          </div>
+        ) : logsQuery.isError ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <AlertCircle className="h-7 w-7 text-status-dead" aria-hidden />
+            <div className="text-[13px] font-medium">
+              {t('workbench.logs.loadError')}
+            </div>
+            <p className="max-w-md text-[12px] text-muted-foreground">
+              {logsQuery.error.message}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={refresh}>
+              {t('workbench.logs.retryLoad')}
+            </Button>
+          </div>
+        ) : (logsQuery.data?.items.length ?? 0) === 0 ? (
           <EmptyState
-            icon={<ScrollText className="h-5 w-5" strokeWidth={1.75} />}
-            title={t('logs.empty')}
-            description={t('logs.emptyHint')}
+            title={t('logs.empty.title')}
+            description={t('logs.empty.desc')}
           />
         ) : (
-          <table className="w-full text-[12.5px]">
-            <thead className="table-head sticky top-0 z-10 border-b border-border/50 bg-background/90 backdrop-blur-md">
-              <tr>
-                <th className="w-8" />
-                <th className="px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.time')}
+          <table className="w-full min-w-[820px] border-collapse text-[12px]">
+            <thead className="sticky top-0 z-10 border-b border-border/70 bg-background/95 backdrop-blur">
+              <tr className="table-head text-left">
+                <th className="w-8 px-3 py-2" />
+                <th className="px-3 py-2">{t('logs.col.time')}</th>
+                <th className="px-3 py-2">{t('logs.col.endpoint')}</th>
+                <th className="px-3 py-2">{t('logs.col.model')}</th>
+                <th className="px-3 py-2">{t('logs.col.key')}</th>
+                <th className="px-3 py-2">{t('logs.col.outcome')}</th>
+                <th className="px-3 py-2 text-center">SSE</th>
+                <th className="px-3 py-2 text-right">
+                  {t('workbench.logs.tokens')}
                 </th>
-                <th className="w-16 px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.status')}
-                </th>
-                <th className="w-20 px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.failure')}
-                </th>
-                <th className="px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.request')}
-                </th>
-                <th className="px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.model')}
-                </th>
-                <th className="px-2 py-2.5 text-left font-semibold">
-                  {t('logs.col.key')}
-                </th>
-                <th className="px-2 py-2.5 text-right font-semibold">
+                <th className="px-4 py-2 text-right">
                   {t('logs.col.latency')}
-                </th>
-                <th className="px-2 py-2.5 text-right font-semibold">
-                  {t('logs.col.tokens')}
-                </th>
-                <th className="px-2 py-2.5 text-center font-semibold">
-                  {t('logs.col.stream')}
-                </th>
-                <th className="px-2 py-2.5 text-right font-semibold">
-                  {t('logs.col.tried')}
                 </th>
               </tr>
             </thead>
             <tbody>
-              {items.map((log) => {
-                const isOpen = expanded.has(log.id);
-                // Every row now has timing detail worth expanding.
-                const hasDetail = true;
+              {logsQuery.data!.items.map((log) => {
+                const expanded = expandedId === log.id;
+                const tokens =
+                  log.promptTokens !== null || log.completionTokens !== null
+                    ? (log.promptTokens ?? 0) + (log.completionTokens ?? 0)
+                    : null;
+                const keyMeta = log.keyId ? keyById.get(log.keyId) : undefined;
                 return (
                   <Fragment key={log.id}>
                     <tr
                       className={cn(
-                        'border-b border-border/40 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]',
-                        hasDetail && 'cursor-pointer',
-                        isOpen && 'bg-primary/[0.04]',
+                        'inset-row row-hover cursor-pointer',
+                        expanded && 'bg-foreground/[0.03]',
                       )}
-                      onClick={() => hasDetail && toggleExpanded(log.id)}
-                      data-testid="log-row"
+                      onClick={() =>
+                        setExpandedId((prev) =>
+                          prev === log.id ? null : log.id,
+                        )
+                      }
                     >
-                      <td className="pl-2">
-                        {hasDetail && (
-                          <button
-                            type="button"
-                            aria-label={
-                              isOpen
-                                ? t('logs.hideDetails')
-                                : t('logs.showDetails')
-                            }
-                            aria-expanded={isOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleExpanded(log.id);
-                            }}
-                            className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                          >
-                            {isOpen ? (
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            )}
-                          </button>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {expanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden />
                         )}
                       </td>
-                      <td className="tabular whitespace-nowrap px-2 py-2.5 text-muted-foreground">
-                        {formatDateTime(log.ts)}
+                      <td
+                        className="tabular whitespace-nowrap px-3 py-2 text-muted-foreground"
+                        title={formatDateTime(log.ts)}
+                      >
+                        {formatClock(log.ts)}
                       </td>
-                      <td className="px-2 py-2.5">
-                        <OutcomeCell log={log} />
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11.5px]">
+                        <span className="mr-1.5 text-[10.5px] text-muted-foreground">
+                          {log.method}
+                        </span>
+                        {log.endpoint}
                       </td>
-                      <td className="px-2 py-2.5">
-                        <OriginTag log={log} />
+                      <td className="max-w-[14rem] truncate px-3 py-2 font-mono text-[11.5px]">
+                        {log.model ?? '—'}
                       </td>
-                      {(() => {
-                        // For a routing miss, highlight the part that is
-                        // actually wrong: usually the path, but for a 405 the
-                        // path is fine and the METHOD is the whole diagnosis.
-                        const routingMiss = log.errorKind === 'notRouted';
-                        const pathKnown = isKnownEndpoint(log.endpoint);
-                        const blameMethod = routingMiss && pathKnown;
-                        const blamePath = routingMiss && !pathKnown;
-                        const bad =
-                          'font-medium text-primary underline decoration-dotted underline-offset-2';
-                        return (
-                          <td
-                            className="px-2 py-1.5 font-mono text-2xs"
-                            title={
-                              routingMiss
-                                ? blameMethod
-                                  ? t('logs.blameMethodTitle', {
-                                      path: log.endpoint,
-                                      allowed:
-                                        allowedMethodFor(log.endpoint) ??
-                                        t('logs.anotherMethod'),
-                                      sent: log.method,
-                                    })
-                                  : t('logs.blamePathTitle')
-                                : undefined
-                            }
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11.5px]">
+                        {log.keyId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              wb.openKeyInspector(log.keyId!);
+                            }}
+                            className="text-left text-foreground/85 hover:text-primary hover:underline"
                           >
-                            <span
-                              className={cn(
-                                'mr-1',
-                                blameMethod ? bad : 'text-muted-foreground/70',
-                              )}
-                            >
-                              {log.method}
-                            </span>
-                            <span
-                              className={cn(
-                                blamePath ? bad : 'text-muted-foreground',
-                              )}
-                            >
-                              {log.endpoint}
-                            </span>
-                          </td>
-                        );
-                      })()}
-                      <td className="max-w-[14rem] truncate px-2 py-1.5">
-                        {log.model ?? (
+                            {keyMeta?.label || log.keyMasked || '—'}
+                          </button>
+                        ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-2 py-1.5 font-mono text-2xs text-muted-foreground">
-                        {log.keyMasked ?? '—'}
+                      <td className="px-3 py-2">
+                        <OutcomeCell log={log} />
                       </td>
-                      <td className="tabular px-2 py-1.5 text-right text-muted-foreground">
-                        {log.latencyMs}ms
-                      </td>
-                      <td
-                        className="tabular px-2 py-1.5 text-right text-muted-foreground"
-                        title={
-                          log.promptTokens === null
-                            ? undefined
-                            : `${log.promptTokens} prompt + ${log.completionTokens ?? 0} completion`
-                        }
-                      >
-                        {log.promptTokens === null &&
-                        log.completionTokens === null
-                          ? '—'
-                          : formatCompact(
-                              (log.promptTokens ?? 0) +
-                                (log.completionTokens ?? 0),
-                            )}
-                      </td>
-                      <td className="px-2 py-1.5 text-center text-muted-foreground">
-                        {log.streamed ? '·' : ''}
-                      </td>
-                      <td
-                        className={cn(
-                          'tabular px-2 py-1.5 text-right',
-                          log.attemptedKeyIds.length > 1
-                            ? 'text-status-cooling'
-                            : 'text-muted-foreground',
+                      <td className="px-3 py-2 text-center">
+                        {log.streamed ? (
+                          <span
+                            title={t('workbench.logs.streamActive')}
+                            aria-label={t('workbench.logs.streamActive')}
+                            className="inline-flex items-center justify-center text-primary"
+                          >
+                            <Radio className="h-3.5 w-3.5" />
+                          </span>
+                        ) : (
+                          <span
+                            title={t('workbench.logs.nonStream')}
+                            className="text-muted-foreground/40"
+                          >
+                            —
+                          </span>
                         )}
-                      >
-                        {log.attemptedKeyIds.length}
+                      </td>
+                      <td className="tabular whitespace-nowrap px-3 py-2 text-right text-muted-foreground">
+                        {tokens !== null ? formatNumber(tokens) : '—'}
+                      </td>
+                      <td className="tabular whitespace-nowrap px-4 py-2 text-right text-muted-foreground">
+                        {log.streamed && log.totalMs > log.latencyMs
+                          ? `${log.latencyMs} / ${log.totalMs} ms`
+                          : `${log.latencyMs} ms`}
                       </td>
                     </tr>
-                    {isOpen && (
-                      <tr className="border-b bg-destructive/5">
-                        <td />
-                        <td colSpan={10} className="px-2 py-2">
-                          {log.error !== null && (
-                            <>
-                              <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                {t('logs.detail.error')} · {log.origin}
-                                {log.errorKind === null
-                                  ? ''
-                                  : ` · ${log.errorKind}`}
+
+                    {expanded && (
+                      <tr className="border-b border-border/60 bg-muted/25">
+                        <td colSpan={9} className="px-6 py-3.5">
+                          <div className="grid gap-3 text-[12px] md:grid-cols-2">
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-medium text-muted-foreground">
+                                {log.origin === 'proxy'
+                                  ? t('workbench.logs.originProxy')
+                                  : t('workbench.logs.originUpstream')}{' '}
+                                ·{' '}
+                                {log.errorKind
+                                  ? t(`failure.${log.errorKind}.label`)
+                                  : t('logs.filter.success')}{' '}
+                                · {formatDateTime(log.ts)}
                               </div>
-                              <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-destructive">
-                                {log.error}
-                              </pre>
-                            </>
-                          )}
-                          <div className="mt-2 flex flex-wrap gap-6">
-                            <div>
-                              <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                {t('logs.detail.toHead')}
-                              </div>
-                              <div className="tabular text-2xs">
-                                {log.latencyMs}ms
+                              <div className="tabular flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                                <span>
+                                  TTFB: <strong className="text-foreground">{log.latencyMs} ms</strong>
+                                </span>
+                                <span>
+                                  Total: <strong className="text-foreground">{log.totalMs} ms</strong>
+                                </span>
+                                <span>
+                                  Input:{' '}
+                                  <strong className="text-foreground">
+                                    {log.promptTokens !== null
+                                      ? formatNumber(log.promptTokens)
+                                      : '—'}
+                                  </strong>
+                                </span>
+                                <span>
+                                  Output:{' '}
+                                  <strong className="text-foreground">
+                                    {log.completionTokens !== null
+                                      ? formatNumber(log.completionTokens)
+                                      : '—'}
+                                  </strong>
+                                </span>
                               </div>
                             </div>
-                            <div>
-                              <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                {t('logs.detail.toBody')}
+
+                            {/* Resolved retry chain (clickable masked keys instead of raw UUIDs) */}
+                            {log.attemptedKeyIds.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-medium text-muted-foreground">
+                                  {t('logs.detail.attemptedKeys')} ({log.attemptedKeyIds.length})
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {log.attemptedKeyIds.map((kid, idx) => {
+                                    const meta = keyById.get(kid);
+                                    return (
+                                      <button
+                                        key={`${kid}-${idx}`}
+                                        type="button"
+                                        onClick={() => wb.openKeyInspector(kid)}
+                                        className="code-chip inline-flex items-center gap-1 text-[11px] transition-colors hover:border-primary/50 hover:text-primary"
+                                      >
+                                        <span className="text-muted-foreground">
+                                          #{idx + 1}
+                                        </span>
+                                        <span>
+                                          {meta
+                                            ? meta.label
+                                              ? `${meta.label} (${meta.keyMasked})`
+                                              : meta.keyMasked
+                                            : kid.slice(0, 8)}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
-                              <div className="tabular text-2xs">
-                                {log.totalMs}ms
-                                {log.totalMs === log.latencyMs && (
-                                  <span className="ml-1 text-muted-foreground">
-                                    {t('logs.detail.identical')}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                            )}
                           </div>
 
-                          {log.attemptedKeyIds.length > 1 && (
-                            <div className="mt-2">
-                              <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                                {t('logs.detail.keysTried', {
-                                  count: log.attemptedKeyIds.length,
-                                })}
-                              </div>
-                              <ol className="space-y-0.5 font-mono text-2xs text-muted-foreground">
-                                {log.attemptedKeyIds.map((id, i) => (
-                                  <li key={`${id}-${i}`}>
-                                    {i + 1}. {id}
-                                    {i === log.attemptedKeyIds.length - 1
-                                      ? t('logs.detail.final')
-                                      : ''}
-                                  </li>
-                                ))}
-                              </ol>
-                            </div>
+                          {log.error && (
+                            <pre className="mt-3 max-h-36 overflow-auto rounded-lg border border-status-dead/25 bg-status-dead/[0.06] p-2.5 font-mono text-[11.5px] leading-relaxed text-status-dead whitespace-pre-wrap break-all">
+                              {log.error}
+                            </pre>
                           )}
                         </td>
                       </tr>
@@ -461,40 +504,48 @@ export function LogsScreen() {
         )}
       </div>
 
-      {/* Cursor pagination */}
-      <div className="flex shrink-0 items-center gap-3 border-t border-border/50 px-4 py-2">
-        <span className="tabular text-[12px] text-muted-foreground">
-          {t('logs.range', {
-            range: items.length === 0 ? '0' : `${rangeStart}–${rangeEnd}`,
-            total: total.toLocaleString(currentLocale()),
+      {/* Cursor Pagination Footer */}
+      <footer className="flex shrink-0 items-center justify-between border-t border-border/70 bg-background px-5 py-2 text-[12px] text-muted-foreground">
+        <span className="tabular">
+          {t('logs.pagination.total', {
+            count: logsQuery.data?.total ?? 0,
           })}
         </span>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <Button
+            type="button"
             variant="outline"
-            size="xs"
-            onClick={() => setCursors((c) => c.slice(0, -1))}
-            disabled={pageIndex === 0 || logs.isFetching}
+            size="sm"
+            className="h-7 gap-1 px-2 text-[12px]"
+            disabled={pageNumber <= 1 || logsQuery.isFetching}
+            onClick={() =>
+              setCursorStack((prev) =>
+                prev.length > 1 ? prev.slice(0, -1) : prev,
+              )
+            }
           >
-            <ChevronLeft className="h-3 w-3" />
-            {t('logs.prev')}
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
+            <span>{t('common.prev')}</span>
           </Button>
-          <span className="tabular px-2 text-xs text-muted-foreground">
-            {t('logs.page', { page: pageIndex + 1 })}
+          <span className="tabular px-2 text-[12px] font-medium text-foreground">
+            {pageNumber}
           </span>
           <Button
+            type="button"
             variant="outline"
-            size="xs"
-            onClick={() =>
-              nextBefore !== null && setCursors((c) => [...c, nextBefore])
-            }
-            disabled={nextBefore === null || logs.isFetching}
+            size="sm"
+            className="h-7 gap-1 px-2 text-[12px]"
+            disabled={!logsQuery.data?.nextBefore || logsQuery.isFetching}
+            onClick={() => {
+              const next = logsQuery.data?.nextBefore;
+              if (next) setCursorStack((prev) => [...prev, next]);
+            }}
           >
-            {t('logs.next')}
-            <ChevronRight className="h-3 w-3" />
+            <span>{t('common.next')}</span>
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden />
           </Button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

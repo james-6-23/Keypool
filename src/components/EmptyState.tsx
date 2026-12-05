@@ -33,13 +33,13 @@ export function EmptyState({
     >
       {icon !== undefined && (
         <div
-          className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-muted/80 text-muted-foreground"
+          className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-[14px] border border-border/70 bg-gradient-to-b from-card to-muted/70 text-muted-foreground shadow-soft"
           aria-hidden
         >
           {icon}
         </div>
       )}
-      <div className="max-w-sm text-[13px] font-medium tracking-tight text-foreground/90">
+      <div className="max-w-sm text-[13px] font-semibold tracking-tight text-foreground/90">
         {title}
       </div>
       {description !== undefined && description.length > 0 && (

@@ -23,7 +23,12 @@
     "proxyStatusAria": "Proxy status",
     "proxyRunningPort": "Running · :{{port}}",
     "proxyStoppedPort": "Stopped · :{{port}}",
-    "proxyErrorPort": "Error · :{{port}}"
+    "proxyErrorPort": "Error · :{{port}}",
+    "tagline": "Local key-pool router",
+    "section": {
+      "workspace": "Workspace",
+      "system": "System"
+    }
   },
   "tasks": {
     "title": "Background tasks",
@@ -121,7 +126,13 @@
     "none": "—",
     "close": "Close",
     "loading": "Loading…",
-    "loadFailed": "Could not load data"
+    "loadFailed": "Could not load data",
+    "copy": "Copy",
+    "clear": "Clear",
+    "delete": "Delete",
+    "refresh": "Refresh",
+    "prev": "Previous",
+    "next": "Next"
   },
   "providers": {
     "openRouter": "OpenRouter",
@@ -147,7 +158,11 @@
       "ready": "ready to import",
       "repeated": "repeated in paste",
       "skipped_one": "line will be skipped",
-      "skipped_other": "lines will be skipped"
+      "skipped_other": "lines will be skipped",
+      "valid": "{{count}} valid",
+      "duplicates": "{{count}} duplicate in paste",
+      "invalid": "{{count}} invalid",
+      "existingNote": "Existing pool duplicates are checked on submit."
     },
     "reason": {
       "badPrefix": "does not start with sk-or-v1-",
@@ -171,8 +186,16 @@
       "ok": "Keys imported",
       "none": "Nothing imported",
       "unauthorizedRemoved": "Invalid DeepSeek keys removed",
-      "failed": "Import failed"
-    }
+      "failed": "Import failed",
+      "fail": "Import failed"
+    },
+    "placeholder": "Paste OpenRouter keys (sk-or-v1-...), one per line or comma-separated…",
+    "placeholderDeepSeek": "Paste DeepSeek keys (sk-...), one per line or comma-separated…",
+    "desc": "Paste or drop OpenRouter keys. Plaintext keys stay in Rust and never cross back to the UI.",
+    "descDeepSeek": "Paste or drop DeepSeek keys. Balances are checked immediately and explicit HTTP 401 keys are pruned.",
+    "providerLabel": "Target pool",
+    "invalidHeading": "{{count}} line(s) contain invalid keys (raw text hidden)",
+    "invalidLine": "Line {{line}}: {{reasons}}"
   },
   "usage": {
     "rangeAria": "Time range",
@@ -185,7 +208,10 @@
     },
     "inRange": "{{formatted}} requests in range",
     "loading": "Loading usage…",
-    "empty": "No requests in this range",
+    "empty": {
+      "title": "No usage in this window",
+      "desc": "Requests recorded in the selected time window will appear here."
+    },
     "emptyHint": "Start the proxy and send traffic through Keypool. Request counts and breakdowns will show up here.",
     "loadFailed": "Could not load usage",
     "moreKeys": "+{{count}} more keys",
@@ -200,15 +226,34 @@
       "distinct": "distinct in range",
       "tokensPending": "token totals not yet collected"
     },
-    "byKey": "By key",
-    "byModel": "By model",
+    "byKey": {
+      "title": "By key"
+    },
+    "byModel": {
+      "title": "By model"
+    },
     "col": {
       "key": "Key",
       "model": "Model",
       "requests": "Requests",
       "tokens": "Tokens"
     },
-    "attributionNote": "Only requests that reached a key are attributed. Failures where the pool was empty have no key to bill, so they count towards the error rate but appear in neither table."
+    "attributionNote": "Only requests that reached a key are attributed. Failures where the pool was empty have no key to bill, so they count towards the error rate but appear in neither table.",
+    "trend": {
+      "title": "Request trend",
+      "success": "Succeeded",
+      "errors": "Failed",
+      "aria": "Request trend: {{total}} requests in total, peak of {{peak}} in one slice"
+    },
+    "kpi": {
+      "requests": "Requests",
+      "tokens": "Tokens",
+      "errorRate": "Error rate",
+      "keysUsed": "Active keys"
+    },
+    "timeline": {
+      "title": "Request & token timeline"
+    }
   },
   "settings": {
     "seconds": "seconds",
@@ -335,6 +380,45 @@
       "creditsConcurrencyLow": "Concurrency must be at least 1",
       "creditsConcurrencyHigh": "Cap is 50 — higher values just get rate-limited",
       "claudeProbeModel": "Choose a standard Claude model starting with anthropic/claude-"
+    },
+    "loading": "Loading settings…",
+    "validation": {
+      "portMin": "Port must be at least 1024",
+      "portMax": "Port must be 65535 or below",
+      "urlScheme": "URL must start with http:// or https://",
+      "openRouterNoV1": "Do not end with /v1 — routes append /v1/* automatically",
+      "deepSeekNoSuffix": "Use the DeepSeek root URL without /v1 or /anthropic",
+      "proxyApiKey": "Leave blank or use 8–128 header-safe characters",
+      "claudeProbeModel": "Must be an interactive anthropic/claude-* model ID"
+    },
+    "bar": {
+      "unsaved": "Unsaved changes",
+      "saved": "All changes saved",
+      "reset": "Reset",
+      "save": "Save"
+    },
+    "upstreamBase": {
+      "label": "OpenRouter upstream base URL"
+    },
+    "deepseekUpstreamBase": {
+      "label": "DeepSeek upstream base URL"
+    },
+    "cooldownRateLimit": {
+      "label": "Rate-limit cooldown (s)"
+    },
+    "cooldownServerError": {
+      "label": "Server-error cooldown (s)"
+    },
+    "probeInterval": {
+      "label": "Background probe interval (s)"
+    },
+    "launchAtLogin": {
+      "label": "Launch at login",
+      "help": "Start Keypool in the background when you sign in to macOS."
+    },
+    "hideDockIcon": {
+      "label": "Menu-bar-only when closed",
+      "help": "Hide the Dock icon when the main window is closed."
     }
   },
   "dashboard": {
@@ -411,7 +495,9 @@
         "title": "No verified Claude key is available",
         "detail": "Review unchecked, stale, or unavailable keys against the current test model.",
         "action": "Review Claude status"
-      }
+      },
+      "allClear": "All clear",
+      "allClearDetail": "Nothing in the proxy or key pool needs your attention."
     },
     "toast": {
       "started": "Proxy started",
@@ -476,7 +562,52 @@
         "detail": "Requests are being refused before reaching the selected upstream — usually an oversized body. Check what your client is sending."
       }
     },
-    "up": "up {{uptime}}"
+    "up": "up {{uptime}}",
+    "pool": {
+      "title": "Key pool",
+      "subtitle": "Select a metric to open the key list with that filter applied.",
+      "claudeRoutable": "Claude routable",
+      "claudeAvailable": "Claude available"
+    },
+    "openLogs": "All logs",
+    "hero": {
+      "requests24h": "Requests · 24h",
+      "errorRate": "Error rate",
+      "avgLatency": "Avg latency",
+      "avgLatencyHint": "Across the last {{count}} completed requests since this screen opened"
+    },
+    "balance": {
+      "title": "Balance overview",
+      "subtitle": "Combined balance per key pool. Select one to open its keys.",
+      "keys_one": "{{count}} key",
+      "keys_other": "{{count}} keys",
+      "low": "{{count}} below $5",
+      "depleted": "{{count}} depleted",
+      "open": "Open {{provider}} keys"
+    },
+    "balances": {
+      "checkedCount": "{{checked}} of {{total}} checked"
+    },
+    "server": {
+      "running": "Proxy running",
+      "stopped": "Proxy stopped",
+      "start": "Start proxy",
+      "stop": "Stop proxy"
+    },
+    "stats": {
+      "requests24h": "24h Requests",
+      "errorRate": "Error rate",
+      "avgLatency": "Avg TTFB"
+    },
+    "connect": {
+      "title": "Quick client connection"
+    },
+    "live": {
+      "title": "Live activity",
+      "openLogs": "Open logs",
+      "empty": "No live requests yet. Send a request to your local proxy to watch it here.",
+      "streaming": "Streaming…"
+    }
   },
   "logs": {
     "filterEndpointAria": "Filter by endpoint",
@@ -485,7 +616,10 @@
     "allEndpoints": "All endpoints",
     "errorsOnly": "Errors only",
     "loading": "Loading logs…",
-    "empty": "No requests match these filters",
+    "empty": {
+      "title": "No matching logs",
+      "desc": "Try clearing filters or send a request through the proxy."
+    },
     "emptyHint": "Widen the filters, or send traffic through the proxy to start building a history.",
     "totalRequests": "{{total}} requests",
     "newSince": "{{count}} new — refresh",
@@ -508,7 +642,9 @@
       "latency": "Latency",
       "tokens": "Tokens",
       "stream": "Stream",
-      "tried": "Tried"
+      "tried": "Tried",
+      "endpoint": "Endpoint",
+      "outcome": "Outcome"
     },
     "outcome": {
       "all": "Any outcome",
@@ -529,7 +665,18 @@
       "toBody": "To body finished",
       "identical": "(identical until stream timing lands)",
       "keysTried": "Keys tried ({{count}}, in order)",
-      "final": " (final)"
+      "final": " (final)",
+      "attemptedKeys": "Retry chain"
+    },
+    "filter": {
+      "allEndpoints": "All endpoints",
+      "allOutcomes": "All outcomes",
+      "success": "Success",
+      "onlyErrors": "Errors only"
+    },
+    "newCount": "{{count}} new",
+    "pagination": {
+      "total": "{{count}} requests"
     }
   },
   "keys": {
@@ -606,7 +753,9 @@
       "lastUsed": "Last used",
       "reqs": "Reqs",
       "tokens": "Tokens",
-      "actions": "Actions"
+      "actions": "Actions",
+      "key": "Key / Label",
+      "requests": "Requests"
     },
     "claude": {
       "available": "Available",
@@ -622,7 +771,9 @@
       "unknownModel": "unknown model",
       "uncheckedHelp": "Not checked yet. Import or probe this key to test it with the model selected in Settings.",
       "notApplicable": "—",
-      "notApplicableHelp": "Claude availability is an OpenRouter pool capability and does not apply to direct DeepSeek keys."
+      "notApplicableHelp": "Claude availability is an OpenRouter pool capability and does not apply to direct DeepSeek keys.",
+      "usable": "Available",
+      "unknown": "Unchecked"
     },
     "credits": {
       "refreshFailed": "Credit refresh failed: {{error}}\nAttempted {{attempted}}.",
@@ -642,8 +793,46 @@
       "toggleFailed": "Could not change key",
       "copied": "Copied to clipboard",
       "copiedSelected": "Copied {{count}} keys, one per line",
-      "copyFailed": "Could not copy"
-    }
+      "copyFailed": "Could not copy",
+      "copiedBulk": "Copied {{count}} keys to clipboard"
+    },
+    "loading": "Loading keys…",
+    "detail": {
+      "title": "Key details",
+      "open": "View details for {{key}}",
+      "balance": "Balance",
+      "neverChecked": "No balance fetched yet",
+      "checkedAt": "Checked",
+      "refreshFailed": "Last refresh failed",
+      "claude": "Claude availability",
+      "model": "Probe model",
+      "activity": "Activity",
+      "requests": "Requests",
+      "tokens": "Tokens",
+      "cooldownUntil": "Cooling until",
+      "createdAt": "Added",
+      "none": "None"
+    },
+    "import": "Import Keys",
+    "filter": {
+      "allStatuses": "All statuses",
+      "allCurrencies": "All currencies"
+    },
+    "view": {
+      "claudeNeedsCheck": "Claude unchecked",
+      "creditsRefreshFailed": "Balance failed"
+    },
+    "empty": {
+      "title": "No keys in this view",
+      "desc": "Import OpenRouter or DeepSeek keys, or adjust the current filter."
+    },
+    "selectAll": "Select all filtered keys",
+    "enable": "Enable key",
+    "disable": "Disable key",
+    "bulk": {
+      "selected": "{{count}} selected"
+    },
+    "probeSelected": "Probe selected"
   },
   "time": {
     "never": "never",
@@ -653,5 +842,82 @@
     "minsAgo": "{{n}}m ago",
     "hoursAgo": "{{n}}h ago",
     "daysAgo": "{{n}}d ago"
+  },
+  "workbench": {
+    "scope": {
+      "aria": "Provider scope",
+      "all": "All Pools",
+      "openRouter": "OpenRouter",
+      "deepSeek": "DeepSeek"
+    },
+    "command": {
+      "trigger": "Search commands or keys…",
+      "placeholder": "Type a command, screen, client config, or key label/mask…",
+      "empty": "No matching commands or keys",
+      "groupNav": "Navigation & Scope",
+      "groupActions": "Quick Actions",
+      "groupConnect": "Copy Client Config",
+      "groupKeys": "Jump to Key",
+      "startProxy": "Start local proxy",
+      "stopProxy": "Stop local proxy",
+      "importKeys": "Bulk import keys",
+      "probeAll": "Probe all keys",
+      "refreshAllCredits": "Refresh all credits",
+      "toggleTheme": "Toggle light / dark theme",
+      "toggleLang": "Switch English / 中文",
+      "copyClient": "Copy {{provider}} · {{client}} env vars",
+      "copiedSnippet": "Copied {{provider}} · {{client}} config"
+    },
+    "confirm": {
+      "cancel": "Cancel",
+      "deleteTitle": "Delete keys permanently?",
+      "deleteOne": "This permanently removes {{key}} from your local pool. This cannot be undone.",
+      "deleteMany": "This permanently removes {{count}} selected keys from your local pool. This cannot be undone.",
+      "deleteUnauthorized": "This permanently removes {{count}} keys whose balance endpoint returned HTTP 401. This cannot be undone.",
+      "deleteConfirm": "Delete",
+      "unsavedTitle": "Unsaved settings changes",
+      "unsavedDesc": "Leaving this screen will discard your unsaved changes. Continue anyway?",
+      "discardAndLeave": "Discard & leave",
+      "stay": "Stay here"
+    },
+    "inspector": {
+      "editLabel": "Edit label",
+      "labelPlaceholder": "Add a label (e.g. Primary / Personal)…",
+      "saveLabel": "Save",
+      "labelSaved": "Label updated",
+      "viewLogs": "View request logs for this key",
+      "noLabel": "Unlabeled"
+    },
+    "import": {
+      "dropHint": "Drop a .txt / .env / .csv file here, or choose a file",
+      "pickFile": "Choose file",
+      "pasteClipboard": "Paste clipboard",
+      "fileLoaded": "Loaded {{name}}",
+      "clipboardEmpty": "Clipboard is empty or unavailable"
+    },
+    "logs": {
+      "searchPlaceholder": "Search model, error text, masked key, or path…",
+      "filteredByKey": "Key: {{label}}",
+      "filteredByModel": "Model: {{model}}",
+      "clearChip": "Clear filter",
+      "tokens": "Tokens",
+      "loadError": "Could not load request logs",
+      "retryLoad": "Retry",
+      "streamActive": "SSE stream",
+      "nonStream": "Buffered response",
+      "originProxy": "Proxy",
+      "originUpstream": "Upstream"
+    },
+    "usage": {
+      "showAllKeys": "Show all {{count}} keys",
+      "showTopKeys": "Show top 20",
+      "clickToInspect": "Click a row to inspect key or filter logs",
+      "tokensAxis": "{{count}} tokens"
+    },
+    "settings": {
+      "hotApplied": "Settings saved and applied live (no proxy restart needed)",
+      "portRestarted": "Port updated; proxy restarted smoothly on :{{port}}",
+      "rotationNote": "Standard requests rotate via atomic LRU; OpenRouter Claude requests prefer verified keys with >$5 remaining, highest balance first."
+    }
   }
 }

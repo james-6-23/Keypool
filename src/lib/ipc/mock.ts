@@ -14,7 +14,11 @@ import {
   DEFAULT_CLAUDE_PROBE_MODEL,
 } from '@/lib/openRouterModels';
 import { PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
-import { ALLOWED_METHOD } from './types';
+import {
+  ALLOWED_METHOD,
+  USAGE_DEFAULT_BUCKETS,
+  USAGE_MAX_BUCKETS,
+} from './types';
 import type {
   ApiKey,
   BulkImportResult,
@@ -39,6 +43,7 @@ import type {
   Settings,
   UnlistenFn,
   UsageByKey,
+  UsageBucket,
   UsageByModel,
   UsageSummary,
   UsageSummaryArgs,
@@ -1665,16 +1670,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     async logsList(args: LogsListArgs): Promise<LogsListResult> {
       await lag();
       let filtered = logs;
+      if (args.provider !== undefined) {
+        filtered = filtered.filter((l) =>
+          args.provider === 'deepSeek'
+            ? l.endpoint.startsWith('/deepseek/')
+            : l.endpoint.startsWith('/v1/'),
+        );
+      }
       if (args.endpoint !== undefined) {
         filtered = filtered.filter((l) => l.endpoint === args.endpoint);
       }
-      // §3.2: the correct axis for isolating one failure kind.
-      //
-      // A plain equality check on an optional field, NOT a `key in args` test.
-      // `in` distinguishes absent from explicit-null in JS, but Rust's
-      // Option<T> collapses both to None — so the mock would behave one way
-      // and the real backend another, with nothing going red. `'success'` is
-      // the serialisable stand-in for null (ErrorKindFilter).
       if (args.errorKind !== undefined) {
         const wanted: ErrorKind =
           args.errorKind === 'success' ? null : args.errorKind;
@@ -1682,6 +1687,22 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       }
       if (args.onlyErrors === true) {
         filtered = filtered.filter(isErrorLog);
+      }
+      if (args.keyId !== undefined) {
+        filtered = filtered.filter((l) => l.keyId === args.keyId);
+      }
+      if (args.model !== undefined) {
+        filtered = filtered.filter((l) => l.model === args.model);
+      }
+      if (args.search !== undefined && args.search.trim() !== '') {
+        const q = args.search.trim().toLowerCase();
+        filtered = filtered.filter(
+          (l) =>
+            (l.model ?? '').toLowerCase().includes(q) ||
+            (l.error ?? '').toLowerCase().includes(q) ||
+            (l.keyMasked ?? '').toLowerCase().includes(q) ||
+            l.endpoint.toLowerCase().includes(q),
+        );
       }
 
       // Cursor pagination (§3.2). The cursor is OPAQUE: it encodes ts AND id,
@@ -1728,7 +1749,13 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const to = new Date(args.rangeTo).getTime();
       const inRange = logs.filter((l) => {
         const t = new Date(l.ts).getTime();
-        return t >= from && t <= to;
+        if (t < from || t > to) return false;
+        if (args.provider !== undefined) {
+          return args.provider === 'deepSeek'
+            ? l.endpoint.startsWith('/deepseek/')
+            : l.endpoint.startsWith('/v1/');
+        }
+        return true;
       });
 
       const byKeyMap = new Map<string, UsageByKey>();
@@ -1765,9 +1792,39 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         }
       }
 
+      const bucketCount = Math.min(
+        USAGE_MAX_BUCKETS,
+        Math.max(1, Math.floor(args.buckets ?? USAGE_DEFAULT_BUCKETS)),
+      );
+      const widthMs = Math.max(1, to - from) / bucketCount;
+      const timeline: UsageBucket[] = Array.from(
+        { length: bucketCount },
+        (_, i) => ({
+          start: new Date(from + Math.round(widthMs * i)).toISOString(),
+          requests: 0,
+          errors: 0,
+          tokens: 0,
+        }),
+      );
+      for (const log of inRange) {
+        const index = Math.min(
+          bucketCount - 1,
+          Math.max(
+            0,
+            Math.floor((new Date(log.ts).getTime() - from) / widthMs),
+          ),
+        );
+        const bucket = timeline[index];
+        if (bucket === undefined) continue;
+        bucket.requests += 1;
+        if (isErrorLog(log)) bucket.errors += 1;
+        bucket.tokens += (log.promptTokens ?? 0) + (log.completionTokens ?? 0);
+      }
+
       return {
         rangeFrom: args.rangeFrom,
         rangeTo: args.rangeTo,
+        timeline,
         totalRequests: inRange.length,
         totalTokens,
         errorRate: inRange.length === 0 ? 0 : errors / inRange.length,

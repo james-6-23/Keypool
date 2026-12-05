@@ -8,20 +8,56 @@
 use std::fmt;
 
 use crate::proxy::policy::KeyAction;
-use crate::types::mask_key;
+use crate::types::{mask_key, KeyProvider};
 
-/// Request-specific pool constraints.
-///
-/// Sources without capability metadata (environment/static test keys) may
-/// serve OpenRouter requests, but the trait default refuses DeepSeek requests:
-/// an untyped credential must never cross the provider boundary. The
-/// SQLite-backed pool overrides this and enforces every selection explicitly.
+/// Optional capability constraint on top of provider selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCapability {
+    /// OpenRouter Claude routing gate: `claude_usable = true` and `credits_remaining > 5.0`.
+    Claude,
+}
+
+/// Orthogonal pool query: which provider pool to select from, plus any
+/// optional capability constraint within that pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionQuery {
+    pub provider: KeyProvider,
+    pub capability: Option<KeyCapability>,
+}
+
+impl SelectionQuery {
+    pub const fn provider(provider: KeyProvider) -> Self {
+        Self {
+            provider,
+            capability: None,
+        }
+    }
+
+    pub const fn openrouter_claude() -> Self {
+        Self {
+            provider: KeyProvider::OpenRouter,
+            capability: Some(KeyCapability::Claude),
+        }
+    }
+}
+
+/// Legacy flat selection enum kept for compatibility with existing callers/tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum KeySelection {
     #[default]
     General,
     Claude,
     DeepSeek,
+}
+
+impl From<KeySelection> for SelectionQuery {
+    fn from(value: KeySelection) -> Self {
+        match value {
+            KeySelection::General => SelectionQuery::provider(KeyProvider::OpenRouter),
+            KeySelection::Claude => SelectionQuery::openrouter_claude(),
+            KeySelection::DeepSeek => SelectionQuery::provider(KeyProvider::DeepSeek),
+        }
+    }
 }
 
 /// One key checked out for one upstream attempt.
@@ -71,10 +107,21 @@ pub trait KeySource: Send + Sync {
     /// constraint. Untyped sources retain their legacy OpenRouter behaviour,
     /// but never qualify for DeepSeek.
     fn next_for(&self, exclude: &[String], selection: KeySelection) -> Option<KeyLease> {
-        match selection {
-            KeySelection::General | KeySelection::Claude => self.next(exclude),
-            KeySelection::DeepSeek => None,
+        self.next_query(exclude, selection.into())
+    }
+
+    /// Orthogonal provider + capability selection.
+    fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
+        match query.provider {
+            KeyProvider::OpenRouter => self.next(exclude),
+            KeyProvider::DeepSeek => None,
         }
+    }
+
+    /// Read-only availability check used by `/health` without advancing LRU or
+    /// leasing a key.
+    fn has_usable_key(&self, query: SelectionQuery) -> bool {
+        self.next_query(&[], query).is_some()
     }
 
     /// Apply CONTRACT.md §2.2's verdict for one attempt.
@@ -83,6 +130,12 @@ pub trait KeySource: Send + Sync {
     /// the caller sees the status code, and only [`crate::proxy::policy`]
     /// decides what it means. Sources without mutable state ignore it.
     fn report(&self, _lease: &KeyLease, _action: KeyAction) {}
+
+    /// Apply a verdict together with an optional diagnostic error reason so
+    /// traffic-induced cooldowns/kills populate `last_error`.
+    fn report_with_reason(&self, lease: &KeyLease, action: KeyAction, _reason: Option<&str>) {
+        self.report(lease, action);
+    }
 }
 
 /// Phase 1-3 default: a single key from the `ORP_KEY` environment variable.

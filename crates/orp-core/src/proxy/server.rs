@@ -1,14 +1,13 @@
-//! The server, shared state, and provider-isolated proxy routes.
+//! The HTTP proxy server, shared state, and provider-isolated routes.
 //!
-//! All provider routes deliberately share one forwarding core. Per
-//! CONTRACT.md §1, their meaningful differences are the provider, HTTP method,
-//! upstream URL suffix, and proxy-origin error envelope; see
-//! [`crate::proxy::forward::forward`] for why sharing the handler is safe.
+//! Routes are registered directly from [`crate::provider::all_routes`] and share
+//! the single forwarding/retry pipeline in [`crate::proxy::retry`].
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -17,50 +16,37 @@ use http::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-use crate::keypool::Prober;
-use crate::proxy::forward;
-use crate::proxy::keysource::{EnvKeySource, KeySelection, KeySource};
+use crate::keypool::{
+    build_probe_http_client, run_log_retention_forever, InMemoryKeyPool, NoopTaskProgressObserver,
+    Prober, TaskProgressObserver,
+};
+use crate::provider::{all_routes, RouteMethod};
+use crate::proxy::keysource::{EnvKeySource, KeySource, SelectionQuery};
 use crate::proxy::observer::{KeyObserver, RequestObserver, TracingKeyObserver, TracingObserver};
+use crate::proxy::{retry, routing};
+use crate::stats::{AsyncLogHandle, AsyncLogObserver};
 use crate::store::{DbKeySource, SqliteObserver, Store};
 use crate::types::KeyProvider;
 use crate::{Config, Error, Result};
 
-/// How long to wait for the TCP+TLS handshake before giving up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Idle gap allowed between two reads. See [`build_http_client`].
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long [`ServerHandle::shutdown`] waits for in-flight requests before
-/// aborting them. Longer than any normal stream; far shorter than the
-/// 120s read timeout that a hung upstream can burn.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct AppState {
-    pub config: Arc<Config>,
+    pub config: Arc<ArcSwap<Config>>,
     pub started_at: Instant,
-    /// `Arc<dyn KeySource>` is a *trait object*: the concrete implementation is
-    /// chosen once at startup and shared by every request task, and the
-    /// handlers never learn which one it is. Phase 5 swaps `EnvKeySource` for
-    /// the rotating pool here and touches nothing else.
     pub keys: Arc<dyn KeySource>,
-    /// Where finished requests go (CONTRACT.md §3.3). Phase 4 swaps in the
-    /// sqlite store and Phase 8 the Tauri `request:done` emit; like `keys`,
-    /// the handler never learns which is installed.
     pub observer: Arc<dyn RequestObserver>,
-    /// One client for the whole process. `reqwest::Client` is an `Arc` inside,
-    /// so cloning is cheap and every clone shares the same connection pool —
-    /// building one per request would mean a fresh TLS handshake every time.
     pub http: reqwest::Client,
 }
 
 impl AppState {
-    /// Phase 1-3 wiring: one key from `ORP_KEY`, logs to `tracing` only.
-    /// Kept for the tests and for running without a database.
     pub fn new(config: Config) -> Result<Self> {
         Self::with_key_source(config, Arc::new(EnvKeySource::from_env()))
     }
 
-    /// Phase 4 wiring: the key pool and the request log both live in SQLite.
     pub fn with_store(config: Config, store: Store) -> Result<Self> {
         Self::build(
             config,
@@ -78,118 +64,99 @@ impl AppState {
         keys: Arc<dyn KeySource>,
         observer: Arc<dyn RequestObserver>,
     ) -> Result<Self> {
+        Self::build_live(
+            Arc::new(ArcSwap::from_pointee(config)),
+            keys,
+            observer,
+            build_http_client()?,
+        )
+    }
+
+    pub fn build_live(
+        config: Arc<ArcSwap<Config>>,
+        keys: Arc<dyn KeySource>,
+        observer: Arc<dyn RequestObserver>,
+        http: reqwest::Client,
+    ) -> Result<Self> {
         Ok(Self {
-            config: Arc::new(config),
+            config,
             started_at: Instant::now(),
             keys,
             observer,
-            http: build_http_client()?,
+            http,
         })
     }
 }
 
-/// Timeouts are the interesting part here.
-///
-/// A total request timeout (`.timeout()`) would kill a long SSE answer
-/// mid-sentence, so it is not set. `read_timeout` is per-read instead: an
-/// upstream that has gone silent trips it, while a slow-but-alive stream keeps
-/// resetting it. That is the right shape for a proxy that mostly carries
-/// streams.
 pub fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
-        // Never follow redirects: reqwest would re-send the injected
-        // `Authorization` to whatever host the redirect names, which is a key
-        // leak to a destination we did not choose. Relay the 3xx instead.
+        // Never follow redirects: prevents leaking injected credentials to an
+        // unchosen host.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| Error::Config(format!("could not build the upstream HTTP client: {e}")))
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        // CONTRACT.md §1. OpenRouter paths pass through verbatim; the explicit
-        // DeepSeek namespace is mapped to that provider's path in `forward`.
-        .route("/v1/chat/completions", post(proxy))
-        .route("/v1/responses", post(proxy))
-        .route("/v1/messages", post(proxy))
-        .route("/v1/models", get(proxy))
-        .route("/deepseek/v1/chat/completions", post(proxy))
-        .route("/deepseek/v1/responses", post(proxy))
-        .route("/deepseek/v1/messages", post(proxy))
-        .route("/deepseek/v1/models", get(proxy))
-        // CONTRACT.md §3.1 `notRouted`. Anything the routes above did not
-        // match lands here — a wrong path, or a right path with the wrong
-        // method, which axum would otherwise turn into a bare 404/405 that
-        // never reaches `forward` and so never appears in the log.
-        //
-        // Deliberately a fallback rather than a change to the forwarding core:
-        // these requests touch neither a key nor the upstream, and `forward`
-        // should not grow a branch for traffic it does not forward.
-        .fallback(unknown_path)
+    let mut r = Router::new().route("/health", get(health));
+    for route in all_routes() {
+        let handler = match route.method {
+            RouteMethod::Get => get(proxy),
+            RouteMethod::Post => post(proxy),
+        };
+        r = r.route(route.client_path, handler);
+    }
+    r.fallback(unknown_path)
         .method_not_allowed_fallback(wrong_method)
         .with_state(state)
 }
 
-/// Both rejections share one `errorKind`, but not one status: they are
-/// different user mistakes — unknown path versus right path with the wrong
-/// verb — and the second is the more confusing, because the URL looks correct.
-/// The distinction survives in `client_status` and `method`.
 async fn unknown_path(State(state): State<AppState>, req: Request) -> Response {
-    forward::log_not_routed(&state, &req, StatusCode::NOT_FOUND)
+    routing::log_not_routed(&state, &req, StatusCode::NOT_FOUND)
 }
 
 async fn wrong_method(State(state): State<AppState>, req: Request) -> Response {
-    forward::log_not_routed(&state, &req, StatusCode::METHOD_NOT_ALLOWED)
+    routing::log_not_routed(&state, &req, StatusCode::METHOD_NOT_ALLOWED)
 }
 
-/// One handler for every provider route. Not a stub to be specialised later —
-/// whole point is that there is nothing route-specific to say.
 async fn proxy(State(state): State<AppState>, req: Request) -> Response {
-    forward::forward(state, req).await
+    retry::forward(state, req).await
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
-    let has_openrouter_key = state.keys.next_for(&[], KeySelection::General).is_some();
-    let has_deepseek_key = state.keys.next_for(&[], KeySelection::DeepSeek).is_some();
+    let cfg = state.config.load();
+    let has_openrouter_key = state
+        .keys
+        .has_usable_key(SelectionQuery::provider(KeyProvider::OpenRouter));
+    let has_deepseek_key = state
+        .keys
+        .has_usable_key(SelectionQuery::provider(KeyProvider::DeepSeek));
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "uptimeSecs": state.started_at.elapsed().as_secs(),
-        "upstreamBase": state.config.upstream_base,
-        "deepseekUpstreamBase": state.config.deepseek_upstream_base,
-        // Whether a key is available at all, without revealing it. Saves a
-        // round trip to either upstream when someone is debugging a 503.
+        "upstreamBase": cfg.upstream_base,
+        "deepseekUpstreamBase": cfg.deepseek_upstream_base,
         "hasKey": has_openrouter_key || has_deepseek_key,
         "hasOpenRouterKey": has_openrouter_key,
         "hasDeepSeekKey": has_deepseek_key,
     }))
 }
 
-/// A server that is running right now, and the two tasks keeping it up.
-///
-/// Phase 8 needs start/stop from the UI, which `serve`'s run-until-killed shape
-/// could not offer. Dropping this does **not** stop anything — the tasks are
-/// detached — so a caller that loses the handle leaks a listening socket. Call
-/// [`ServerHandle::shutdown`].
 pub struct ServerHandle {
     pub port: u16,
-    /// Consumed by `shutdown`. `None` only after that has happened.
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     server: tokio::task::JoinHandle<()>,
     prober: tokio::task::JoinHandle<()>,
+    housekeeping: tokio::task::JoinHandle<()>,
+    log_handle: Option<AsyncLogHandle>,
 }
 
 impl ServerHandle {
-    /// Stops accepting, lets in-flight requests finish, then stops the prober.
-    ///
-    /// Graceful rather than an abort because an in-flight request holds an
-    /// upstream connection we have already paid for; tearing it down mid-stream
-    /// would bill the user for tokens they never see. The grace period exists
-    /// because "paid for" must stay bounded: an upstream that has gone silent
-    /// (read timeout 120s) would otherwise pin a Quit in the tray for minutes.
+    /// Stops accepting, lets in-flight requests finish (up to 30s), stops
+    /// background tasks, and flushes all buffered async request logs to disk.
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -203,69 +170,78 @@ impl ServerHandle {
             );
             self.server.abort();
         }
-        // The prober has no shutdown channel: it is a `select!`-free sleep loop
-        // and aborting between ticks cannot corrupt anything, since every state
-        // change it makes is a committed sqlite write.
         self.prober.abort();
+        self.housekeeping.abort();
+        if let Some(log_handle) = self.log_handle.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), log_handle.flush()).await;
+        }
     }
 }
 
-/// Starts the proxy and returns immediately.
-///
-/// The observers are parameters rather than constructed here because the GUI
-/// needs them to emit Tauri events *and* persist, while the CLI wants tracing
-/// only. `orp-core` stays free of any Tauri dependency — that separation is what
-/// keeps the whole proxy debuggable with `cargo run -p orp-cli` and `curl`.
-///
-/// Binds to loopback only — CONTRACT.md §1 says no auth, so the address is the
-/// security boundary. Do not change this to 0.0.0.0 without adding a token.
-pub async fn spawn(
-    config: Config,
+/// Start the proxy with shared live config, in-memory key pool, HTTP clients,
+/// and structured observers.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_live(
+    config: Arc<ArcSwap<Config>>,
     store: Store,
+    pool: Arc<InMemoryKeyPool>,
+    proxy_http: reqwest::Client,
+    probe_http: reqwest::Client,
     observer: Arc<dyn RequestObserver>,
     key_observer: Arc<dyn KeyObserver>,
+    progress_observer: Arc<dyn TaskProgressObserver>,
 ) -> anyhow::Result<ServerHandle> {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
-    let openrouter_keys = store.keys_count_for(KeyProvider::OpenRouter)?;
-    let deepseek_keys = store.keys_count_for(KeyProvider::DeepSeek)?;
-    let state = AppState::build(config, Arc::new(DbKeySource::new(store.clone())), observer)?;
+    let bind_port = config.load().port;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port));
+    let openrouter_keys = pool.count_for(KeyProvider::OpenRouter);
+    let deepseek_keys = pool.count_for(KeyProvider::DeepSeek);
 
-    if state.keys.next_for(&[], KeySelection::General).is_none() {
+    let (async_observer, log_handle) = AsyncLogObserver::spawn(observer);
+    let state = AppState::build_live(
+        config.clone(),
+        pool.clone(),
+        async_observer,
+        proxy_http,
+    )?;
+
+    if !state
+        .keys
+        .has_usable_key(SelectionQuery::provider(KeyProvider::OpenRouter))
+    {
         tracing::warn!(
             "no usable OpenRouter key ({openrouter_keys} in that pool) — /v1 routes \
              will return 503 until one is imported or recovers"
         );
     }
-    if state.keys.next_for(&[], KeySelection::DeepSeek).is_none() {
+    if !state
+        .keys
+        .has_usable_key(SelectionQuery::provider(KeyProvider::DeepSeek))
+    {
         tracing::warn!(
             "no usable DeepSeek key ({deepseek_keys} in that pool) — /deepseek routes \
              will return 503 until one is imported or recovers"
         );
     }
 
-    // Bind before spawning so a port clash is reported to the caller as an
-    // error it can show the user, rather than dying inside a detached task
-    // where the UI would only see "started" followed by silence.
     let listener = TcpListener::bind(addr).await?;
     let port = listener.local_addr()?.port();
 
-    // §2.3's prober. Spawning this is unrelated to §2.2's `tokio::spawn` ban:
-    // that protects the ownership chain between a client's connection and the
-    // upstream response body, and nothing here touches a proxied request.
-    // Without it, cooling is a one-way door and the pool drains over time.
-    let prober = Prober::new(
+    let prober = Prober::with_shared(
         store.clone(),
-        state.http.clone(),
-        state.config.clone(),
+        Some(pool),
+        probe_http,
+        config,
         key_observer,
+        progress_observer,
     );
-    let prober = tokio::spawn(prober.run_forever());
+    let prober_task = tokio::spawn(prober.run_forever());
+    let housekeeping_task = tokio::spawn(run_log_retention_forever(store));
 
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let router = router(state);
-    let server = tokio::spawn(async move {
+    let app = router(state);
+    let server_task = tokio::spawn(async move {
         tracing::info!("Keypool listening on http://127.0.0.1:{port}");
-        let served = axum::serve(listener, router)
+        let served = axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = rx.await;
             })
@@ -278,13 +254,38 @@ pub async fn spawn(
     Ok(ServerHandle {
         port,
         shutdown: Some(tx),
-        server,
-        prober,
+        server: server_task,
+        prober: prober_task,
+        housekeeping: housekeeping_task,
+        log_handle: Some(log_handle),
     })
 }
 
-/// Run until the process is killed. The CLI's entry point; a thin wrapper over
-/// [`spawn`] so there is only one place that knows how to assemble the server.
+/// Convenience wrapper for callers that own a plain `Config` value.
+pub async fn spawn(
+    config: Config,
+    store: Store,
+    observer: Arc<dyn RequestObserver>,
+    key_observer: Arc<dyn KeyObserver>,
+) -> anyhow::Result<ServerHandle> {
+    let shared_cfg = Arc::new(ArcSwap::from_pointee(config));
+    let pool = Arc::new(InMemoryKeyPool::load(store.clone(), key_observer.clone())?);
+    let proxy_http = build_http_client()?;
+    let probe_http = build_probe_http_client()?;
+    spawn_live(
+        shared_cfg,
+        store,
+        pool,
+        proxy_http,
+        probe_http,
+        observer,
+        key_observer,
+        Arc::new(NoopTaskProgressObserver),
+    )
+    .await
+}
+
+/// Headless CLI entry point with graceful shutdown on SIGINT / SIGTERM.
 pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
     let handle = spawn(
         config,
@@ -293,7 +294,31 @@ pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
         Arc::new(TracingKeyObserver),
     )
     .await?;
-    // Never resolves; the process exits via signal.
-    let _ = handle.server.await;
+
+    wait_for_shutdown_signal().await;
+    tracing::info!("shutdown signal received; draining in-flight requests and flushing logs");
+    handle.shutdown().await;
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

@@ -126,7 +126,7 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
 
   if (errorKind === null) {
     return (
-      <span className="tabular font-medium text-status-active">
+      <span className="tabular inline-flex rounded-md bg-status-active/12 px-1.5 py-[3px] text-[11px] font-semibold leading-none text-status-active">
         {clientStatus}
       </span>
     );
@@ -156,12 +156,12 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
         <span className="flex cursor-help items-center gap-1">
           <span
             className={cn(
-              'tabular font-medium',
+              'tabular inline-flex rounded-md px-1.5 py-[3px] text-[11px] font-semibold leading-none',
               clientFault
-                ? 'text-primary'
+                ? 'bg-primary/12 text-primary'
                 : clientStatus >= 500
-                  ? 'text-status-dead'
-                  : 'text-status-cooling',
+                  ? 'bg-status-dead/12 text-status-dead'
+                  : 'bg-status-cooling/12 text-status-cooling',
             )}
           >
             {clientStatus}
@@ -222,7 +222,7 @@ export function OriginTag({ log }: { log: RequestLog }) {
   return (
     <span
       className={cn(
-        'inline-flex rounded-md px-1.5 py-0.5 text-2xs font-medium',
+        'inline-flex whitespace-nowrap rounded-md px-1.5 py-[3px] text-[11px] font-medium leading-none',
         presentation.tone === 'client'
           ? 'bg-primary/12 text-primary'
           : presentation.tone === 'proxy'
@@ -231,6 +231,24 @@ export function OriginTag({ log }: { log: RequestLog }) {
       )}
     >
       {t(`${presentation.key}.label`)}
+    </span>
+  );
+}
+
+/** Response latency, tinted once it is slow enough to be worth noticing. */
+export function LatencyValue({ ms }: { ms: number }) {
+  return (
+    <span
+      className={cn(
+        'tabular',
+        ms >= 10_000
+          ? 'font-medium text-status-dead'
+          : ms >= 3_000
+            ? 'font-medium text-status-cooling'
+            : 'text-muted-foreground',
+      )}
+    >
+      {ms >= 10_000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`}
     </span>
   );
 }

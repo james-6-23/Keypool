@@ -88,6 +88,27 @@ export function useIpcEventBridge(): void {
     );
 
     register(
+      ipc.listen('keys:deleted', ({ ids }) => {
+        if (ids.length === 0) return;
+        const removed = new Set(ids);
+        qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+          prev ? prev.filter((k) => !removed.has(k.id)) : prev,
+        );
+      }),
+    );
+
+    let usageTimer: number | null = null;
+    register(
+      ipc.listen('request:done', () => {
+        if (usageTimer !== null) return;
+        usageTimer = window.setTimeout(() => {
+          usageTimer = null;
+          void qc.invalidateQueries({ queryKey: ['usage'] });
+        }, 2000);
+      }),
+    );
+
+    register(
       ipc.listen('settings:updated', (settings: Settings) => {
         qc.setQueryData(queryKeys.settings, settings);
       }),
@@ -95,6 +116,7 @@ export function useIpcEventBridge(): void {
 
     return () => {
       cancelled = true;
+      if (usageTimer !== null) window.clearTimeout(usageTimer);
       for (const un of unlisteners) un();
     };
   }, [qc]);

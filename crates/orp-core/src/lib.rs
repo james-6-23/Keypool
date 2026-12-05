@@ -1,23 +1,25 @@
 //! Keypool core.
 //!
 //! Deliberately free of any Tauri dependency: everything here can be driven
-//! from `orp-cli` and verified with `curl`, which keeps the development loop
-//! at "cargo run + curl" instead of "rebuild the whole desktop app".
+//! from `orp-cli` and verified with `curl`.
 //!
 //! Module map (see CONTRACT.md for the behaviour each one owes):
 //!   config   — runtime settings, defaults live here
+//!   provider — centralized ProviderSpec registry & route table
 //!   types    — wire types shared with the frontend (camelCase over serde)
 //!   error    — one error enum, user-facing strings
-//!   proxy    — axum server + upstream forwarding + SSE passthrough
-//!   keypool  — rotation, cooldown, probing        (Phase 5-7)
-//!   store    — sqlite persistence                 (Phase 4)
-//!   stats    — usage accounting from tee'd streams (Phase 10)
+//!   proxy    — axum server + routing + retry + Phase 10 streaming relay
+//!   keypool  — in-memory write-through pool, probing, catalogue, housekeeping
+//!   store    — sqlite persistence (WAL + read-only query connection)
+//!   stats    — Phase 10 usage accounting (SSE parser + async log writer)
 
 pub mod config;
 pub mod error;
 pub mod keyparse;
 pub mod keypool;
+pub mod provider;
 pub mod proxy;
+pub mod stats;
 pub mod store;
 pub mod types;
 

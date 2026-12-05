@@ -1,25 +1,8 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import { DeepSeek, OpenRouter } from '@lobehub/icons';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Toaster } from 'sonner';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
-import { Button } from '@/components/ui/button';
-import { BackgroundTaskCenter } from '@/components/BackgroundTaskCenter';
 import {
   Activity,
   BarChart3,
-  ChevronDown,
   KeyRound,
   Languages,
   Loader2,
@@ -30,75 +13,86 @@ import {
   Settings2,
   Sun,
 } from 'lucide-react';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { TopBar } from '@/components/layout/TopBar';
+import { CommandPalette } from '@/features/command-palette/CommandPalette';
+import { BulkImportDialog } from '@/screens/BulkImportDialog';
 import { cn } from '@/lib/utils';
 import { setLanguage, useTranslation } from '@/lib/i18n';
 import { useTheme } from '@/hooks/useTheme';
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
-import { useServerStatus, useSettings, useUpdateSettings } from '@/hooks/useIpc';
+import {
+  useKeys,
+  useServerStatus,
+  useServerToggle,
+  useSettings,
+  useUpdateSettings,
+} from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { isTauri } from '@/lib/ipc';
-import type {
-  KeyListView,
-  KeyListViewIntent,
-  KeyProviderFilter,
-} from '@/lib/keyListView';
 import type { Language } from '@/lib/ipc/types';
+import { LiveFeedProvider } from '@/stores/LiveFeedProvider';
+import {
+  WorkbenchProvider,
+  useWorkbench,
+  type ScreenId,
+} from '@/stores/workbenchStore';
 import appLogo from '../src-tauri/icons/128x128.png';
+
 const DashboardScreen = lazy(() =>
-  import('@/screens/DashboardScreen').then((module) => ({
-    default: module.DashboardScreen,
+  import('@/screens/DashboardScreen').then((m) => ({
+    default: m.DashboardScreen,
   })),
 );
 const KeysScreen = lazy(() =>
-  import('@/screens/KeysScreen').then((module) => ({
-    default: module.KeysScreen,
-  })),
+  import('@/screens/KeysScreen').then((m) => ({ default: m.KeysScreen })),
 );
 const LogsScreen = lazy(() =>
-  import('@/screens/LogsScreen').then((module) => ({
-    default: module.LogsScreen,
-  })),
-);
-const SettingsScreen = lazy(() =>
-  import('@/screens/SettingsScreen').then((module) => ({
-    default: module.SettingsScreen,
-  })),
+  import('@/screens/LogsScreen').then((m) => ({ default: m.LogsScreen })),
 );
 const UsageScreen = lazy(() =>
-  import('@/screens/UsageScreen').then((module) => ({
-    default: module.UsageScreen,
+  import('@/screens/UsageScreen').then((m) => ({ default: m.UsageScreen })),
+);
+const SettingsScreen = lazy(() =>
+  import('@/screens/SettingsScreen').then((m) => ({
+    default: m.SettingsScreen,
   })),
 );
 
-type ScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
-
-/** `id` is the route key and stays untranslated; only the label is looked up. */
-const NAV: ReadonlyArray<{ id: ScreenId; icon: typeof Activity }> = [
-  { id: 'dashboard', icon: Activity },
-  { id: 'keys', icon: KeyRound },
-  { id: 'logs', icon: ScrollText },
-  { id: 'usage', icon: BarChart3 },
-  { id: 'settings', icon: Settings2 },
+const NAV_SECTIONS: ReadonlyArray<{
+  id: 'workspace' | 'system';
+  items: ReadonlyArray<{ id: ScreenId; icon: typeof Activity }>;
+}> = [
+  {
+    id: 'workspace',
+    items: [
+      { id: 'dashboard', icon: Activity },
+      { id: 'keys', icon: KeyRound },
+      { id: 'logs', icon: ScrollText },
+      { id: 'usage', icon: BarChart3 },
+    ],
+  },
+  {
+    id: 'system',
+    items: [{ id: 'settings', icon: Settings2 }],
+  },
 ];
 
-function currentLanguage(lng: string): Language {
-  return lng === 'zh-CN' || lng.startsWith('zh') ? 'zh-CN' : 'en';
-}
-
-function providerForKeyView(view: KeyListView): KeyProviderFilter {
-  switch (view) {
-    case 'claudeAvailable':
-    case 'claudeRoutable':
-    case 'claudeNeedsCheck':
-      return 'openRouter';
-    default:
-      return 'all';
-  }
-}
+const SCREEN_ORDER: readonly ScreenId[] = NAV_SECTIONS.flatMap((s) =>
+  s.items.map((item) => item.id),
+);
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'keypool:sidebar-collapsed';
+const NARROW_WINDOW_QUERY = '(max-width: 1023px)';
 
 function loadSidebarCollapsed() {
   try {
@@ -108,539 +102,448 @@ function loadSidebarCollapsed() {
   }
 }
 
-function SidebarToggle({
+function currentLanguage(lng: string): Language {
+  return lng === 'zh-CN' || lng.startsWith('zh') ? 'zh-CN' : 'en';
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+function useNarrowWindow(): boolean {
+  const [narrow, setNarrow] = useState(
+    () =>
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(NARROW_WINDOW_QUERY).matches,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(NARROW_WINDOW_QUERY);
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return narrow;
+}
+
+function SidebarTooltip({
   collapsed,
   label,
-  onClick,
+  children,
 }: {
   collapsed: boolean;
   label: string;
-  onClick: () => void;
+  children: ReactNode;
 }) {
+  if (!collapsed) return <>{children}</>;
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={onClick}
-          aria-label={label}
-          title={label}
-          className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
-        >
-          {collapsed ? (
-            <PanelLeftOpen className="h-4 w-4" strokeWidth={2} />
-          ) : (
-            <PanelLeftClose className="h-4 w-4" strokeWidth={2} />
-          )}
-        </Button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
   );
 }
 
-function AppShell() {
-  const { t, i18n } = useTranslation();
-  const [screen, setScreen] = useState<ScreenId>('dashboard');
-  const [keyViewIntent, setKeyViewIntent] = useState<KeyListViewIntent | null>(
-    null,
-  );
-  const [keyProviderFilter, setKeyProviderFilter] =
-    useState<KeyProviderFilter>('all');
-  const [keysExpanded, setKeysExpanded] = useState(true);
-  const [importIntent, setImportIntent] = useState<number | null>(null);
-  const nextKeyViewIntentId = useRef(0);
-  const nextImportIntentId = useRef(0);
-  const [sidebarCollapsed, setSidebarCollapsed] =
-    useState(loadSidebarCollapsed);
-  const [theme, toggleTheme] = useTheme();
-  const settings = useSettings();
-  const updateSettings = useUpdateSettings();
-  const serverStatus = useServerStatus();
-  const probeTask = useKeyProbeTask();
-  useLanguageSync();
-  useIpcEventBridge();
-
-  const proxyRunning = serverStatus.data?.running ?? false;
-  const proxyPort = serverStatus.data?.port ?? settings.data?.port ?? 3100;
-  const proxyHasError =
-    serverStatus.data?.lastError != null &&
-    serverStatus.data.lastError.length > 0;
-  const proxyStatusLabel = proxyHasError
-    ? t('app.proxyErrorPort', { port: proxyPort })
-    : proxyRunning
-      ? t('app.proxyRunningPort', { port: proxyPort })
-      : t('app.proxyStoppedPort', { port: proxyPort });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        SIDEBAR_COLLAPSED_STORAGE_KEY,
-        String(sidebarCollapsed),
-      );
-    } catch {
-      // This presentation preference should never block the app.
-    }
-  }, [sidebarCollapsed]);
-
-  const lang = currentLanguage(i18n.language);
-
-  const switchLanguage = (next: Language) => {
-    if (next === lang) return;
-    // UI first — no "save settings" step for language.
-    setLanguage(next);
-    updateSettings.mutate({ language: next });
-  };
-
-  const toggleLanguage = () => {
-    switchLanguage(lang === 'zh-CN' ? 'en' : 'zh-CN');
-  };
-
-  const sidebarToggleLabel = t(
-    sidebarCollapsed ? 'app.expandSidebar' : 'app.collapseSidebar',
-  );
-  const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
-  const openKeyView = (view: KeyListView) => {
-    setKeyProviderFilter(providerForKeyView(view));
-    setKeysExpanded(true);
-    nextKeyViewIntentId.current += 1;
-    setKeyViewIntent({ id: nextKeyViewIntentId.current, view });
-    setScreen('keys');
-  };
-  const openKeyImport = () => {
-    setKeyProviderFilter('all');
-    setKeysExpanded(true);
-    nextImportIntentId.current += 1;
-    setKeyViewIntent({ id: ++nextKeyViewIntentId.current, view: 'all' });
-    setImportIntent(nextImportIntentId.current);
-    setScreen('keys');
-  };
-  const openKeyProvider = (provider: KeyProviderFilter) => {
-    setKeyProviderFilter(provider);
-    setKeysExpanded(true);
-    setScreen('keys');
-  };
-
+function ScreenFallback() {
+  const { t } = useTranslation();
   return (
-    <>
-      <div className="flex h-full bg-background">
-        {/*
-          Sidebar + transparent titlebar: traffic lights sit over the sidebar
-          top. Drag lives on the sidebar header strip; interactive controls
-          are no-drag.
-        */}
-        <aside
-          className={cn(
-            'titlebar-drag flex shrink-0 flex-col border-r border-[hsl(var(--sidebar-border))] transition-[width] duration-200 ease-apple',
-            sidebarCollapsed ? 'w-[68px]' : 'w-[188px]',
-          )}
-          style={{ background: 'hsl(var(--sidebar))' }}
-        >
-          <div
-            className={cn(
-              'relative flex h-[64px] items-center pt-5',
-              sidebarCollapsed ? 'justify-center px-2' : 'px-4 pl-[72px]',
-            )}
-          >
-            <img
-              src={appLogo}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
-              className="pointer-events-none absolute bottom-1 left-5 h-9 w-9 select-none object-contain"
-            />
-            {!sidebarCollapsed && (
-              <span className="select-none text-[16px] font-semibold leading-none tracking-tight text-foreground/85">
-                Keypool
-              </span>
-            )}
-            {!sidebarCollapsed && (
-              <div className="titlebar-no-drag ml-auto">
-                <SidebarToggle
-                  collapsed={sidebarCollapsed}
-                  label={sidebarToggleLabel}
-                  onClick={toggleSidebar}
-                />
-              </div>
-            )}
-          </div>
-
-          {sidebarCollapsed && (
-            <div className="titlebar-no-drag flex shrink-0 justify-center px-2 pb-1">
-              <SidebarToggle
-                collapsed={sidebarCollapsed}
-                label={sidebarToggleLabel}
-                onClick={toggleSidebar}
-              />
-            </div>
-          )}
-
-          <nav
-            className={cn(
-              'titlebar-no-drag flex flex-1 flex-col gap-0.5 pt-1',
-              sidebarCollapsed ? 'items-center px-2' : 'px-2.5',
-            )}
-            aria-label={t('app.navAria')}
-          >
-            {NAV.map(({ id, icon: Icon }) => {
-              const active = screen === id;
-              const backgroundProbe =
-                id === 'keys' && screen !== 'keys' && probeTask.isBusy;
-              const probeLabel =
-                backgroundProbe && probeTask.progress !== null
-                  ? t('app.keysProbeProgress', {
-                      completed: probeTask.progress.completed,
-                      total: probeTask.progress.total,
-                    })
-                  : undefined;
-              const navLabel = probeLabel ?? t(`app.nav.${id}`);
-              const navItem = (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (id !== 'keys') {
-                      setScreen(id);
-                      return;
-                    }
-
-                    setKeyProviderFilter('all');
-                    setScreen('keys');
-                    if (sidebarCollapsed) {
-                      setKeysExpanded(true);
-                      return;
-                    }
-
-                    setKeysExpanded((expanded) =>
-                      screen === 'keys' ? !expanded : true,
-                    );
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                  aria-expanded={
-                    id === 'keys' && !sidebarCollapsed
-                      ? keysExpanded
-                      : undefined
-                  }
-                  aria-controls={
-                    id === 'keys' && !sidebarCollapsed
-                      ? 'key-provider-navigation'
-                      : undefined
-                  }
-                  aria-label={navLabel}
-                  title={sidebarCollapsed ? undefined : navLabel}
-                  className={cn(
-                    'flex w-full items-center rounded-[10px] text-left text-[13px] font-medium transition-all duration-150 ease-apple',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    sidebarCollapsed
-                      ? 'h-10 w-10 justify-center px-0'
-                      : 'gap-2.5 px-2.5 py-[7px]',
-                    active
-                      ? 'bg-[hsl(var(--sidebar-active))] text-foreground shadow-soft'
-                      : 'text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]',
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'flex h-6 w-6 items-center justify-center rounded-md',
-                      active
-                        ? 'bg-primary/12 text-primary'
-                        : 'bg-black/[0.04] text-muted-foreground dark:bg-white/[0.06]',
-                    )}
-                  >
-                    {backgroundProbe ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                    ) : (
-                      <Icon
-                        className="h-3.5 w-3.5"
-                        strokeWidth={active ? 2.25 : 2}
-                      />
-                    )}
-                  </span>
-                  {!sidebarCollapsed && <span>{t(`app.nav.${id}`)}</span>}
-                  {!sidebarCollapsed &&
-                    backgroundProbe &&
-                    probeTask.progress !== null && (
-                      <span className="ml-auto tabular text-2xs text-primary">
-                        {probeTask.progress.completed}/
-                        {probeTask.progress.total}
-                      </span>
-                    )}
-                  {!sidebarCollapsed && id === 'keys' && (
-                    <ChevronDown
-                      className={cn(
-                        'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
-                        !backgroundProbe && 'ml-auto',
-                        !keysExpanded && '-rotate-90',
-                      )}
-                      aria-hidden
-                    />
-                  )}
-                </button>
-              );
-
-              if (!sidebarCollapsed) {
-                if (id === 'keys') {
-                  const providers: ReadonlyArray<{
-                    id: KeyProviderFilter;
-                    label: string;
-                    icon: ReactNode;
-                  }> = [
-                    {
-                      id: 'openRouter',
-                      label: t('providers.openRouter'),
-                      icon: <OpenRouter size={13} />,
-                    },
-                    {
-                      id: 'deepSeek',
-                      label: t('providers.deepSeek'),
-                      icon: <DeepSeek.Color size={13} />,
-                    },
-                  ];
-
-                  return (
-                    <div key={id} className="w-full">
-                      {navItem}
-                      {keysExpanded && (
-                        <div
-                          id="key-provider-navigation"
-                          role="group"
-                          aria-label={t('app.keyPoolsAria')}
-                          className="mt-0.5 space-y-0.5 pl-8"
-                        >
-                          {providers.map((provider) => {
-                            const selected =
-                              active && keyProviderFilter === provider.id;
-                            return (
-                              <button
-                                key={provider.id}
-                                type="button"
-                                onClick={() => openKeyProvider(provider.id)}
-                                aria-current={selected ? 'page' : undefined}
-                                className={cn(
-                                  'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium transition-colors',
-                                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                  selected
-                                    ? 'bg-primary/10 text-primary'
-                                    : 'text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]',
-                                )}
-                              >
-                                <span
-                                  className="flex h-4 w-4 shrink-0 items-center justify-center"
-                                  aria-hidden
-                                >
-                                  {provider.icon}
-                                </span>
-                                <span className="truncate">
-                                  {provider.label}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                return <div key={id}>{navItem}</div>;
-              }
-
-              return (
-                <Tooltip key={id}>
-                  <TooltipTrigger asChild>{navItem}</TooltipTrigger>
-                  <TooltipContent side="right">{navLabel}</TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </nav>
-
-          <div
-            className={cn(
-              'titlebar-no-drag flex flex-col gap-1.5 border-t border-[hsl(var(--sidebar-border))] py-2.5',
-              sidebarCollapsed ? 'items-center px-2' : 'px-3',
-            )}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <div
-                  className={cn(
-                    'flex items-center gap-1.5 rounded-full text-2xs font-medium',
-                    sidebarCollapsed
-                      ? 'h-8 w-8 justify-center'
-                      : 'w-full px-1 py-0.5',
-                    proxyHasError
-                      ? 'text-status-dead'
-                      : proxyRunning
-                        ? 'text-status-active'
-                        : 'text-muted-foreground',
-                  )}
-                  role="status"
-                  aria-label={`${t('app.proxyStatusAria')}: ${proxyStatusLabel}`}
-                  data-testid="sidebar-proxy-status"
-                >
-                  <span className="relative flex h-2 w-2 shrink-0">
-                    {proxyRunning && !proxyHasError && (
-                      <span
-                        aria-hidden
-                        className="absolute inset-0 animate-ping rounded-full bg-status-active/40 motion-reduce:animate-none"
-                      />
-                    )}
-                    <span
-                      aria-hidden
-                      className={cn(
-                        'relative h-2 w-2 rounded-full',
-                        proxyHasError
-                          ? 'bg-status-dead'
-                          : proxyRunning
-                            ? 'bg-status-active'
-                            : 'bg-status-disabled',
-                      )}
-                    />
-                  </span>
-                  {!sidebarCollapsed && (
-                    <span className="tabular truncate">
-                      {proxyStatusLabel}
-                    </span>
-                  )}
-                </div>
-              </TooltipTrigger>
-              <TooltipContent
-                side={sidebarCollapsed ? 'right' : 'top'}
-              >
-                {proxyStatusLabel}
-              </TooltipContent>
-            </Tooltip>
-
-            <div
-              className={cn(
-                'flex gap-1',
-                sidebarCollapsed ? 'flex-col items-center' : 'items-center',
-              )}
-            >
-              {!isTauri() && !sidebarCollapsed && (
-                <span
-                  className="rounded-full bg-status-cooling/12 px-2 py-0.5 text-2xs font-medium text-status-cooling"
-                  title={t('app.mockTitle')}
-                >
-                  {t('app.mockBadge')}
-                </span>
-              )}
-              <div
-                className={cn(
-                  'flex gap-0.5',
-                  sidebarCollapsed
-                    ? 'flex-col items-center'
-                    : 'ml-auto items-center',
-                )}
-              >
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={toggleLanguage}
-                  disabled={updateSettings.isPending}
-                  aria-label={t('app.langAria')}
-                  title={
-                    lang === 'zh-CN'
-                      ? `${t('app.langZh')} → ${t('app.langEn')}`
-                      : `${t('app.langEn')} → ${t('app.langZh')}`
-                  }
-                  className="h-8 w-8 rounded-full text-muted-foreground"
-                >
-                  <Languages className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={toggleTheme}
-                  aria-label={
-                    theme === 'dark' ? t('app.toLight') : t('app.toDark')
-                  }
-                  className="h-8 w-8 rounded-full"
-                >
-                  {theme === 'dark' ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
-                  )}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <main className="min-w-0 flex-1 overflow-hidden bg-background">
-          <Suspense
-            fallback={
-              <div
-                role="status"
-                className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
-              >
-                <Loader2
-                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
-                  aria-hidden
-                />
-                {t('app.loadingScreen')}
-              </div>
-            }
-          >
-            {screen === 'dashboard' && (
-              <DashboardScreen
-                onOpenKeys={openKeyView}
-                onOpenImport={openKeyImport}
-                onOpenSettings={() => setScreen('settings')}
-              />
-            )}
-            {screen === 'keys' && (
-              <KeysScreen
-                viewIntent={keyViewIntent}
-                providerFilter={keyProviderFilter}
-                importIntent={importIntent}
-                onImportIntentHandled={(id) => {
-                  setImportIntent((current) =>
-                    current === id ? null : current,
-                  );
-                }}
-              />
-            )}
-            {screen === 'logs' && <LogsScreen />}
-            {screen === 'usage' && <UsageScreen />}
-            {screen === 'settings' && (
-              // Remount when language changes so the form's language field
-              // stays in lockstep with the sidebar toggle.
-              <SettingsScreen key={settings.data?.language ?? lang} />
-            )}
-          </Suspense>
-        </main>
+    <div className="flex h-full items-center justify-center">
+      <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+        <span>{t('app.loadingScreen')}</span>
       </div>
-
-      <BackgroundTaskCenter />
-      <Toaster
-        theme={theme}
-        position="top-right"
-        richColors
-        closeButton
-        offset={16}
-        toastOptions={{
-          style: {
-            fontSize: '13px',
-            borderRadius: '14px',
-            boxShadow: 'var(--shadow-lg)',
-          },
-        }}
-      />
-    </>
+    </div>
   );
 }
 
 export function App() {
   return (
-    <TooltipProvider delayDuration={300}>
-      <KeyProbeTaskProvider>
-        <KeyCreditRefreshTaskProvider>
-          <AppShell />
-        </KeyCreditRefreshTaskProvider>
-      </KeyProbeTaskProvider>
+    <WorkbenchProvider>
+      <LiveFeedProvider>
+        <KeyProbeTaskProvider>
+          <KeyCreditRefreshTaskProvider>
+            <AppShell />
+          </KeyCreditRefreshTaskProvider>
+        </KeyProbeTaskProvider>
+      </LiveFeedProvider>
+    </WorkbenchProvider>
+  );
+}
+
+function AppShell() {
+  const { t, i18n } = useTranslation();
+  const wb = useWorkbench();
+  const [sidebarPrefCollapsed, setSidebarPrefCollapsed] =
+    useState(loadSidebarCollapsed);
+  const narrowWindow = useNarrowWindow();
+  const sidebarCollapsed = narrowWindow || sidebarPrefCollapsed;
+
+  const [theme, toggleTheme] = useTheme();
+  const status = useServerStatus();
+  const toggleServer = useServerToggle();
+  const keys = useKeys();
+  const settings = useSettings();
+  const updateSettings = useUpdateSettings();
+  const probeTask = useKeyProbeTask();
+  const lang = currentLanguage(i18n.language);
+
+  useIpcEventBridge();
+  useLanguageSync();
+
+  const toggleSidebar = () => {
+    const next = !sidebarPrefCollapsed;
+    setSidebarPrefCollapsed(next);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(next));
+    } catch {
+      /* private mode */
+    }
+  };
+
+  // Global keyboard shortcuts: ⌘K command palette, ⌘1–⌘5 screens, ⌘B sidebar,
+  // ⌘I import, ⌥1–⌥3 provider scope.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'k') {
+          e.preventDefault();
+          wb.setCommandPaletteOpen((open) => !open);
+          return;
+        }
+        if (lower === 'i' && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          wb.openImportDialog();
+          return;
+        }
+        if (lower === 'b' && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          setSidebarPrefCollapsed((prev) => {
+            const next = !prev;
+            try {
+              localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(next));
+            } catch {
+              /* ignore */
+            }
+            return next;
+          });
+          return;
+        }
+        const index = Number(e.key) - 1;
+        if (index >= 0 && index < SCREEN_ORDER.length) {
+          e.preventDefault();
+          wb.navigate(SCREEN_ORDER[index]!);
+          return;
+        }
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !isEditableTarget(e.target)) {
+        if (e.code === 'Digit1') {
+          e.preventDefault();
+          wb.setProviderScope('all');
+        } else if (e.code === 'Digit2') {
+          e.preventDefault();
+          wb.setProviderScope('openRouter');
+        } else if (e.code === 'Digit3') {
+          e.preventDefault();
+          wb.setProviderScope('deepSeek');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [wb]);
+
+  const running = status.data?.running ?? false;
+  const hasError = Boolean(status.data?.lastError);
+  const port = status.data?.port ?? settings.data?.port ?? 3100;
+  const totalKeys = keys.data?.length;
+
+  const proxyStatusLabel = hasError
+    ? t('app.proxyErrorPort', { port })
+    : running
+      ? t('app.proxyRunningPort', { port })
+      : t('app.proxyStoppedPort', { port });
+
+  const switchLanguage = () => {
+    const next: Language = lang === 'zh-CN' ? 'en' : 'zh-CN';
+    setLanguage(next);
+    updateSettings.mutate({ language: next });
+  };
+
+  return (
+    <TooltipProvider delayDuration={250}>
+      <div className="app-frame flex h-screen w-screen overflow-hidden bg-background text-foreground">
+        {/* macOS-native vibrancy sidebar — streamlined 1st-level navigation */}
+        <aside
+          aria-label={t('app.navAria')}
+          className={cn(
+            'app-sidebar flex shrink-0 select-none flex-col border-r border-[hsl(var(--sidebar-border))] transition-[width] duration-200 ease-apple',
+            sidebarCollapsed ? 'w-[76px]' : 'w-[208px]',
+          )}
+        >
+          {/* Traffic-light clearance + sidebar toggle */}
+          <div
+            data-tauri-drag-region
+            className={cn(
+              'titlebar-drag flex h-[3.25rem] shrink-0 items-center',
+              sidebarCollapsed ? 'justify-end px-2' : 'justify-end px-3',
+            )}
+          >
+            {!narrowWindow && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={toggleSidebar}
+                    aria-label={
+                      sidebarCollapsed
+                        ? t('app.expandSidebar')
+                        : t('app.collapseSidebar')
+                    }
+                    className="titlebar-no-drag h-7 w-7 text-muted-foreground"
+                  >
+                    {sidebarCollapsed ? (
+                      <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
+                    ) : (
+                      <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">
+                  {`${
+                    sidebarCollapsed
+                      ? t('app.expandSidebar')
+                      : t('app.collapseSidebar')
+                  }  ⌘B`}
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          {/* Brand identity */}
+          {!sidebarCollapsed && (
+            <div className="mb-3 flex items-center gap-2.5 px-3.5">
+              <img
+                src={appLogo}
+                alt="Keypool"
+                className="h-7 w-7 rounded-lg shadow-soft"
+              />
+              <div className="min-w-0">
+                <div className="truncate text-[13.5px] font-semibold leading-tight tracking-tight">
+                  Keypool
+                </div>
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {t('app.tagline')}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Primary navigation */}
+          <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-2.5 py-1">
+            {NAV_SECTIONS.map((section) => (
+              <div key={section.id} className="space-y-0.5">
+                {!sidebarCollapsed && (
+                  <div className="px-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/80">
+                    {t(`app.section.${section.id}`)}
+                  </div>
+                )}
+                {section.items.map(({ id, icon: Icon }) => {
+                  const active = wb.screen === id;
+                  const label = t(`app.nav.${id}`);
+                  const showProbeSpin = id === 'keys' && probeTask.isBusy;
+                  return (
+                    <SidebarTooltip
+                      key={id}
+                      collapsed={sidebarCollapsed}
+                      label={label}
+                    >
+                      <button
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => wb.navigate(id)}
+                        className={cn(
+                          'flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors',
+                          sidebarCollapsed && 'justify-center px-0',
+                          active
+                            ? 'bg-[hsl(var(--sidebar-active))] text-foreground shadow-soft'
+                            : 'text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground',
+                        )}
+                      >
+                        {showProbeSpin ? (
+                          <Loader2
+                            className="h-4 w-4 shrink-0 animate-spin text-primary"
+                            aria-hidden
+                          />
+                        ) : (
+                          <Icon
+                            className="h-4 w-4 shrink-0"
+                            strokeWidth={active ? 2 : 1.75}
+                            aria-hidden
+                          />
+                        )}
+                        {!sidebarCollapsed && (
+                          <>
+                            <span className="truncate">{label}</span>
+                            {id === 'keys' && totalKeys !== undefined && (
+                              <span className="tabular ml-auto text-[11px] text-muted-foreground">
+                                {totalKeys}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </button>
+                    </SidebarTooltip>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+
+          {/* Compact interactive footer: live proxy status pill + language + theme */}
+          <div className="space-y-1.5 border-t border-[hsl(var(--sidebar-border))] p-2.5">
+            <SidebarTooltip
+              collapsed={sidebarCollapsed}
+              label={proxyStatusLabel}
+            >
+              <button
+                type="button"
+                aria-label={t('app.proxyStatusAria')}
+                onClick={() => toggleServer.mutate(!running)}
+                disabled={toggleServer.isPending}
+                className={cn(
+                  'flex h-8 w-full items-center gap-2 rounded-lg border border-border/60 bg-card/70 px-2.5 text-[11.5px] font-medium transition-colors hover:bg-card',
+                  sidebarCollapsed && 'justify-center px-0',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-2 w-2 shrink-0 rounded-full',
+                    hasError
+                      ? 'bg-status-dead'
+                      : running
+                        ? 'bg-status-active shadow-[0_0_8px_hsl(var(--status-active)/0.6)]'
+                        : 'bg-status-disabled',
+                  )}
+                />
+                {!sidebarCollapsed && (
+                  <>
+                    <span className="tabular truncate text-foreground/90">
+                      {proxyStatusLabel}
+                    </span>
+                    {!isTauri() && (
+                      <span
+                        title={t('app.mockTitle')}
+                        className="ml-auto rounded bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-primary"
+                      >
+                        Mock
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            </SidebarTooltip>
+
+            <div
+              className={cn(
+                'flex items-center gap-1',
+                sidebarCollapsed && 'flex-col',
+              )}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={t('app.langAria')}
+                onClick={switchLanguage}
+                className={cn(
+                  'h-7 flex-1 gap-1.5 text-[11.5px] text-muted-foreground',
+                  sidebarCollapsed && 'w-full px-0',
+                )}
+              >
+                <Languages className="h-3.5 w-3.5" aria-hidden />
+                {!sidebarCollapsed && (
+                  <span>
+                    {lang === 'zh-CN' ? t('app.langZh') : t('app.langEn')}
+                  </span>
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={toggleTheme}
+                aria-label={
+                  theme === 'dark' ? t('app.toLight') : t('app.toDark')
+                }
+                className="h-7 w-7 shrink-0 text-muted-foreground"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="h-3.5 w-3.5" aria-hidden />
+                ) : (
+                  <Moon className="h-3.5 w-3.5" aria-hidden />
+                )}
+              </Button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main workbench column */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <TopBar />
+
+          <main className="workbench-canvas min-h-0 flex-1 overflow-hidden">
+            <Suspense fallback={<ScreenFallback />}>
+              <div key={wb.screen} className="animate-page-in h-full">
+                {wb.screen === 'dashboard' && <DashboardScreen />}
+                {wb.screen === 'keys' && <KeysScreen />}
+                {wb.screen === 'logs' && <LogsScreen />}
+                {wb.screen === 'usage' && <UsageScreen />}
+                {wb.screen === 'settings' && <SettingsScreen />}
+              </div>
+            </Suspense>
+          </main>
+        </div>
+
+        {/* Global overlays */}
+        <CommandPalette />
+        <BulkImportDialog
+          open={wb.importDialogOpen}
+          onOpenChange={(open) => {
+            if (!open) wb.closeImportDialog();
+          }}
+          defaultProvider={wb.importDialogProvider}
+          hideTrigger
+        />
+        <ConfirmDialog
+          open={wb.unsavedPrompt !== null}
+          onOpenChange={(open) => {
+            if (!open) wb.dismissUnsavedPrompt();
+          }}
+          title={t('workbench.confirm.unsavedTitle')}
+          description={t('workbench.confirm.unsavedDesc')}
+          confirmLabel={t('workbench.confirm.discardAndLeave')}
+          cancelLabel={t('workbench.confirm.stay')}
+          destructive
+          onConfirm={() => wb.unsavedPrompt?.onConfirm()}
+        />
+
+        <Toaster
+          position="bottom-right"
+          theme={theme}
+          richColors
+          closeButton
+        />
+      </div>
     </TooltipProvider>
   );
 }

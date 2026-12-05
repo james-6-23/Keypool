@@ -291,6 +291,19 @@ export interface UsageByModel {
   tokens: number;
 }
 
+/** Mirrors `orp_core::store::USAGE_{DEFAULT,MAX}_BUCKETS`. */
+export const USAGE_DEFAULT_BUCKETS = 24;
+export const USAGE_MAX_BUCKETS = 96;
+
+/** One equal-width slice of the range; `start` is inclusive. */
+export interface UsageBucket {
+  start: string;
+  requests: number;
+  /** Requests in the slice with a non-null `errorKind`. */
+  errors: number;
+  tokens: number;
+}
+
 export interface UsageSummary {
   rangeFrom: string;
   rangeTo: string;
@@ -299,6 +312,8 @@ export interface UsageSummary {
   errorRate: number;
   byKey: UsageByKey[];
   byModel: UsageByModel[];
+  /** Oldest first; always `buckets` entries, zero-filled. */
+  timeline: UsageBucket[];
 }
 
 // ---------------------------------------------------------------------------
@@ -382,30 +397,14 @@ export type KeysProbeArgs = {
  */
 export type LogsListArgs = {
   limit: number;
-  /**
-   * OPAQUE CURSOR. Pass back the `nextBefore` you were handed, verbatim; omit
-   * it for the first page.
-   *
-   * Do not build one from a row's `ts` and do not parse it. The backend
-   * encodes more than a timestamp — paging by string-compared timestamps let
-   * two rows sharing a timestamp straddle a page boundary, and the second one
-   * silently vanished. Treating this as an opaque string keeps that class of
-   * bug out of the frontend permanently.
-   */
   before?: string;
-  /** Matched against `RequestLog.endpoint`, which is a bare string. */
+  provider?: KeyProvider;
   endpoint?: string;
-  /**
-   * The correct axis for filtering by failure (§3.2). Do NOT simulate this
-   * with `endpoint`: that is exact-match, so "any path that is NOT one of our
-   * known routes" has no query form — and that is exactly what a user drowning
-   * in 404s needs. Client-side filtering of an already-fetched page is also
-   * wrong: it miscounts `total` and breaks pagination.
-   *
-   * Typed `ErrorKindFilter`, NOT `ErrorKind` — see that type for why.
-   */
   errorKind?: ErrorKindFilter;
   onlyErrors?: boolean;
+  keyId?: string;
+  model?: string;
+  search?: string;
 };
 
 export interface LogsListResult {
@@ -421,6 +420,9 @@ export interface LogsListResult {
 export type UsageSummaryArgs = {
   rangeFrom: string;
   rangeTo: string;
+  /** Timeline resolution; omitted = 24, clamped to 1..=96 by the backend. */
+  buckets?: number;
+  provider?: KeyProvider;
 };
 
 // ---------------------------------------------------------------------------
@@ -439,8 +441,7 @@ export interface RequestStarted {
   /** Matches the `id` of the RequestLog in the paired `request:done`. */
   id: string;
   ts: string;
-  /** Bare string, matching `RequestLog.endpoint`. No `method` here: a router
-   *  rejection never reaches a response head, so it never emits a started. */
+  method?: string;
   endpoint: string;
   model: string | null;
   keyId: string | null;
@@ -450,10 +451,6 @@ export interface RequestStarted {
 
 export type KeyImportProgressPhase = 'credits' | 'claude' | 'complete';
 
-/**
- * Real-time progress for post-import checks. Counts only: no plaintext or
- * masked key material crosses this event boundary.
- */
 export interface KeyImportProgress {
   runId: string;
   provider: KeyProvider;
@@ -464,23 +461,33 @@ export interface KeyImportProgress {
   phaseTotal: number;
 }
 
+export type KeyTaskKind = 'import' | 'probe' | 'credits';
+export type KeyTaskPhase = 'liveness' | 'credits' | 'claude';
+
+export interface KeyTaskProgress {
+  runId: string;
+  kind: KeyTaskKind;
+  provider?: KeyProvider;
+  phase: KeyTaskPhase;
+  completed: number;
+  total: number;
+  phaseCompleted: number;
+  phaseTotal: number;
+  done: boolean;
+}
+
+export interface KeysDeletedPayload {
+  ids: string[];
+}
+
 export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
+  'keys:deleted': KeysDeletedPayload;
   'keys:import-progress': KeyImportProgress;
-  /** Fires when the upstream response head arrives — NOT for every request. */
+  'keys:task-progress': KeyTaskProgress;
   'request:started': RequestStarted;
-  /**
-   * Fires when the body finished, or when the request failed.
-   *
-   * MAY ARRIVE WITH NO PRECEDING `request:started`. Proxy-origin failures such
-   * as `noKeys`, `connectFailed`, `badRequest`, and `unauthorized` never reach
-   * an upstream response head, so they emit `done` alone. Any consumer that
-   * only knows how to complete an already-open row will silently drop exactly
-   * the failures users most need to see.
-   */
   'request:done': RequestLog;
-  /** Settings changed backend-side, i.e. not by our own settings_update. */
   'settings:updated': Settings;
 }
 

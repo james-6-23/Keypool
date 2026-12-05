@@ -56,8 +56,18 @@ void i18n.use(initReactI18next).init({
   returnNull: false,
 });
 
+function syncDocumentLang(lang: string): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = lang === 'zh-CN' ? 'zh-CN' : 'en';
+  }
+}
+
+syncDocumentLang(i18n.language);
+i18n.on('languageChanged', syncDocumentLang);
+
 export function setLanguage(lang: Language): void {
   if (i18n.language !== lang) void i18n.changeLanguage(lang);
+  syncDocumentLang(lang);
 }
 
 /** For `toLocaleString` — the UI must not show `Jul 29, 2026` in a Chinese UI. */

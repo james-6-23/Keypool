@@ -41,9 +41,10 @@ export function useServerStatus(): UseQueryResult<ServerStatus> {
   return useQuery({
     queryKey: queryKeys.serverStatus,
     queryFn: () => getIpc().serverStatus(),
-    // uptimeSecs is computed backend-side, so poll to keep the clock honest
-    // even when no events are firing.
-    refetchInterval: 1000,
+    // Live transitions arrive over `server:status`; 5s low-frequency poll
+    // keeps uptime and next-refresh clocks reconciled without re-rendering the
+    // whole shell every second.
+    refetchInterval: 5000,
   });
 }
 
@@ -146,7 +147,6 @@ export function useProbeKeys(): UseMutationResult<
       qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
         prev?.map((key) => updates.get(key.id) ?? key),
       );
-      void qc.invalidateQueries({ queryKey: queryKeys.keys });
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
     },
   });

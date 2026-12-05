@@ -94,7 +94,7 @@ export function BackgroundTaskCenter() {
 
   return (
     <aside
-      className="pointer-events-none fixed right-4 top-4 z-[100] w-80 overflow-hidden rounded-2xl border border-border/70 bg-card/95 shadow-float backdrop-blur-xl"
+      className="pointer-events-none fixed bottom-14 right-4 z-[100] w-80 overflow-hidden rounded-xl border border-border/80 bg-popover/95 shadow-float backdrop-blur-xl dark:border-white/[0.08]"
       aria-live="polite"
       aria-label={t('tasks.aria', { count: tasks.length })}
       data-testid="background-task-center"
@@ -114,7 +114,7 @@ export function BackgroundTaskCenter() {
           return (
             <div key={task.id} className="px-3.5 py-3">
               <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                   {task.icon}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -137,7 +137,7 @@ export function BackgroundTaskCenter() {
                 aria-valuemin={0}
                 aria-valuemax={task.total}
                 aria-valuenow={task.completed}
-                className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted"
+                className="mt-2.5 h-1 overflow-hidden rounded-full bg-foreground/[0.08]"
               >
                 <div
                   className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out"

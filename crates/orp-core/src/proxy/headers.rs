@@ -6,6 +6,8 @@
 
 use http::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 
+use crate::provider::AuthScheme;
+
 /// Hop-by-hop headers — CONTRACT.md §1 rule 3. These describe the single
 /// connection between two peers rather than the message being carried, so
 /// forwarding them to a *different* peer is a protocol error.
@@ -37,12 +39,20 @@ const REFERER: HeaderName = HeaderName::from_static("http-referer");
 const TITLE: HeaderName = HeaderName::from_static("x-title");
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 
-/// The credential shape expected by the selected upstream route.
+/// Policy for rewriting outbound request headers for a specific route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpstreamAuth {
-    OpenRouter,
-    DeepSeekOpenAi,
-    DeepSeekAnthropic,
+pub struct UpstreamHeaderPolicy {
+    pub auth_scheme: AuthScheme,
+    pub send_openrouter_attribution: bool,
+}
+
+impl UpstreamHeaderPolicy {
+    pub const fn new(auth_scheme: AuthScheme, send_openrouter_attribution: bool) -> Self {
+        Self {
+            auth_scheme,
+            send_openrouter_attribution,
+        }
+    }
 }
 
 fn is_hop_by_hop(name: &str) -> bool {
@@ -149,7 +159,11 @@ fn connection_tokens(headers: &HeaderMap) -> Vec<String> {
 ///
 /// Strip auth, strip hop-by-hop, pass everything else through untouched
 /// (CONTRACT.md §1 rules 1-3), then inject the provider credential.
-pub fn upstream_request_headers(client: &HeaderMap, secret: &str, auth: UpstreamAuth) -> HeaderMap {
+pub fn upstream_request_headers(
+    client: &HeaderMap,
+    secret: &str,
+    policy: UpstreamHeaderPolicy,
+) -> HeaderMap {
     let extra = connection_tokens(client);
     let mut out = HeaderMap::with_capacity(client.len() + 3);
 
@@ -166,13 +180,11 @@ pub fn upstream_request_headers(client: &HeaderMap, secret: &str, auth: Upstream
 
     // A key with a stray newline would be rejected by `HeaderValue`; treat that
     // as "no auth injected" rather than panicking on a malformed key.
-    let credential = match auth {
-        UpstreamAuth::OpenRouter | UpstreamAuth::DeepSeekOpenAi => {
-            HeaderValue::from_str(&format!("Bearer {secret}"))
-                .ok()
-                .map(|value| (AUTHORIZATION, value))
-        }
-        UpstreamAuth::DeepSeekAnthropic => HeaderValue::from_str(secret)
+    let credential = match policy.auth_scheme {
+        AuthScheme::Bearer => HeaderValue::from_str(&format!("Bearer {secret}"))
+            .ok()
+            .map(|value| (AUTHORIZATION, value)),
+        AuthScheme::XApiKey => HeaderValue::from_str(secret)
             .ok()
             .map(|value| (X_API_KEY, value)),
     };
@@ -181,7 +193,7 @@ pub fn upstream_request_headers(client: &HeaderMap, secret: &str, auth: Upstream
         out.insert(name, value);
     }
 
-    if auth == UpstreamAuth::OpenRouter {
+    if policy.send_openrouter_attribution {
         out.entry(REFERER)
             .or_insert_with(|| HeaderValue::from_static("http://localhost"));
         out.entry(TITLE)
@@ -233,6 +245,13 @@ mod tests {
         m
     }
 
+    const OPENROUTER_POLICY: UpstreamHeaderPolicy =
+        UpstreamHeaderPolicy::new(AuthScheme::Bearer, true);
+    const DEEPSEEK_OPENAI_POLICY: UpstreamHeaderPolicy =
+        UpstreamHeaderPolicy::new(AuthScheme::Bearer, false);
+    const DEEPSEEK_ANTHROPIC_POLICY: UpstreamHeaderPolicy =
+        UpstreamHeaderPolicy::new(AuthScheme::XApiKey, false);
+
     #[test]
     fn strips_every_client_credential() {
         let out = upstream_request_headers(
@@ -242,7 +261,7 @@ mod tests {
                 ("api-key", "azure-leaked"),
             ]),
             "sk-or-v1-real",
-            UpstreamAuth::OpenRouter,
+            OPENROUTER_POLICY,
         );
         assert_eq!(out.get(AUTHORIZATION).unwrap(), "Bearer sk-or-v1-real");
         assert!(out.get("x-api-key").is_none());
@@ -291,7 +310,7 @@ mod tests {
                 ("proxy-connection", "keep-alive"),
             ]),
             "k",
-            UpstreamAuth::OpenRouter,
+            OPENROUTER_POLICY,
         );
         for name in [
             "host",
@@ -318,7 +337,7 @@ mod tests {
                 ("x-custom", "keep me"),
             ]),
             "k",
-            UpstreamAuth::OpenRouter,
+            OPENROUTER_POLICY,
         );
         assert_eq!(out.get("content-type").unwrap(), "application/json");
         assert_eq!(out.get("accept").unwrap(), "text/event-stream");
@@ -330,19 +349,19 @@ mod tests {
         let out = upstream_request_headers(
             &hm(&[("connection", "close, x-hop-scoped"), ("x-hop-scoped", "n")]),
             "k",
-            UpstreamAuth::OpenRouter,
+            OPENROUTER_POLICY,
         );
         assert!(out.get("x-hop-scoped").is_none());
     }
 
     #[test]
     fn injects_ranking_headers_but_does_not_override_the_client() {
-        let injected = upstream_request_headers(&hm(&[]), "k", UpstreamAuth::OpenRouter);
+        let injected = upstream_request_headers(&hm(&[]), "k", OPENROUTER_POLICY);
         assert_eq!(injected.get("http-referer").unwrap(), "http://localhost");
         assert_eq!(injected.get("x-title").unwrap(), "Keypool");
 
         let kept =
-            upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", UpstreamAuth::OpenRouter);
+            upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", OPENROUTER_POLICY);
         assert_eq!(kept.get("x-title").unwrap(), "my-app");
     }
     #[test]
@@ -388,7 +407,7 @@ mod tests {
         let openai = upstream_request_headers(
             &hm(&[("authorization", "Bearer client"), ("x-title", "client")]),
             "sk-deepseek",
-            UpstreamAuth::DeepSeekOpenAi,
+            DEEPSEEK_OPENAI_POLICY,
         );
         assert_eq!(openai.get(AUTHORIZATION).unwrap(), "Bearer sk-deepseek");
         assert!(openai.get("x-api-key").is_none());
@@ -398,7 +417,7 @@ mod tests {
         let anthropic = upstream_request_headers(
             &hm(&[("authorization", "Bearer client"), ("x-api-key", "client")]),
             "sk-deepseek",
-            UpstreamAuth::DeepSeekAnthropic,
+            DEEPSEEK_ANTHROPIC_POLICY,
         );
         assert!(anthropic.get(AUTHORIZATION).is_none());
         assert_eq!(anthropic.get("x-api-key").unwrap(), "sk-deepseek");

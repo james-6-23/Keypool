@@ -831,6 +831,29 @@ describe('mock ipc', () => {
     expect(summary.byModel.length).toBeGreaterThan(0);
   });
 
+  it('splits the usage range into a zero-filled timeline', async () => {
+    const to = Date.now() + 60_000;
+    const from = to - 24 * 3600 * 1000;
+    const summary = await ipc.usageSummary({
+      rangeFrom: new Date(from).toISOString(),
+      rangeTo: new Date(to).toISOString(),
+      buckets: 12,
+    });
+    expect(summary.timeline).toHaveLength(12);
+    expect(summary.timeline[0]?.start).toBe(new Date(from).toISOString());
+    expect(summary.timeline.reduce((n, b) => n + b.requests, 0)).toBe(
+      summary.totalRequests,
+    );
+    expect(
+      (
+        await ipc.usageSummary({
+          rangeFrom: new Date(from).toISOString(),
+          rangeTo: new Date(to).toISOString(),
+        })
+      ).timeline,
+    ).toHaveLength(24);
+  });
+
   it('is deterministic for a given seed', async () => {
     const one = await createMockIpc({
       liveEvents: false,

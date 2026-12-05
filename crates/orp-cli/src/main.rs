@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
+use orp_core::keypool::{build_probe_http_client, Prober};
+use orp_core::proxy::TracingKeyObserver;
 use orp_core::store::Store;
 use orp_core::types::KeyProvider;
 use orp_core::{proxy, Config};
@@ -25,6 +29,10 @@ struct Args {
     )]
     deepseek_upstream_base: String,
 
+    /// Optional local proxy access key required from clients.
+    #[arg(long, env = "ORP_PROXY_API_KEY", default_value = "")]
+    proxy_api_key: String,
+
     /// SQLite file holding the key pool and request log. Created on first run.
     #[arg(long, env = "ORP_DB", default_value = "data/orp.sqlite")]
     db: String,
@@ -37,6 +45,10 @@ struct Args {
     /// Provider pool for --import-keys.
     #[arg(long, value_enum, default_value_t = ProviderArg::Openrouter)]
     provider: ProviderArg,
+
+    /// Skip post-import balance/Claude verification when using --import-keys.
+    #[arg(long, default_value_t = false)]
+    skip_verify: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -54,6 +66,15 @@ impl From<ProviderArg> for KeyProvider {
     }
 }
 
+#[cfg(unix)]
+fn harden_db_permissions(path: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn harden_db_permissions(_path: &str) {}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -62,16 +83,36 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
     let store = Store::open(&args.db)?;
+    harden_db_permissions(&args.db);
 
-    // A tiny CLI affordance so the pool can be filled before the Tauri UI
-    // exists. Phase 6 replaces this with `keys_add_bulk` over IPC.
+    let config = Config {
+        port: args.port,
+        proxy_api_key: args.proxy_api_key,
+        upstream_base: args.upstream_base,
+        deepseek_upstream_base: args.deepseek_upstream_base,
+        ..Config::default()
+    };
+
     if let Some(path) = args.import_keys {
         let raw = std::fs::read_to_string(&path)?;
-        let r = store.keys_add_bulk_for(&raw, args.provider.into())?;
+        let provider: KeyProvider = args.provider.into();
+        let r = if args.skip_verify {
+            store.keys_add_bulk_for(&raw, provider)?
+        } else {
+            let http = build_probe_http_client()?;
+            let prober = Prober::new(
+                store.clone(),
+                http,
+                Arc::new(config.clone()),
+                Arc::new(TracingKeyObserver),
+            );
+            prober.import_and_verify(&raw, provider).await?
+        };
         // Counts only. Never echo a rejected line — CONTRACT.md §3.2.
         println!(
-            "added {}, duplicates in paste {}, already present {}, invalid {}",
+            "added {}, unauthorized removed {}, duplicates in paste {}, already present {}, invalid {}",
             r.added.len(),
+            r.unauthorized_removed,
             r.duplicates_in_paste,
             r.duplicates_existing,
             r.invalid.len()
@@ -81,13 +122,6 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
-
-    let config = Config {
-        port: args.port,
-        upstream_base: args.upstream_base,
-        deepseek_upstream_base: args.deepseek_upstream_base,
-        ..Config::default()
-    };
 
     proxy::serve(config, store).await
 }

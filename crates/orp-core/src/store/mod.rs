@@ -33,8 +33,10 @@ use rusqlite::Connection;
 
 use crate::{Error, Result};
 
-pub use keys::{probe_backoff, DbKeySource, MAX_PROBE_BACKOFF};
-pub use logs::{LogPage, LogQuery, LOG_MAX_ROWS, LOG_RETENTION_DAYS};
+pub use keys::{probe_backoff, DbKeySource, StoredKeyRecord, MAX_PROBE_BACKOFF};
+pub use logs::{
+    LogPage, LogQuery, LOG_MAX_ROWS, LOG_RETENTION_DAYS, USAGE_DEFAULT_BUCKETS, USAGE_MAX_BUCKETS,
+};
 pub use observer::SqliteObserver;
 
 /// Forward-only. To change the schema, append a new entry; never edit an
@@ -134,6 +136,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE keys ADD COLUMN credits_by_currency TEXT NOT NULL DEFAULT '{}';
     "#,
+    // v9 — covering/filter indexes for provider, errorKind, and keyId log
+    // queries introduced in CONTRACT v2.
+    r#"
+    CREATE INDEX IF NOT EXISTS idx_requests_endpoint_ts ON requests (endpoint, ts DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_requests_error_ts ON requests (error_kind, ts DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_requests_key_ts ON requests (key_id, ts DESC, id DESC);
+    "#,
 ];
 
 #[derive(Clone)]
@@ -198,6 +207,8 @@ impl Store {
         write.busy_timeout(std::time::Duration::from_secs(5))?;
         read.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&write)?;
+        // Enforce read-only at the SQLite engine level on the reader connection.
+        read.pragma_update(None, "query_only", true)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(write)),
             read: Arc::new(Mutex::new(read)),

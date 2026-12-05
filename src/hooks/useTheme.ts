@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isTauri } from '@/lib/ipc';
 
 export type Theme = 'dark' | 'light';
 
@@ -18,6 +19,15 @@ export function useTheme(): [Theme, () => void] {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem(STORAGE_KEY, theme);
+    // The sidebar vibrancy material follows the native window appearance,
+    // not CSS, so keep the window in step with the in-app theme.
+    if (isTauri()) {
+      void import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
+        .catch(() => {
+          // Appearance sync is cosmetic; never surface it as an error.
+        });
+    }
   }, [theme]);
 
   const toggle = useCallback(() => {

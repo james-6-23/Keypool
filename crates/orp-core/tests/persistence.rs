@@ -128,8 +128,8 @@ async fn a_streaming_request_is_persisted_as_streamed() {
     let logs = page(&store);
     assert_eq!(logs.len(), 1);
     assert!(logs[0].streamed);
-    // Interim behaviour until Phase 10 can observe the end of a stream.
-    assert_eq!(logs[0].total_ms, logs[0].latency_ms);
+    // Phase 10 observes the true end-of-stream duration, so total_ms >= latency_ms.
+    assert!(logs[0].total_ms >= logs[0].latency_ms);
 }
 
 #[tokio::test]

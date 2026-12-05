@@ -1,0 +1,306 @@
+//! The single forwarding & retry loop shared by every provider route.
+//!
+//! Preserves CONTRACT.md §2.1's retry boundary strictly: once the retry loop
+//! yields a `reqwest::Response`, we cross into [`crate::proxy::relay`] and
+//! never retry again.
+
+use std::time::{Duration, Instant};
+
+use axum::extract::Request;
+use axum::response::Response;
+use bytes::Bytes;
+use http::header::WWW_AUTHENTICATE;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
+
+use crate::proxy::headers;
+use crate::proxy::keysource::{KeyCapability, KeyLease, SelectionQuery};
+use crate::proxy::policy;
+use crate::proxy::relay::{is_event_stream, relay_response, Recorder};
+use crate::proxy::routing::{
+    error_response, model_hint_from_body, resolve_route, AUTHENTICATION_ERROR, INVALID_REQUEST,
+    UPSTREAM_ERROR,
+};
+use crate::proxy::server::AppState;
+use crate::types::{ErrorKind, KeyProvider};
+
+/// Cap on the buffered request body (64 MiB).
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Forward one client request upstream and relay the response back.
+pub async fn forward(state: AppState, req: Request) -> Response {
+    let started = Instant::now();
+    let (parts, body) = req.into_parts();
+    let cfg = state.config.load_full();
+
+    let dialect = crate::provider::error_dialect_for_path(parts.uri.path());
+    let mut rec = Recorder::new(&parts, started);
+
+    // 1. Optional local proxy access key check.
+    if !headers::client_is_authorized(&parts.headers, &cfg.proxy_api_key) {
+        let message =
+            "client authentication failed: use the proxy access key configured in Keypool Settings";
+        rec.finish_proxy(
+            &state,
+            StatusCode::UNAUTHORIZED,
+            Some(ErrorKind::Unauthorized),
+            message,
+        );
+        let mut response = error_response(
+            StatusCode::UNAUTHORIZED,
+            dialect,
+            AUTHENTICATION_ERROR,
+            message,
+        );
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"Keypool\""),
+        );
+        return response;
+    }
+
+    // 2. Browser origin gate.
+    if !headers::client_origin_is_allowed(&parts.headers) {
+        let message = "requests from this browser origin are blocked: only the ".to_string()
+            + "Keypool app itself may call the proxy from a browser; use curl, "
+            + "Claude Code or an SDK (which send no Origin header) instead";
+        rec.finish_proxy(
+            &state,
+            StatusCode::FORBIDDEN,
+            Some(ErrorKind::OriginBlocked),
+            &message,
+        );
+        return error_response(
+            StatusCode::FORBIDDEN,
+            dialect,
+            AUTHENTICATION_ERROR,
+            message,
+        );
+    }
+
+    // 3. Buffer request body up front so retries can replay `Bytes` cheaply.
+    let body = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            let msg =
+                format!("could not read the request body (limit {MAX_BODY_BYTES} bytes): {e}");
+            rec.finish_proxy(
+                &state,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some(ErrorKind::BadRequest),
+                &msg,
+            );
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, dialect, INVALID_REQUEST, msg);
+        }
+    };
+
+    let model = model_hint_from_body(&body);
+    rec.set_model(model.clone());
+    let route = resolve_route(&cfg, parts.uri.path(), parts.uri.query(), model.as_deref());
+
+    // ─────────────────────── RETRYABLE REGION — CONTRACT.md §2.1 ───────────────
+    let deadline = started + Duration::from_secs(cfg.retry_budget_secs);
+    let mut tried: Vec<String> = Vec::new();
+    let mut attempts: u32 = 0;
+    let mut issued_a_request = false;
+    let mut last_transport_error: Option<String> = None;
+    let mut held: Option<reqwest::Response> = None;
+    // Prefetched lease for the next iteration so we never call `next_query`
+    // twice (avoiding double LRU advancement on retryable statuses).
+    let mut pending_lease: Option<KeyLease> = None;
+
+    let upstream = loop {
+        let lease = match pending_lease.take() {
+            Some(lease) => lease,
+            None => match state.keys.next_query(&tried, route.selection) {
+                Some(lease) => lease,
+                None => {
+                    // CONTRACT.md §1 / §3.4: if any earlier attempt reached a
+                    // real upstream response head, relay it rather than
+                    // synthesizing a 502.
+                    if let Some(previous) = held.take() {
+                        tracing::warn!(
+                            attempts,
+                            status = previous.status().as_u16(),
+                            "no more keys available; relaying an earlier upstream response"
+                        );
+                        break previous;
+                    }
+
+                    let (status, kind, msg) = if issued_a_request && attempts == 1 {
+                        let detail = last_transport_error.clone().unwrap_or_default();
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            if detail.is_empty() {
+                                ErrorKind::RetriesExhausted
+                            } else {
+                                ErrorKind::ConnectFailed
+                            },
+                            format!("could not reach the upstream: {detail}"),
+                        )
+                    } else if issued_a_request {
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            ErrorKind::RetriesExhausted,
+                            format!("every available key failed after {attempts} attempt(s)"),
+                        )
+                    } else {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            ErrorKind::NoKeys,
+                            no_keys_message(route.selection).to_string(),
+                        )
+                    };
+                    rec.finish_proxy(&state, status, Some(kind), &msg);
+                    return error_response(status, route.dialect, UPSTREAM_ERROR, msg);
+                }
+            },
+        };
+
+        rec.attempt(&lease);
+        tried.push(lease.id.clone().unwrap_or_else(|| lease.masked()));
+        attempts += 1;
+
+        let out_headers =
+            headers::upstream_request_headers(&parts.headers, &lease.secret, route.header_policy);
+        let attempt = attempt_upstream(
+            &state.http,
+            &parts.method,
+            &route.url,
+            out_headers,
+            body.clone(),
+        )
+        .await;
+        issued_a_request = true;
+
+        let budget_spent = Instant::now() >= deadline;
+        let attempts_spent = attempts >= cfg.retry_max;
+
+        match attempt {
+            Ok(resp) => {
+                let status = resp.status();
+                let d = policy::classify(status, &cfg);
+                let reason = (status.is_client_error() || status.is_server_error())
+                    .then(|| format!("HTTP {}", status.as_u16()));
+                state
+                    .keys
+                    .report_with_reason(&lease, d.key_action, reason.as_deref());
+
+                if !d.retry {
+                    break resp;
+                }
+                if attempts_spent || budget_spent {
+                    tracing::warn!(
+                        attempts,
+                        budget_spent,
+                        status = status.as_u16(),
+                        "retry budget exhausted; relaying the last upstream response"
+                    );
+                    break resp;
+                }
+                // Prefetch the next candidate once; if none exists, relay this
+                // real upstream response immediately.
+                match state.keys.next_query(&tried, route.selection) {
+                    Some(next) => {
+                        pending_lease = Some(next);
+                        held = Some(resp);
+                        tracing::info!(
+                            key = %lease.masked(),
+                            status = status.as_u16(),
+                            "retryable upstream status; trying another key"
+                        );
+                    }
+                    None => {
+                        tracing::warn!(
+                            attempts,
+                            status = status.as_u16(),
+                            "pool exhausted; relaying the last upstream response"
+                        );
+                        break resp;
+                    }
+                }
+            }
+            Err(e) => {
+                let d = policy::classify_transport_failure(&cfg);
+                let reason = format!("upstream transport error: {e}");
+                state
+                    .keys
+                    .report_with_reason(&lease, d.key_action, Some(&reason));
+                tracing::warn!(url = %route.url, key = %lease.masked(), error = %e, "upstream request failed");
+                last_transport_error = Some(e.to_string());
+
+                if attempts_spent || budget_spent {
+                    if let Some(previous) = held.take() {
+                        tracing::warn!(
+                            attempts,
+                            status = previous.status().as_u16(),
+                            "last attempt failed to connect; relaying an earlier response"
+                        );
+                        break previous;
+                    }
+
+                    let kind = if attempts > 1 {
+                        ErrorKind::RetriesExhausted
+                    } else {
+                        ErrorKind::ConnectFailed
+                    };
+                    let msg = format!(
+                        "could not reach the upstream after {attempts} attempt(s): {}",
+                        last_transport_error.unwrap_or_default()
+                    );
+                    rec.finish_proxy(&state, StatusCode::BAD_GATEWAY, Some(kind), &msg);
+                    return error_response(
+                        StatusCode::BAD_GATEWAY,
+                        route.dialect,
+                        UPSTREAM_ERROR,
+                        msg,
+                    );
+                }
+            }
+        }
+    };
+
+    // ══════════════════════ RETRY BOUNDARY — CONTRACT.md §2.1 ══════════════════
+    let status = upstream.status();
+    let streaming = is_event_stream(upstream.headers());
+    tracing::info!(
+        method = %parts.method,
+        path = %parts.uri.path(),
+        attempts,
+        status = status.as_u16(),
+        streaming,
+        head_ms = started.elapsed().as_millis() as u64,
+        "upstream responded"
+    );
+
+    let pending = rec.emit_started(&state, streaming);
+    relay_response(upstream, streaming, route.format, route.dialect, pending).await
+}
+
+fn no_keys_message(query: SelectionQuery) -> &'static str {
+    match (query.provider, query.capability) {
+        (KeyProvider::OpenRouter, Some(KeyCapability::Claude)) => {
+            "no usable Claude key: run the Claude availability check and refresh \
+             credits; Claude routing requires more than $5 remaining"
+        }
+        (KeyProvider::OpenRouter, None) => {
+            "no usable API key: import one, or wait for a cooling key to recover"
+        }
+        (KeyProvider::DeepSeek, _) => {
+            "no usable DeepSeek API key: import one, or wait for a cooling key to recover"
+        }
+    }
+}
+
+async fn attempt_upstream(
+    http: &reqwest::Client,
+    method: &Method,
+    url: &str,
+    headers: HeaderMap,
+    body: Bytes,
+) -> reqwest::Result<reqwest::Response> {
+    let mut rb = http.request(method.clone(), url).headers(headers);
+    if !body.is_empty() {
+        rb = rb.body(body);
+    }
+    rb.send().await
+}
