@@ -865,6 +865,7 @@
       "groupKeys": "Jump to Key",
       "quickTestClipboard": "Quick Test from Clipboard",
       "quickTestDirect": "Test {{host}} now",
+      "quickTestKeyOnly": "API Key detected · Pick provider in Endpoint Lab",
       "startProxy": "Start local proxy",
       "stopProxy": "Stop local proxy",
       "importKeys": "Bulk import keys",
@@ -996,6 +997,11 @@
       "subtitle": "Supports Telegram/chat text (stitches wrapped keys), cURL, .env, or Cherry Studio # raw URLs.",
       "placeholder": "Paste chat snippet, URL + Key, cURL, or .env… ⌘V",
       "orManual": "Or enter URL & Key directly",
+      "popularProviders": "Popular Official Providers",
+      "showAllProviders": "All ({{count}})",
+      "collapseProviders": "Show less",
+      "pickProviderTitle": "Generic API Key detected — pick a provider to probe",
+      "pickProviderCustomUrl": "Or enter a custom relay URL (press Enter)…",
       "recentPresets": "Quick load presets",
       "autoTestTop3": "Auto-test top 3 after paste",
       "autoTestShort": "Auto-test top 3",
@@ -1018,6 +1024,9 @@
       "hideKey": "Hide key",
       "overrideKey": "Override",
       "switchKeyHint": "Click to switch to the next extracted key",
+      "switchProviderAria": "Switch official provider or saved preset",
+      "builtinProvidersGroup": "Official Providers (keep current key)",
+      "savedPresetsGroup": "Saved Presets",
       "balanceSource": "Balance source: {{source}}",
       "unlimitedBalance": "Unlimited",
       "detect": "Detect",
@@ -1189,7 +1198,8 @@
       "reportCopiedFull": "Verification report copied (full key included)",
       "configCopied": "Client config copied",
       "importedToKeypool": "Imported {{count}} key(s) into {{provider}} pool",
-      "alreadyInKeypool": "This key is already in your Keypool pool"
+      "alreadyInKeypool": "This key is already in your Keypool pool",
+      "autoMatchedProvider": "Auto-matched {{vendor}} from key prefix"
     }
   }
 }

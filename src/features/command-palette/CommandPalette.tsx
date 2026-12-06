@@ -136,8 +136,21 @@ export function CommandPalette() {
           label: t('workbench.command.quickTestDirect', { host }),
           subtitle:
             parsed.apiKeys.length > 0
-              ? `${parsed.apiKeys.length} Key`
+              ? `${parsed.vendorHint ? `${parsed.vendorHint} · ` : ''}${parsed.apiKeys.length} Key`
               : parsed.vendorHint ?? parsed.baseUrl,
+          keywords: rawTrimmed,
+          icon: <Zap className="h-3.5 w-3.5 text-primary" />,
+          run: () => {
+            wb.openLabWithAction({ kind: 'pasteText', text: rawTrimmed });
+            close();
+          },
+        });
+      } else if (parsed.apiKeys.length > 0) {
+        directPasteItem.push({
+          id: 'lab:direct-paste-key',
+          group: 'quickTest',
+          label: t('workbench.command.quickTestKeyOnly'),
+          subtitle: `${parsed.apiKeys.length} Key`,
           keywords: rawTrimmed,
           icon: <Zap className="h-3.5 w-3.5 text-primary" />,
           run: () => {

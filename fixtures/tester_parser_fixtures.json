@@ -211,5 +211,61 @@
       "protocolHint": null,
       "candidateModels": []
     }
+  },
+  {
+    "name": "bare_anthropic_key_only",
+    "input": "sk-ant-api03-bareAnthropicKeyTest1234567890",
+    "expected": {
+      "baseUrl": "https://api.anthropic.com",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-ant-api03-bareAnthropicKeyTest1234567890"
+      ],
+      "vendorHint": "Anthropic",
+      "protocolHint": "anthropicMessages",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "bare_gemini_key_only",
+    "input": "AIzaSyBareGeminiOnlyFixtureKey1234567890ab",
+    "expected": {
+      "baseUrl": "https://generativelanguage.googleapis.com",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "AIzaSyBareGeminiOnlyFixtureKey1234567890ab"
+      ],
+      "vendorHint": "Google Gemini",
+      "protocolHint": "geminiNative",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "bare_groq_key_only",
+    "input": "gsk_bareGroqKeyOnlyFixtureTest1234567890",
+    "expected": {
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "gsk_bareGroqKeyOnlyFixtureTest1234567890"
+      ],
+      "vendorHint": "Groq",
+      "protocolHint": "openaiChat",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "bare_generic_sk_key_only",
+    "input": "sk-genericRelayOrOfficialKey1234567890",
+    "expected": {
+      "baseUrl": null,
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-genericRelayOrOfficialKey1234567890"
+      ],
+      "vendorHint": null,
+      "protocolHint": null,
+      "candidateModels": []
+    }
   }
 ]

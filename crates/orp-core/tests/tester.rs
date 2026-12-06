@@ -71,7 +71,7 @@ fn all_14_golden_parser_fixtures_pass() {
     ))
     .expect("read tester_parser_fixtures.json");
     let fixtures: Vec<Fixture> = serde_json::from_str(&raw).expect("parse fixture json");
-    assert_eq!(fixtures.len(), 14);
+    assert_eq!(fixtures.len(), 18);
 
     for f in fixtures {
         let actual = parse_endpoint_input(&f.input);

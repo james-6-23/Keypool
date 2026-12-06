@@ -29,6 +29,10 @@ import {
   parseEndpointInput,
 } from '@/lib/tester/parser';
 import {
+  providerDisplayName,
+  type BuiltinProviderPreset,
+} from '@/lib/tester/providerCatalog';
+import {
   buildCopyReportPayload,
   type ReportFormat,
 } from '@/lib/tester/report';
@@ -155,6 +159,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const [activeKeyIndex, setActiveKeyIndex] = useState(0);
   const [vendorHint, setVendorHint] = useState<string | null>(null);
   const [candidateModels, setCandidateModels] = useState<string[]>([]);
+  const [awaitingProviderChoice, setAwaitingProviderChoice] = useState(false);
 
   // Preset-backed auth state (plaintext stays in Rust SQLite)
   const [presetId, setPresetId] = useState<string | null>(null);
@@ -335,6 +340,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setActiveKeyIndex(0);
     setVendorHint(null);
     setCandidateModels([]);
+    setAwaitingProviderChoice(false);
     setPresetId(null);
     setPresetLabel(null);
     setPresetKeyMasked(null);
@@ -492,11 +498,23 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   );
 
   const applyParsedInput = useCallback(
-    (parsed: ParsedEndpointInput) => {
+    (parsed: ParsedEndpointInput, opts?: { hadExplicitUrl?: boolean }) => {
       if (!parsed.baseUrl) {
+        if (parsed.apiKeys.length > 0) {
+          // Generic `sk-...` key with no URL: load key and open 1-click provider picker
+          setApiKeys(parsed.apiKeys);
+          setActiveKeyIndex(0);
+          setPresetId(null);
+          setPresetLabel(null);
+          setPresetKeyMasked(null);
+          setCandidateModels(parsed.candidateModels);
+          setAwaitingProviderChoice(true);
+          return;
+        }
         toast.error(t('lab.paste.noUrlDetected'));
         return;
       }
+      setAwaitingProviderChoice(false);
       setBaseUrl(parsed.baseUrl);
       setRawUrlMode(parsed.rawUrlMode);
       setApiKeys(parsed.apiKeys);
@@ -507,6 +525,12 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       setPresetLabel(null);
       setPresetKeyMasked(null);
       setProtocolSelection(parsed.protocolHint ?? 'auto');
+
+      if (opts?.hadExplicitUrl === false && parsed.vendorHint) {
+        toast.info(
+          t('lab.toast.autoMatchedProvider', { vendor: parsed.vendorHint }),
+        );
+      }
 
       const auth: EndpointAuth = parsed.apiKeys[0]
         ? { kind: 'ephemeral', apiKey: parsed.apiKeys[0] }
@@ -529,9 +553,66 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const handlePasteRawText = useCallback(
     (raw: string) => {
       const parsed = parseEndpointInput(raw);
-      applyParsedInput(parsed);
+      const hadExplicitUrl = /https?:\/\//i.test(raw);
+      applyParsedInput(parsed, { hadExplicitUrl });
     },
     [applyParsedInput],
+  );
+
+  const handleSelectBuiltinProvider = useCallback(
+    (preset: BuiltinProviderPreset, overrideKey?: string) => {
+      const keyToUse = (overrideKey ?? activeKey).trim();
+      setAwaitingProviderChoice(false);
+      setBaseUrl(preset.baseUrl);
+      setRawUrlMode(false);
+      setVendorHint(providerDisplayName(preset, lang));
+      setProtocolSelection(preset.protocol);
+      setPresetId(null);
+      setPresetLabel(null);
+      setPresetKeyMasked(null);
+      setCandidateModels([]);
+      if (overrideKey !== undefined) {
+        setApiKeys(keyToUse ? [keyToUse] : []);
+        setActiveKeyIndex(0);
+      }
+
+      if (preset.keyOptional || keyToUse) {
+        const auth: EndpointAuth = keyToUse
+          ? { kind: 'ephemeral', apiKey: keyToUse }
+          : { kind: 'none' };
+        void runDetect({
+          baseUrl: preset.baseUrl,
+          rawUrlMode: false,
+          auth,
+          protocolHint: preset.protocol,
+          vendorHint: preset.vendorHint,
+          candidateModels: [],
+          presetId: null,
+          triggerAutoTest: false,
+        });
+      } else {
+        setDetected(null);
+        setManualModels([]);
+        setResults({});
+        setTestedOrder([]);
+        window.setTimeout(() => apiKeyInputRef.current?.focus(), 0);
+      }
+    },
+    [activeKey, lang, runDetect],
+  );
+
+  const handleSubmitCustomUrlWithPendingKeys = useCallback(
+    (customUrl: string) => {
+      const trimmed = customUrl.trim();
+      if (!trimmed) return;
+      const withScheme = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://${trimmed}`;
+      const combined =
+        apiKeys.length > 0 ? `${withScheme}\n${apiKeys.join('\n')}` : withScheme;
+      handlePasteRawText(combined);
+    },
+    [apiKeys, handlePasteRawText],
   );
 
   const handleConsumeClipboard = useCallback(async () => {
@@ -571,9 +652,9 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       const text = e.clipboardData?.getData('text');
       if (!text || !text.trim()) return;
       const parsed = parseEndpointInput(text);
-      if (parsed.baseUrl) {
+      if (parsed.baseUrl || parsed.apiKeys.length > 0) {
         e.preventDefault();
-        applyParsedInput(parsed);
+        applyParsedInput(parsed, { hadExplicitUrl: /https?:\/\//i.test(text) });
       }
     };
     window.addEventListener('paste', onPaste);
@@ -939,6 +1020,12 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           }}
           apiKeyInputRef={apiKeyInputRef}
           needsKeyHint={needsKeyHint}
+          awaitingProviderChoice={awaitingProviderChoice}
+          onDismissProviderChoice={() => setAwaitingProviderChoice(false)}
+          onSelectBuiltinProvider={handleSelectBuiltinProvider}
+          onSubmitCustomUrlWithPendingKeys={
+            handleSubmitCustomUrlWithPendingKeys
+          }
           presetId={presetId}
           presetLabel={presetLabel}
           presetKeyMasked={presetKeyMasked}

@@ -323,4 +323,92 @@ describe('EndpointLabScreen', () => {
       ),
     );
   });
+
+  it('auto-matches exclusive key prefixes (Gemini/Claude) and opens 1-click picker for generic sk- keys', async () => {
+    const user = userEvent.setup();
+    const detectSpy = vi.spyOn(ipc, 'testerDetectEndpoint');
+
+    renderLab();
+
+    // 1) Bare generic sk- key should NOT trigger blind outbound detect; shows 1-click provider picker
+    const textarea = await screen.findByPlaceholderText(
+      /Paste chat snippet, URL \+ Key/i,
+    );
+    await user.type(textarea, 'sk-ambiguousGenericKeyTest1234567890');
+    await user.click(screen.getByRole('button', { name: /Parse & Detect/i }));
+
+    expect(detectSpy).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(/Generic API Key detected — pick a provider/i),
+    ).toBeInTheDocument();
+
+    // Clicking DeepSeek in the 1-click picker immediately detects DeepSeek with that key
+    const deepSeekButtons = screen.getAllByRole('button', {
+      name: /DeepSeek/i,
+    });
+    await user.click(deepSeekButtons[0]!);
+    await waitFor(() =>
+      expect(detectSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          baseUrl: 'https://api.deepseek.com/v1',
+          auth: {
+            kind: 'ephemeral',
+            apiKey: 'sk-ambiguousGenericKeyTest1234567890',
+          },
+        }),
+      ),
+    );
+
+    // 2) Exclusive Gemini AIza key pasted into Paste New auto-routes directly to Gemini
+    await user.click(screen.getByRole('button', { name: /Paste new/i }));
+    const nextTextarea = await screen.findByPlaceholderText(
+      /Paste chat snippet, URL \+ Key/i,
+    );
+    await user.type(nextTextarea, 'AIzaSyExclusiveKeyOnlyTest1234567890ab');
+    await user.click(screen.getByRole('button', { name: /Parse & Detect/i }));
+
+    await waitFor(() =>
+      expect(detectSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          protocolHint: 'geminiNative',
+          auth: {
+            kind: 'ephemeral',
+            apiKey: 'AIzaSyExclusiveKeyOnlyTest1234567890ab',
+          },
+        }),
+      ),
+    );
+  });
+
+  it('expands all 15 built-in official providers and fills URL when clicked', async () => {
+    const user = userEvent.setup();
+    renderLab();
+
+    // Featured providers shown initially
+    expect(
+      await screen.findByRole('button', { name: /Claude \(Anthropic\)/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^Groq$/i }),
+    ).not.toBeInTheDocument();
+
+    // Expand all 15 providers
+    await user.click(screen.getByRole('button', { name: /All \(15\)/i }));
+    expect(screen.getByRole('button', { name: /Groq/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /NVIDIA NIM/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /SiliconFlow/i }),
+    ).toBeInTheDocument();
+
+    // Clicking Claude fills Anthropic base URL and focuses API key input
+    await user.click(
+      screen.getByRole('button', { name: /Claude \(Anthropic\)/i }),
+    );
+    expect(
+      screen.getByLabelText(/Endpoint Base URL/i),
+    ).toHaveValue('https://api.anthropic.com');
+  });
 });

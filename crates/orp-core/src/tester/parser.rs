@@ -16,12 +16,29 @@ pub fn parse_endpoint_input(raw: &str) -> ParsedEndpointInput {
     let joined = stitched.join("\n");
 
     let api_keys = extract_api_keys(&stitched);
-    let (base_url, raw_url_mode, url_protocol_hint, url_candidate_model) =
+    let (mut base_url, raw_url_mode, url_protocol_hint, url_candidate_model) =
         extract_and_normalize_url(&joined);
 
+    // Step 4b: When no URL was provided, infer official endpoint ONLY for exclusive
+    // high-confidence key prefixes (never guess for ambiguous generic `sk-` keys).
+    let (key_vendor_hint, key_protocol_hint) = if base_url.is_none() {
+        if let Some((inferred_url, inferred_vendor, inferred_proto)) = api_keys
+            .first()
+            .and_then(|k| infer_provider_from_exclusive_key(k))
+        {
+            base_url = Some(inferred_url.to_string());
+            (Some(inferred_vendor.to_string()), Some(inferred_proto))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
     let protocol_hint = url_protocol_hint
+        .or(key_protocol_hint)
         .or_else(|| infer_protocol_fallback(&joined, base_url.as_deref(), &api_keys));
-    let vendor_hint = extract_vendor_hint(&stitched, base_url.as_deref());
+    let vendor_hint = extract_vendor_hint(&stitched, base_url.as_deref()).or(key_vendor_hint);
     let candidate_models =
         extract_candidate_models(&stitched, &joined, url_candidate_model, &api_keys);
 
@@ -163,6 +180,10 @@ fn trailing_key_fragment(line: &str) -> Option<&str> {
     let token = &trimmed[start..];
     if (token.starts_with("sk-") && token.chars().all(is_key_char))
         || (token.starts_with("AIza") && token.chars().all(is_aiza_char))
+        || (token.starts_with("gsk_") && token.chars().all(is_aiza_char))
+        || (token.starts_with("xai-") && token.chars().all(is_aiza_char))
+        || (token.starts_with("nvapi-") && token.chars().all(is_aiza_char))
+        || (token.starts_with("hf_") && token.chars().all(is_aiza_char))
     {
         Some(token)
     } else {
@@ -202,7 +223,11 @@ fn stitch_wrapped_keys(lines: &[String]) -> Vec<String> {
         let mut current = lines[i].clone();
         if let Some(frag) = trailing_key_fragment(&current) {
             let frag_is_clearly_incomplete = (frag.starts_with("sk-") && frag.len() < 15)
-                || (frag.starts_with("AIza") && frag.len() < 24);
+                || (frag.starts_with("AIza") && frag.len() < 24)
+                || (frag.starts_with("gsk_") && frag.len() < 20)
+                || (frag.starts_with("xai-") && frag.len() < 20)
+                || (frag.starts_with("nvapi-") && frag.len() < 22)
+                || (frag.starts_with("hf_") && frag.len() < 19);
             // Look ahead to the next non-empty line.
             let mut j = i + 1;
             while j < lines.len() && lines[j].trim().is_empty() {
@@ -216,6 +241,10 @@ fn stitch_wrapped_keys(lines: &[String]) -> Vec<String> {
                     && !next.starts_with("https://")
                     && !next.starts_with("sk-")
                     && !next.starts_with("AIza")
+                    && !next.starts_with("gsk_")
+                    && !next.starts_with("xai-")
+                    && !next.starts_with("nvapi-")
+                    && !next.starts_with("hf_")
                     && next.chars().all(is_key_char);
                 let avoid_model_stitch =
                     !frag_is_clearly_incomplete && looks_like_model_id_continuation(next);
@@ -358,7 +387,7 @@ fn extract_api_keys(lines: &[String]) -> Vec<String> {
             }
         }
 
-        // d) Standalone sk-[A-Za-z0-9._-]{12,} and AIza[A-Za-z0-9_-]{20,}
+        // d) Standalone sk- / AIza / gsk_ / xai- / nvapi- / hf_ tokens
         let bytes = line.as_bytes();
         let mut idx = 0;
         while idx < bytes.len() {
@@ -387,6 +416,35 @@ fn extract_api_keys(lines: &[String]) -> Vec<String> {
                     push_unique_key(&mut keys, &mut seen, token);
                     idx += 4 + len;
                     continue;
+                }
+            } else if let Some((prefix, min_rest, alnum_only)) = [
+                ("nvapi-", 16usize, false),
+                ("xai-", 16usize, false),
+                ("gsk_", 16usize, true),
+                ("hf_", 16usize, true),
+            ]
+            .into_iter()
+            .find(|(p, _, _)| line[idx..].starts_with(p))
+            {
+                if is_word_boundary_before(line, idx) {
+                    let rest = &line[idx + prefix.len()..];
+                    let len: usize = rest
+                        .chars()
+                        .take_while(|&c| {
+                            if alnum_only {
+                                c.is_ascii_alphanumeric()
+                            } else {
+                                is_aiza_char(c)
+                            }
+                        })
+                        .map(char::len_utf8)
+                        .sum();
+                    if len >= min_rest {
+                        let token = &line[idx..idx + prefix.len() + len];
+                        push_unique_key(&mut keys, &mut seen, token);
+                        idx += prefix.len() + len;
+                        continue;
+                    }
                 }
             }
             // Advance by one UTF-8 character
@@ -573,6 +631,65 @@ fn trim_trailing_slashes_preserving_scheme(url: &str) -> String {
     s
 }
 
+/// High-confidence key prefix -> official provider endpoint inference (`CONTRACT.md` §3.4.4 4b).
+/// Generic `sk-...` keys deliberately return `None` to avoid guessing or broadcasting secrets.
+pub fn infer_provider_from_exclusive_key(
+    key: &str,
+) -> Option<(&'static str, &'static str, ProtocolKind)> {
+    let k = key.trim();
+    if k.starts_with("sk-ant-") {
+        Some((
+            "https://api.anthropic.com",
+            "Anthropic",
+            ProtocolKind::AnthropicMessages,
+        ))
+    } else if k.starts_with("AIza") {
+        Some((
+            "https://generativelanguage.googleapis.com",
+            "Google Gemini",
+            ProtocolKind::GeminiNative,
+        ))
+    } else if k.starts_with("sk-or-v1-") {
+        Some((
+            "https://openrouter.ai/api/v1",
+            "OpenRouter",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else if k.starts_with("sk-proj-") || k.starts_with("sk-svcacct-") {
+        Some((
+            "https://api.openai.com/v1",
+            "OpenAI",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else if k.starts_with("gsk_") {
+        Some((
+            "https://api.groq.com/openai/v1",
+            "Groq",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else if k.starts_with("xai-") {
+        Some((
+            "https://api.x.ai/v1",
+            "xAI (Grok)",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else if k.starts_with("nvapi-") {
+        Some((
+            "https://integrate.api.nvidia.com/v1",
+            "NVIDIA NIM",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else if k.starts_with("hf_") {
+        Some((
+            "https://router.huggingface.co/v1",
+            "Hugging Face",
+            ProtocolKind::OpenAiChat,
+        ))
+    } else {
+        None
+    }
+}
+
 /// Step 5: protocol hint fallback when URL path did not already determine it.
 fn infer_protocol_fallback(
     text: &str,
@@ -631,7 +748,7 @@ fn extract_vendor_hint(lines: &[String], base_url: Option<&str>) -> Option<Strin
 
     if host_no_port == "openrouter.ai" || host_no_port.ends_with(".openrouter.ai") {
         Some("OpenRouter".into())
-    } else if host_no_port == "api.deepseek.com" {
+    } else if host_no_port == "api.deepseek.com" || host_no_port == "deepseek.com" {
         Some("DeepSeek".into())
     } else if host_no_port == "api.openai.com" {
         Some("OpenAI".into())
@@ -639,6 +756,28 @@ fn extract_vendor_hint(lines: &[String], base_url: Option<&str>) -> Option<Strin
         Some("Anthropic".into())
     } else if host_no_port == "generativelanguage.googleapis.com" {
         Some("Google Gemini".into())
+    } else if host_no_port == "api.x.ai" {
+        Some("xAI (Grok)".into())
+    } else if host_no_port == "api.groq.com" {
+        Some("Groq".into())
+    } else if host_no_port == "integrate.api.nvidia.com" {
+        Some("NVIDIA NIM".into())
+    } else if host_no_port == "api.siliconflow.cn" || host_no_port == "api.siliconflow.com" {
+        Some("SiliconFlow".into())
+    } else if host_no_port == "dashscope.aliyuncs.com"
+        || host_no_port == "dashscope-intl.aliyuncs.com"
+    {
+        Some("Qwen (DashScope)".into())
+    } else if host_no_port == "api.mistral.ai" {
+        Some("Mistral".into())
+    } else if host_no_port == "router.huggingface.co"
+        || host_no_port == "api-inference.huggingface.co"
+    {
+        Some("Hugging Face".into())
+    } else if host_no_port == "api.moonshot.cn" || host_no_port == "api.moonshot.ai" {
+        Some("Moonshot (Kimi)".into())
+    } else if host_no_port == "open.bigmodel.cn" {
+        Some("Zhipu (GLM)".into())
     } else if host == "127.0.0.1:11434" || host == "localhost:11434" {
         Some("Ollama".into())
     } else if host == "127.0.0.1:1234" || host == "localhost:1234" {
@@ -656,6 +795,10 @@ fn is_valid_model_token(tok: &str, api_key_set: &HashSet<&str>) -> bool {
         || tok.starts_with("https://")
         || tok.starts_with("sk-")
         || tok.starts_with("AIza")
+        || tok.starts_with("gsk_")
+        || tok.starts_with("xai-")
+        || tok.starts_with("nvapi-")
+        || tok.starts_with("hf_")
         || api_key_set.contains(tok)
     {
         return false;
@@ -833,7 +976,7 @@ mod tests {
 
         let raw = include_str!("../../../../fixtures/tester_parser_fixtures.json");
         let fixtures: Vec<Fixture> = serde_json::from_str(raw).expect("valid fixture json");
-        assert_eq!(fixtures.len(), 14, "expected 14 golden parser fixtures");
+        assert_eq!(fixtures.len(), 18, "expected 18 golden parser fixtures");
 
         for fixture in fixtures {
             let actual = parse_endpoint_input(&fixture.input);
@@ -857,6 +1000,20 @@ mod tests {
         assert!(local.detected);
         assert_eq!(local.vendor_hint.as_deref(), Some("Ollama"));
         assert_eq!(local.key_count, 0);
+
+        let bare_gemini = peek_clipboard_text("AIzaSyBareGeminiClipboardTest1234567890ab");
+        assert!(bare_gemini.detected);
+        assert_eq!(
+            bare_gemini.host.as_deref(),
+            Some("generativelanguage.googleapis.com")
+        );
+        assert_eq!(bare_gemini.vendor_hint.as_deref(), Some("Google Gemini"));
+        assert_eq!(bare_gemini.protocol_hint, Some(ProtocolKind::GeminiNative));
+        assert_eq!(bare_gemini.key_count, 1);
+
+        let bare_generic_sk = peek_clipboard_text("sk-genericAmbiguousKey1234567890");
+        assert!(!bare_generic_sk.detected);
+        assert_eq!(bare_generic_sk.host, None);
 
         let random_url = peek_clipboard_text("Check out https://example.com/docs");
         assert!(!random_url.detected);

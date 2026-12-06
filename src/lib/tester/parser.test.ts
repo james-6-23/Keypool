@@ -8,8 +8,8 @@ import {
 } from './parser';
 
 describe('parseEndpointInput (shared golden fixtures)', () => {
-  it('contains all 14 golden fixture cases', () => {
-    expect(fixtures).toHaveLength(14);
+  it('contains all 18 golden fixture cases', () => {
+    expect(fixtures).toHaveLength(18);
   });
 
   for (const fixture of fixtures) {

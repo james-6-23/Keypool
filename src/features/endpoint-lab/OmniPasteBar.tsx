@@ -1,16 +1,9 @@
 import { useState, type ClipboardEvent, type RefObject } from 'react';
 import {
-  Claude,
-  DeepSeek,
-  Gemini,
-  Ollama,
-  OpenAI,
-  OpenRouter,
-} from '@lobehub/icons';
-import {
   AlertTriangle,
   Bookmark,
   Check,
+  ChevronDown,
   ClipboardPaste,
   Coins,
   Eye,
@@ -26,6 +19,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import {
   Tooltip,
@@ -35,11 +35,22 @@ import {
 import type {
   BalanceSnapshot,
   EndpointPresetSummary,
+  Language,
   TesterClipboardPeek,
 } from '@/lib/ipc/types';
 import { maskApiKey, parseEndpointInput } from '@/lib/tester/parser';
+import {
+  BUILTIN_PROVIDER_PRESETS,
+  FEATURED_PROVIDERS,
+  GENERIC_SK_PROVIDERS,
+  providerDisplayName,
+  type BuiltinProviderPreset,
+} from '@/lib/tester/providerCatalog';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { ProviderBrandIcon, VendorIcon } from './ProviderBrandIcon';
+
+export { VendorIcon } from './ProviderBrandIcon';
 
 export interface OmniPasteBarProps {
   clipboardPeek: TesterClipboardPeek | null;
@@ -59,6 +70,15 @@ export interface OmniPasteBarProps {
   onActiveKeyEdit: (value: string) => void;
   apiKeyInputRef?: RefObject<HTMLInputElement>;
   needsKeyHint?: boolean;
+
+  /** True when user pasted a generic `sk-...` key with no URL and needs to pick a provider. */
+  awaitingProviderChoice?: boolean;
+  onDismissProviderChoice?: () => void;
+  onSelectBuiltinProvider?: (
+    preset: BuiltinProviderPreset,
+    overrideKey?: string,
+  ) => void;
+  onSubmitCustomUrlWithPendingKeys?: (url: string) => void;
 
   /** When loaded from a saved preset, secret lives in Rust SQLite only. */
   presetId: string | null;
@@ -80,29 +100,6 @@ export interface OmniPasteBarProps {
   detecting: boolean;
   onPasteRawText: (raw: string) => void;
   onDetect: () => void;
-}
-
-export function VendorIcon({
-  vendorHint,
-  baseUrl,
-  size = 15,
-}: {
-  vendorHint: string | null;
-  baseUrl: string;
-  size?: number;
-}) {
-  const hay = `${vendorHint ?? ''} ${baseUrl}`.toLowerCase();
-  if (hay.includes('openrouter')) return <OpenRouter size={size} />;
-  if (hay.includes('deepseek')) return <DeepSeek.Color size={size} />;
-  if (hay.includes('anthropic') || hay.includes('claude')) {
-    return <Claude.Color size={size} />;
-  }
-  if (hay.includes('gemini') || hay.includes('googleapis')) {
-    return <Gemini.Color size={size} />;
-  }
-  if (hay.includes('ollama')) return <Ollama size={size} />;
-  if (hay.includes('openai')) return <OpenAI size={size} />;
-  return <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden />;
 }
 
 const UNLIMITED_QUOTA_THRESHOLD = 10_000_000;
@@ -164,6 +161,10 @@ export function OmniPasteBar({
   onActiveKeyEdit,
   apiKeyInputRef,
   needsKeyHint = false,
+  awaitingProviderChoice = false,
+  onDismissProviderChoice,
+  onSelectBuiltinProvider,
+  onSubmitCustomUrlWithPendingKeys,
   presetId,
   presetLabel,
   presetKeyMasked,
@@ -180,12 +181,19 @@ export function OmniPasteBar({
   onPasteRawText,
   onDetect,
 }: OmniPasteBarProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang: Language =
+    i18n.language === 'zh-CN' || i18n.language.startsWith('zh')
+      ? 'zh-CN'
+      : 'en';
+
   const [pasteDraft, setPasteDraft] = useState('');
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [revealKey, setRevealKey] = useState(false);
   const [quickUrl, setQuickUrl] = useState('');
   const [quickKey, setQuickKey] = useState('');
+  const [showAllProviders, setShowAllProviders] = useState(false);
+  const [pendingCustomUrl, setPendingCustomUrl] = useState('');
 
   const activeKey = apiKeys[activeKeyIndex] ?? '';
   const usingPresetSecret =
@@ -203,25 +211,36 @@ export function OmniPasteBar({
 
   const submitQuickManual = () => {
     const u = quickUrl.trim();
-    if (!u) return;
-    const raw = quickKey.trim() ? `${u}\n${quickKey.trim()}` : u;
+    const k = quickKey.trim();
+    if (!u && !k) return;
+    const raw = u && k ? `${u}\n${k}` : u || k;
     onPasteRawText(raw);
     setQuickUrl('');
     setQuickKey('');
   };
 
-  const handleSmartFieldPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+  const handleSmartFieldPaste = (
+    e: ClipboardEvent<HTMLInputElement>,
+    allowExclusiveKeyAutoRoute = false,
+  ) => {
     const pasted = e.clipboardData.getData('text');
     if (!pasted.trim()) return;
-    // Intercept multi-line snippets or text containing both a URL and a key
     const hasNewline = /[\r\n]/.test(pasted.trim());
     const parsed = parseEndpointInput(pasted);
+    const hasExplicitUrl = /https?:\/\//i.test(pasted);
     if (
-      (parsed.baseUrl && parsed.apiKeys.length > 0) ||
-      (hasNewline && parsed.baseUrl)
+      (hasExplicitUrl && parsed.baseUrl && parsed.apiKeys.length > 0) ||
+      (hasNewline && parsed.baseUrl) ||
+      (allowExclusiveKeyAutoRoute &&
+        !quickUrl.trim() &&
+        !baseUrl.trim() &&
+        parsed.baseUrl &&
+        parsed.apiKeys.length > 0)
     ) {
       e.preventDefault();
       onPasteRawText(pasted);
+      setQuickUrl('');
+      setQuickKey('');
     }
   };
 
@@ -230,10 +249,13 @@ export function OmniPasteBar({
     clipboardPeek.host !== null &&
     !clipboardDismissed;
 
-  // Suppress redundant "no models" banner when the dedicated Empty/Manual Model Entry card is shown
   const visibleWarnings = warnings
     .map((w) => localizeWarning(w, t))
     .filter((w) => !(w.isNoModels && modelsCount === 0));
+
+  const displayedProviders = showAllProviders
+    ? BUILTIN_PROVIDER_PRESETS
+    : FEATURED_PROVIDERS;
 
   return (
     <div className="space-y-2.5">
@@ -272,6 +294,80 @@ export function OmniPasteBar({
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* 1-Click Provider Picker when user pastes a generic `sk-...` key with no URL */}
+      {awaitingProviderChoice && apiKeys.length > 0 && (
+        <div className="panel animate-page-in border-primary/35 bg-primary/[0.04] p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+                <KeyRound className="h-3.5 w-3.5" aria-hidden />
+              </span>
+              <span className="truncate text-[12.5px] font-medium text-foreground">
+                {t('lab.paste.pickProviderTitle')}
+              </span>
+              <span className="shrink-0 rounded-full bg-background/75 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                {maskApiKey(apiKeys[0]!)}
+                {apiKeys.length > 1 ? ` +${apiKeys.length - 1}` : ''}
+              </span>
+            </div>
+            {onDismissProviderChoice && (
+              <button
+                type="button"
+                onClick={onDismissProviderChoice}
+                aria-label={t('common.close')}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {GENERIC_SK_PROVIDERS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onSelectBuiltinProvider?.(preset)}
+                className="glass-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-foreground transition-all hover:border-primary/50 hover:text-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ProviderBrandIcon icon={preset.icon} size={14} />
+                <span>{providerDisplayName(preset, lang)}</span>
+              </button>
+            ))}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const u = pendingCustomUrl.trim();
+                if (!u) return;
+                onSubmitCustomUrlWithPendingKeys?.(u);
+                setPendingCustomUrl('');
+              }}
+              className="flex min-w-[220px] flex-1 items-center gap-1.5"
+            >
+              <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-full border border-border/65 bg-background/70 px-3 focus-within:border-primary/60 focus-within:ring-[3px] focus-within:ring-primary/15">
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <input
+                  type="text"
+                  value={pendingCustomUrl}
+                  onChange={(e) => setPendingCustomUrl(e.target.value)}
+                  placeholder={t('lab.paste.pickProviderCustomUrl')}
+                  className="h-full min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus:outline-none"
+                />
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!pendingCustomUrl.trim() || detecting}
+                className="h-8 shrink-0 rounded-full px-3 text-[11.5px]"
+              >
+                {t('lab.endpoint.detectInitial')}
+              </Button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -385,7 +481,7 @@ export function OmniPasteBar({
                     type="text"
                     value={quickUrl}
                     onChange={(e) => setQuickUrl(e.target.value)}
-                    onPaste={handleSmartFieldPaste}
+                    onPaste={(e) => handleSmartFieldPaste(e, true)}
                     placeholder="https://api.example.com/v1"
                     className="h-full min-w-0 flex-1 bg-transparent font-mono text-[12px] text-foreground placeholder:text-muted-foreground/65 focus:outline-none"
                   />
@@ -399,7 +495,7 @@ export function OmniPasteBar({
                     type="password"
                     value={quickKey}
                     onChange={(e) => setQuickKey(e.target.value)}
-                    onPaste={handleSmartFieldPaste}
+                    onPaste={(e) => handleSmartFieldPaste(e, true)}
                     placeholder={t('lab.endpoint.apiKeyOptional')}
                     className="h-full min-w-0 flex-1 bg-transparent font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/65 focus:outline-none"
                   />
@@ -408,7 +504,7 @@ export function OmniPasteBar({
                   type="submit"
                   variant="secondary"
                   size="sm"
-                  disabled={!quickUrl.trim() || detecting}
+                  disabled={(!quickUrl.trim() && !quickKey.trim()) || detecting}
                   className="h-9 shrink-0 gap-1.5 rounded-xl px-3.5 text-[12px]"
                 >
                   {detecting ? (
@@ -420,8 +516,56 @@ export function OmniPasteBar({
                 </Button>
               </form>
 
+              {/* Built-in Popular Official Providers quick-launch strip */}
+              {onSelectBuiltinProvider && (
+                <div className="mt-3.5 space-y-2 border-t border-border/45 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {t('lab.paste.popularProviders')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllProviders((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                    >
+                      <span>
+                        {showAllProviders
+                          ? t('lab.paste.collapseProviders')
+                          : t('lab.paste.showAllProviders', {
+                              count: BUILTIN_PROVIDER_PRESETS.length,
+                            })}
+                      </span>
+                      <ChevronDown
+                        className={cn(
+                          'h-3 w-3 transition-transform',
+                          showAllProviders && 'rotate-180',
+                        )}
+                      />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {displayedProviders.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onSelectBuiltinProvider(
+                            preset,
+                            quickKey.trim() || undefined,
+                          )
+                        }
+                        className="glass-pill inline-flex h-[30px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-foreground/90 transition-all hover:border-primary/45 hover:text-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ProviderBrandIcon icon={preset.icon} size={14} />
+                        <span>{providerDisplayName(preset, lang)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {presets.length > 0 && onLoadPreset && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                     <Bookmark className="h-3 w-3" aria-hidden />
                     {t('lab.paste.recentPresets')}:
@@ -451,21 +595,76 @@ export function OmniPasteBar({
       ) : (
         <div className="panel px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Vendor chip */}
-            <div className="glass-pill inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium">
-              <VendorIcon vendorHint={vendorHint} baseUrl={baseUrl} />
-              <span className="max-w-[120px] truncate">
-                {presetLabel || vendorHint || t('lab.vendorCustom')}
-              </span>
-            </div>
+            {/* Interactive Vendor Switcher (switch official provider keeping current key, or load saved preset) */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t('lab.endpoint.switchProviderAria')}
+                  className="glass-pill inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-foreground transition-all hover:border-primary/40 hover:brightness-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <VendorIcon vendorHint={vendorHint} baseUrl={baseUrl} />
+                  <span className="max-w-[120px] truncate">
+                    {presetLabel || vendorHint || t('lab.vendorCustom')}
+                  </span>
+                  <ChevronDown
+                    className="h-3 w-3 shrink-0 opacity-60"
+                    aria-hidden
+                  />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                side="bottom"
+                className="max-h-[360px] w-60 overflow-y-auto"
+              >
+                <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                  {t('lab.endpoint.builtinProvidersGroup')}
+                </div>
+                {BUILTIN_PROVIDER_PRESETS.map((preset) => (
+                  <DropdownMenuItem
+                    key={preset.id}
+                    onSelect={() => onSelectBuiltinProvider?.(preset)}
+                    className="gap-2 text-[12px]"
+                  >
+                    <ProviderBrandIcon icon={preset.icon} size={14} />
+                    <span className="truncate">
+                      {providerDisplayName(preset, lang)}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+                {presets.length > 0 && onLoadPreset && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                      {t('lab.endpoint.savedPresetsGroup')}
+                    </div>
+                    {presets.map((preset) => (
+                      <DropdownMenuItem
+                        key={preset.id}
+                        onSelect={() => onLoadPreset(preset)}
+                        className="gap-2 text-[12px]"
+                      >
+                        <VendorIcon
+                          vendorHint={preset.vendorHint}
+                          baseUrl={preset.baseUrl}
+                          size={14}
+                        />
+                        <span className="truncate">{preset.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-            {/* Unified Base URL + # Raw URL toggle (zero double-box seam) */}
+            {/* Unified Base URL + # Raw URL toggle */}
             <div className="flex h-[34px] min-w-[220px] flex-[2] items-center gap-1.5 rounded-xl border border-border/65 bg-background/55 px-2.5 transition-all focus-within:border-primary/60 focus-within:bg-background/80 focus-within:ring-[3px] focus-within:ring-primary/15">
               <input
                 type="text"
                 value={baseUrl}
                 onChange={(e) => onBaseUrlChange(e.target.value)}
-                onPaste={handleSmartFieldPaste}
+                onPaste={(e) => handleSmartFieldPaste(e, false)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -542,7 +741,7 @@ export function OmniPasteBar({
                     type={revealKey ? 'text' : 'password'}
                     value={activeKey}
                     onChange={(e) => onActiveKeyEdit(e.target.value)}
-                    onPaste={handleSmartFieldPaste}
+                    onPaste={(e) => handleSmartFieldPaste(e, false)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();

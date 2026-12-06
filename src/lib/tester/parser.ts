@@ -1,4 +1,5 @@
 import type { ParsedEndpointInput, ProtocolKind } from '@/lib/ipc/types';
+import { matchExclusiveKeyProvider } from './providerCatalog';
 
 const ZERO_WIDTH_RE = /[\u200B\u200C\u200D\uFEFF\u2060]/g;
 
@@ -19,7 +20,7 @@ const PLACEHOLDER_KEYS = new Set([
 ]);
 
 const WRAPPED_KEY_LINE_RE =
-  /^(?:.*?(?:key|api[_-]?key|token|secret|密钥|令牌)\s*:\s*|.*?\b)?(?:sk-(?:ant-|proj-|or-v1-)?|AIza)[A-Za-z0-9._-]*$/i;
+  /^(?:.*?(?:key|api[_-]?key|token|secret|密钥|令牌)\s*:\s*|.*?\b)?(?:sk-(?:ant-|proj-|svcacct-|or-v1-)?|AIza|gsk_|xai-|nvapi-|hf_)[A-Za-z0-9._-]*$/i;
 
 const CONTINUATION_TOKEN_RE = /^[A-Za-z0-9._-]{8,}$/;
 
@@ -35,7 +36,7 @@ const HEADER_OR_ENV_KEY_PATTERNS: readonly RegExp[] = [
 ];
 
 const STANDALONE_KEY_RE =
-  /(^|[^A-Za-z0-9_])((?:sk-[A-Za-z0-9._-]{12,})|(?:AIza[A-Za-z0-9_-]{20,}))(?=$|[^A-Za-z0-9._-])/g;
+  /(^|[^A-Za-z0-9_-])((?:sk-[A-Za-z0-9._-]{12,})|(?:AIza[A-Za-z0-9_-]{20,})|(?:nvapi-[A-Za-z0-9_-]{16,})|(?:xai-[A-Za-z0-9_-]{16,})|(?:gsk_[A-Za-z0-9]{16,})|(?:hf_[A-Za-z0-9]{16,}))(?=$|[^A-Za-z0-9._-])/g;
 
 const URL_RE = /https?:\/\/[^\s"'<>`\\]+/i;
 
@@ -87,6 +88,8 @@ function looksLikeKeyOrUrl(token: string): boolean {
   if (lower.startsWith('http://') || lower.startsWith('https://')) return true;
   if (/^sk-[a-z0-9._-]{12,}$/i.test(token)) return true;
   if (/^aiza[a-z0-9_-]{20,}$/i.test(token)) return true;
+  if (/^(?:nvapi-|xai-)[a-z0-9_-]{16,}$/i.test(token)) return true;
+  if (/^(?:gsk_|hf_)[a-z0-9]{16,}$/i.test(token)) return true;
   return false;
 }
 
@@ -120,7 +123,7 @@ function preprocessLines(raw: string): string[] {
           CONTINUATION_TOKEN_RE.test(candidate) &&
           !candidate.includes(':') &&
           !/^https?:\/\//i.test(candidate) &&
-          !/^(?:sk-|AIza)/i.test(candidate)
+          !/^(?:sk-|AIza|gsk_|xai-|nvapi-|hf_)/i.test(candidate)
         ) {
           stitched.push(`${trimmedRight}${candidate}`);
           i = nextIdx + 1;
@@ -293,6 +296,39 @@ function inferVendorHint(lines: string[], baseUrl: string | null): string | null
     if (host === 'generativelanguage.googleapis.com') {
       return 'Google Gemini';
     }
+    if (host === 'api.x.ai') {
+      return 'xAI (Grok)';
+    }
+    if (host === 'api.groq.com') {
+      return 'Groq';
+    }
+    if (host === 'integrate.api.nvidia.com') {
+      return 'NVIDIA NIM';
+    }
+    if (host === 'api.siliconflow.cn' || host === 'api.siliconflow.com') {
+      return 'SiliconFlow';
+    }
+    if (
+      host === 'dashscope.aliyuncs.com' ||
+      host === 'dashscope-intl.aliyuncs.com'
+    ) {
+      return 'Qwen (DashScope)';
+    }
+    if (host === 'api.mistral.ai') {
+      return 'Mistral';
+    }
+    if (
+      host === 'router.huggingface.co' ||
+      host === 'api-inference.huggingface.co'
+    ) {
+      return 'Hugging Face';
+    }
+    if (host === 'api.moonshot.cn' || host === 'api.moonshot.ai') {
+      return 'Moonshot (Kimi)';
+    }
+    if (host === 'open.bigmodel.cn') {
+      return 'Zhipu (GLM)';
+    }
     if (hostPort === '127.0.0.1:11434' || hostPort === 'localhost:11434') {
       return 'Ollama';
     }
@@ -433,11 +469,25 @@ export function parseEndpointInput(rawText: string): ParsedEndpointInput {
     geminiModel = parsedUrl.geminiModel;
   }
 
+  // Step 4b: When no URL was provided, infer official endpoint ONLY for exclusive
+  // high-confidence key prefixes (never guess for ambiguous generic `sk-` keys).
+  let keyVendorHint: string | null = null;
+  if (baseUrl === null && apiKeys.length > 0) {
+    const matched = matchExclusiveKeyProvider(apiKeys[0]!);
+    if (matched) {
+      baseUrl = matched.baseUrl;
+      keyVendorHint = matched.vendorHint;
+      if (protocolHint === null) {
+        protocolHint = matched.protocol;
+      }
+    }
+  }
+
   if (protocolHint === null) {
     protocolHint = inferProtocolFallback(normalizedText, baseUrl, apiKeys);
   }
 
-  const vendorHint = inferVendorHint(lines, baseUrl);
+  const vendorHint = inferVendorHint(lines, baseUrl) ?? keyVendorHint;
   const candidateModels = extractCandidateModels(
     lines,
     normalizedText,

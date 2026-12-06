@@ -863,6 +863,7 @@
       "groupKeys": "密钥直达",
       "quickTestClipboard": "从剪贴板秒测接口",
       "quickTestDirect": "立即测试 {{host}}",
+      "quickTestKeyOnly": "识别到 API Key · 去接口验真选择供应商",
       "startProxy": "启动本地代理",
       "stopProxy": "停止本地代理",
       "importKeys": "批量导入 Key",
@@ -994,6 +995,11 @@
       "subtitle": "支持 Telegram/微信聊天片段（自动拼接折行 Key）、cURL、.env 或 Cherry Studio 的 # 原始地址。",
       "placeholder": "粘贴任意聊天内容、URL + Key、cURL 或 .env… ⌘V",
       "orManual": "或直接输入接口地址与 Key",
+      "popularProviders": "热门官方供应商",
+      "showAllProviders": "全部 ({{count}})",
+      "collapseProviders": "收起",
+      "pickProviderTitle": "已识别到通用 API Key，请选择归属供应商立即探测",
+      "pickProviderCustomUrl": "或输入自定义中转站地址（回车立即探测）…",
       "recentPresets": "快速载入收藏",
       "autoTestTop3": "粘贴后自动测前 3 个",
       "autoTestShort": "自动测前 3 个",
@@ -1016,6 +1022,9 @@
       "hideKey": "隐藏 Key",
       "overrideKey": "覆盖 Key",
       "switchKeyHint": "点击切换下一个已提取的 Key",
+      "switchProviderAria": "切换官方供应商或已收藏预设",
+      "builtinProvidersGroup": "热门官方供应商（保留当前 Key）",
+      "savedPresetsGroup": "我的收藏预设",
       "balanceSource": "余额来源：{{source}}",
       "unlimitedBalance": "无限额度",
       "detect": "重新探测",
@@ -1187,7 +1196,8 @@
       "reportCopiedFull": "已复制验货报告（含完整 Key）",
       "configCopied": "已复制客户端配置",
       "importedToKeypool": "已导入 {{count}} 个 Key 到 {{provider}} 池",
-      "alreadyInKeypool": "该 Key 已存在于 Keypool 代理池中"
+      "alreadyInKeypool": "该 Key 已存在于 Keypool 代理池中",
+      "autoMatchedProvider": "已按 Key 前缀自动匹配 {{vendor}}"
     }
   }
 }

@@ -931,8 +931,9 @@ export interface TesterProbeProgress {
 
 1. **`tester_peek_clipboard` 隐私边界**：通过 Rust `arboard` 在 `spawn_blocking` 中读取并解析剪贴板，
    仅返回脱敏摘要 `{ detected, host, keyCount, vendorHint, protocolHint }`，不发任何网络请求，
-   不返回剪贴板原文或任何 Key 字符。仅当解析出有效 `baseUrl` 且（`apiKeys.length > 0` 或本机地址）时
-   `detected` 才为 `true`。
+   不返回剪贴板原文或任何 Key 字符。当解析出有效 `baseUrl`（含步骤 4b 由高置信度专属前缀 Key 自动推断的官方端点）
+   且（`apiKeys.length > 0` 或本机地址）时 `detected` 才为 `true`。通用模糊前缀 `sk-...` 且无 URL 时
+   `baseUrl` 保持为 `null`，不盲猜目标服务器。
 2. **`tester_copy_report` 凭证隔离**：当 `includeFullKey === false` 时直接将 `reportMasked` 写入系统剪贴板；
    当 `includeFullKey === true` 且 `reportTemplateWithKeyPlaceholder` 非空时，在 Rust 侧按 `auth` 解析密钥
    （若为 `{ kind: 'preset', presetId }` 则直接查 SQLite 取出密文，永不跨 IPC 回传前端），将模板中的
@@ -972,11 +973,12 @@ export interface TesterProbeProgress {
   遵守以下顺序规则并通过 `fixtures/tester_parser_fixtures.json` 全部用例：
   1. **预处理**：移除不可见零宽字符（`\u200B`、`\u200C`、`\u200D`、`\uFEFF`、`\u2060`）；将 `\r\n`/`\r` 统一为 `\n`；
      丢弃以 ```` ``` ```` 开头的 Markdown 代码块围栏行；将全角冒号 `：` 转为 `:`。
-  2. **换行断裂 Key 拼接**：若某行以 `sk-` / `sk-ant-` / `sk-proj-` / `sk-or-v1-` / `AIza`（及其后若干合法 Key 字符）
+  2. **换行断裂 Key 拼接**：若某行以 `sk-` / `sk-ant-` / `sk-proj-` / `sk-svcacct-` / `sk-or-v1-` / `AIza` / `gsk_` / `xai-` / `nvapi-` / `hf_`（及其后若干合法 Key 字符）
      结尾（可带 `key:` / `api_key:` / `密钥:` 等标签前缀），且下一非空行是单个连续 `[A-Za-z0-9._-]{8,}` token
      （不含 `:` 且不以 `http://`/`https://` 开头），则直接无分隔拼接还原完整 Key。
   3. **多 Key 提取与去重**：从 `Authorization: Bearer <k>`、`x-api-key: <k>`、`x-goog-api-key: <k>`、
-     `.env` 的 `*_API_KEY=<k>` 以及独立边界上的 `sk-[A-Za-z0-9._-]{12,}` / `AIza[A-Za-z0-9_-]{20,}` 提取，
+     `.env` 的 `*_API_KEY=<k>` 以及独立边界上的 `sk-[A-Za-z0-9._-]{12,}` / `AIza[A-Za-z0-9_-]{20,}` /
+     `gsk_[A-Za-z0-9]{16,}` / `xai-[A-Za-z0-9_-]{16,}` / `nvapi-[A-Za-z0-9_-]{16,}` / `hf_[A-Za-z0-9]{16,}` 提取，
      剥离外层引号与尾部标点，忽略空串与占位符，区分大小写按首次出现顺序去重。
   4. **URL 提取与标准化**：提取首个 `https?://` URL 并剔除尾部中英文标点。
      若以 `#` 结尾则设 `rawUrlMode = true` 并仅移除末尾 `#`（保留原路径与后缀）；
@@ -988,17 +990,26 @@ export interface TesterProbeProgress {
      - `/v1beta/models` → 剥离该段，`protocolHint = 'geminiNative'`
      - `/models` → 剥离该段（保留 `/v1`）
      最后移除末尾多余的 `/`。
+     **4b. 高置信度专属前缀 Key 默认官方端点推断**（仅当未提取到任何 URL 且 `apiKeys` 非空时）：
+     按首个 Key 的专属前缀自动补全官方 `baseUrl`、`vendorHint` 与 `protocolHint`：
+     - `sk-ant-` → `https://api.anthropic.com` (`"Anthropic"`, `'anthropicMessages'`)
+     - `AIza` → `https://generativelanguage.googleapis.com` (`"Google Gemini"`, `'geminiNative'`)
+     - `sk-or-v1-` → `https://openrouter.ai/api/v1` (`"OpenRouter"`, `'openaiChat'`)
+     - `sk-proj-` / `sk-svcacct-` → `https://api.openai.com/v1` (`"OpenAI"`, `'openaiChat'`)
+     - `gsk_` → `https://api.groq.com/openai/v1` (`"Groq"`, `'openaiChat'`)
+     - `xai-` → `https://api.x.ai/v1` (`"xAI (Grok)"`, `'openaiChat'`)
+     - `nvapi-` → `https://integrate.api.nvidia.com/v1` (`"NVIDIA NIM"`, `'openaiChat'`)
+     - `hf_` → `https://router.huggingface.co/v1` (`"Hugging Face"`, `'openaiChat'`)
+     通用模糊前缀 `sk-...` 不做自动 URL 补全（`baseUrl = null`），由 UI 引导用户 1-Click 选定供应商。
   5. **协议提示回退**（仅当步骤 4 未确定 `protocolHint` 时）：
      `x-api-key` / `ANTHROPIC_*` / `sk-ant-` / `api.anthropic.com` → `'anthropicMessages'`；
      `x-goog-api-key` / `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `AIza` / `generativelanguage.googleapis.com` → `'geminiNative'`；
      `OPENAI_BASE_URL` / `OPENAI_API_KEY` → `'openaiChat'`；其余为 `null`。
   6. **供应商提示 (`vendorHint`)**：优先匹配显式标签行
      `^\s*(?:供应商|提供商|渠道|平台|vendor|provider)\s*:\s*(.+)$`（大小写不敏感）；
-     否则按主机名推断常见官方/本机服务（`openrouter.ai` → `"OpenRouter"`、`api.deepseek.com` → `"DeepSeek"`、
-     `api.openai.com` → `"OpenAI"`、`api.anthropic.com` → `"Anthropic"`、
-     `generativelanguage.googleapis.com` → `"Google Gemini"`、
-     `127.0.0.1:11434`/`localhost:11434` → `"Ollama"`、`127.0.0.1:1234`/`localhost:1234` → `"LM Studio"`）；
-     否则为 `null`。
+     否则按主机名推断常见官方/本机服务（OpenRouter、DeepSeek、OpenAI、Anthropic、Google Gemini、
+     xAI (Grok)、Groq、NVIDIA NIM、SiliconFlow、Qwen (DashScope)、Mistral、Hugging Face、
+     Moonshot (Kimi)、Zhipu (GLM)、Ollama、LM Studio）；否则为 `null`。
   7. **候选模型 (`candidateModels`)**：按出现顺序提取并去重：步骤 4 捕获的 Gemini `<id>`、
      JSON `"model": "..."`、`(OPENAI_|ANTHROPIC_|GEMINI_)?MODEL[:=]...`、
      以 `✅`/`❌`/`-`/`*`/`•` 开头的模型行（token 含 `-`/`/`/`.`/`:` 之一）、
