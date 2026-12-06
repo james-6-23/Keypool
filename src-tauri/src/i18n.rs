@@ -42,6 +42,8 @@ pub enum M<'a> {
     TrayStart,
     TrayStop,
     TrayQuit,
+    MenuCheckUpdates,
+    MenuSettings,
 }
 
 pub fn t(lang: Language, m: M<'_>) -> String {
@@ -146,6 +148,10 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::TrayStop => "Stop proxy".into(),
         M::TrayQuit if zh => "退出".into(),
         M::TrayQuit => "Quit".into(),
+        M::MenuCheckUpdates if zh => "检查更新…".into(),
+        M::MenuCheckUpdates => "Check for Updates…".into(),
+        M::MenuSettings if zh => "设置…".into(),
+        M::MenuSettings => "Settings…".into(),
     }
 }
 

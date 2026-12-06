@@ -502,6 +502,7 @@ export interface IpcEventMap {
   'request:done': RequestLog;
   'settings:updated': Settings;
   'ui:navigate': UiNavigatePayload;
+  'ui:check-updates': null;
 }
 
 export type IpcEventName = keyof IpcEventMap;

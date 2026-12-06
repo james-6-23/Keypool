@@ -19,7 +19,7 @@ use orp_core::Language;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 use i18n::{t, M};
 use state::Shared;
@@ -98,7 +98,11 @@ pub fn run() {
             app.manage(shared.clone());
             app.manage(popover::PopoverController::new());
 
-            build_tray(app.handle(), shared.settings().language)?;
+            let initial_lang = shared.settings().language;
+            if let Ok(app_menu) = build_app_menu(app.handle(), initial_lang) {
+                let _ = app.set_menu(app_menu);
+            }
+            build_tray(app.handle(), initial_lang)?;
             // The main window starts visible, so Keypool should be present in
             // the Dock. The menu-bar-only preference takes effect on close.
             set_dock_visible(app.handle(), true);
@@ -118,6 +122,21 @@ pub fn run() {
             }
 
             Ok(())
+        })
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "app_check_updates" => {
+                show_main_window(app);
+                let _ = app.emit_to("main", events::EV_UI_CHECK_UPDATES, ());
+            }
+            "app_settings" => {
+                show_main_window(app);
+                let payload = events::UiNavigatePayload {
+                    screen: Some("settings".into()),
+                    provider: None,
+                };
+                let _ = app.emit_to("main", events::EV_UI_NAVIGATE, &payload);
+            }
+            _ => {}
         })
         .on_window_event(|window, event| match window.label() {
             // Closing the main window hides it instead of quitting: this is a
@@ -196,11 +215,47 @@ pub fn run() {
         });
 }
 
-/// Built separately so a language change can swap it without rebuilding the
-/// tray icon itself — otherwise switching to Chinese leaves an English menu bar
-/// until the next launch, which is a half-applied setting and reads like a bug.
+/// Builds the native macOS menu bar from Tauri's default menu, inserting
+/// "Check for Updates…" and "Settings…" directly under "About Keypool".
+fn build_app_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    if let Ok(items) = menu.items() {
+        if let Some(tauri::menu::MenuItemKind::Submenu(app_submenu)) = items.first() {
+            let check_updates = MenuItem::with_id(
+                app,
+                "app_check_updates",
+                t(lang, M::MenuCheckUpdates),
+                true,
+                None::<&str>,
+            )?;
+            let settings = MenuItem::with_id(
+                app,
+                "app_settings",
+                t(lang, M::MenuSettings),
+                true,
+                Some("CmdOrCtrl+,"),
+            )?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let _ = app_submenu.insert(&check_updates, 1);
+            let _ = app_submenu.insert(&settings, 2);
+            let _ = app_submenu.insert(&sep, 3);
+        }
+    }
+    Ok(menu)
+}
+
+/// Built on demand for right-click tray fallback so it always reflects the
+/// latest language without keeping a persistent `NSMenu` on `NSStatusItem`.
 fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", t(lang, M::TrayOpen), true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(
+        app,
+        "check_updates",
+        t(lang, M::MenuCheckUpdates),
+        true,
+        None::<&str>,
+    )?;
     let start = MenuItem::with_id(app, "start", t(lang, M::TrayStart), true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", t(lang, M::TrayStop), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", t(lang, M::TrayQuit), true, None::<&str>)?;
@@ -210,6 +265,7 @@ fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri
         app,
         &[
             &open,
+            &check_updates,
             &before_proxy_controls,
             &start,
             &stop,
@@ -219,9 +275,14 @@ fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri
     )
 }
 
-/// The native fallback context menu is built on demand during right-click using
-/// the latest language, so no persistent `NSMenu` stays attached to `NSStatusItem`.
-pub fn relabel_tray(_app: &tauri::AppHandle, _lang: Language) {}
+/// Re-labels the native macOS application menu after `settings_update` changes
+/// the language. The right-click tray menu is built on demand so it needs no
+/// persistent `NSMenu` attached to `NSStatusItem`.
+pub fn relabel_tray(app: &tauri::AppHandle, lang: Language) {
+    if let Ok(app_menu) = build_app_menu(app, lang) {
+        let _ = app.set_menu(app_menu);
+    }
+}
 
 /// Sets the macOS Dock visibility without touching the tray icon.
 ///
@@ -333,6 +394,10 @@ fn build_tray(app: &tauri::AppHandle, _lang: Language) -> tauri::Result<()> {
             let app = app.clone();
             match event.id.as_ref() {
                 "open" => show_main_window(&app),
+                "check_updates" => {
+                    show_main_window(&app);
+                    let _ = app.emit_to("main", events::EV_UI_CHECK_UPDATES, ());
+                }
                 "start" => {
                     let shared = app.state::<Arc<Shared>>().inner().clone();
                     let handle = app.clone();

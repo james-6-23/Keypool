@@ -18,6 +18,7 @@ pub const EV_REQUEST_STARTED: &str = "request:started";
 pub const EV_REQUEST_DONE: &str = "request:done";
 pub const EV_SETTINGS_UPDATED: &str = "settings:updated";
 pub const EV_UI_NAVIGATE: &str = "ui:navigate";
+pub const EV_UI_CHECK_UPDATES: &str = "ui:check-updates";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

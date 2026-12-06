@@ -266,13 +266,20 @@ function AppShell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [wb]);
 
-  // Handle cross-window navigation requests from the Menu Bar Popover.
+  // Handle cross-window navigation and native menu "Check for Updates…" events.
   useEffect(() => {
     const ipc = getIpc();
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
     let cancelled = false;
-    void ipc
-      .listen('ui:navigate', ({ screen, provider }) => {
+    const register = (p: Promise<() => void>) => {
+      void p.then((un) => {
+        if (cancelled) un();
+        else unlisteners.push(un);
+      });
+    };
+
+    register(
+      ipc.listen('ui:navigate', ({ screen, provider }) => {
         if (screen === 'keys') {
           wb.openKeysWithView('all', provider);
           return;
@@ -283,16 +290,20 @@ function AppShell() {
         if (screen) {
           wb.navigate(screen);
         }
-      })
-      .then((un) => {
-        if (cancelled) un();
-        else unlisten = un;
-      });
+      }),
+    );
+
+    register(
+      ipc.listen('ui:check-updates', () => {
+        void updater.checkForUpdates({ silent: false });
+      }),
+    );
+
     return () => {
       cancelled = true;
-      if (unlisten) unlisten();
+      for (const un of unlisteners) un();
     };
-  }, [wb]);
+  }, [wb, updater]);
 
   const running = status.data?.running ?? false;
   const hasError = Boolean(status.data?.lastError);
