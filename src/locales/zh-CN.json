@@ -264,25 +264,44 @@
     "section": {
       "connection": {
         "title": "连接与鉴权",
-        "description": "本地监听地址、客户端访问密钥与上游服务。"
+        "description": "本地监听地址、客户端访问密钥与上游服务。",
+        "desc": "端口、客户端鉴权与上游服务地址"
       },
       "routing": {
         "title": "路由与重试",
-        "description": "控制请求如何选择 Key，以及失败后的处理边界。"
+        "description": "控制请求如何选择 Key，以及失败后的处理边界。",
+        "desc": "轮询策略、重试预算与故障冷却"
       },
       "health": {
         "title": "探活与额度",
-        "description": "Claude 可用性检查、冷却恢复和额度刷新策略。"
+        "description": "Claude 可用性检查、冷却恢复和额度刷新策略。",
+        "desc": "池巡检周期、并发与接口验真默认项"
       },
       "desktop": {
-        "title": "桌面体验",
-        "description": "界面语言、启动方式和菜单栏行为。"
+        "title": "桌面与外观",
+        "description": "界面语言、启动方式和菜单栏行为。",
+        "desc": "主题、语言、交互偏好与桌面行为"
+      },
+      "data": {
+        "title": "数据与更新",
+        "desc": "软件更新、数据清理与快捷键速查"
       }
+    },
+    "searchPlaceholder": "搜索设置项…",
+    "noMatchingSection": "未找到匹配的设置分类",
+    "instantApply": "即时生效",
+    "rail": {
+      "proxyRunning": "本地代理运行中",
+      "proxyStopped": "本地代理已停止",
+      "startProxy": "启动代理",
+      "stopProxy": "停止代理",
+      "activeKeys": "可用 Key：{{active}} / {{total}}"
     },
     "toast": {
       "saved": "设置已保存",
       "savedHint": "代理端口、访问密钥或上游地址变更时，运行中的服务会自动重启并立即生效。",
-      "failed": "保存设置失败"
+      "failed": "保存设置失败",
+      "copied": "已复制到剪贴板"
     },
     "language": {
       "label": "界面语言",
@@ -301,7 +320,8 @@
       "copy": "复制访问密钥",
       "copied": "访问密钥已复制",
       "copyFailed": "无法复制访问密钥",
-      "generate": "安全生成"
+      "generate": "安全生成",
+      "clear": "清空密钥"
     },
     "upstream": {
       "label": "OpenRouter 上游地址",
@@ -317,7 +337,10 @@
       "refresh": "重新拉取模型列表",
       "loading": "正在从 OpenRouter 拉取模型列表…",
       "loaded": "已筛选出 {{count}} 个 Claude 模型",
-      "error": "模型列表拉取失败；当前已保存的模型仍可保留并保存。"
+      "error": "模型列表拉取失败；当前已保存的模型仍可保留并保存。",
+      "hint": "对 OpenRouter Key 执行 Claude 探活时使用的模型，仅消耗 1 token。",
+      "pickFromCatalogue": "从 OpenRouter 同步模型目录快捷选择",
+      "pickPlaceholder": "选择一个 Claude 模型…"
     },
     "rotation": {
       "label": "轮换策略",
@@ -327,11 +350,13 @@
     "retryMax": {
       "label": "最大尝试次数",
       "help": "一个请求总共尝试几次，包含第一次 —— 所以 3 表示 1 次首发加 2 次重试，不是 4 次。每次尝试换一个 key。重试只发生在上游开始响应之前；一旦字节已经在往你的客户端流，失败就是终局。",
+      "hint": "含首次请求在内（3 表示首发 + 2 次换 Key 重试），上限 20。",
       "suffix": "次（含首次）"
     },
     "retryBudget": {
-      "label": "重试时间预算",
-      "help": "重试的墙上时钟上限。哪个限制先到就听哪个：3 次尝试配 20 秒预算时，如果前两次慢请求已经烧掉 20 秒，就到此为止，第三次不会发生。防止一堆慢失败堆叠成一个你的客户端早就放弃了的请求。"
+      "label": "重试时间预算（秒）",
+      "help": "重试的墙上时钟上限。哪个限制先到就听哪个：3 次尝试配 20 秒预算时，如果前两次慢请求已经烧掉 20 秒，就到此为止，第三次不会发生。防止一堆慢失败堆叠成一个你的客户端早就放弃了的请求。",
+      "hint": "单次请求跨 Key 重试的总耗时上限，防止客户端长时间挂起。"
     },
     "cooldownRate": {
       "label": "限流冷却时长",
@@ -395,21 +420,136 @@
     },
     "bar": {
       "unsaved": "有未保存的更改",
-      "saved": "所有更改已保存",
+      "saved": "所有代理设置已保存",
+      "shortcutHint": "⌘S 快捷保存 · 界面偏好即时生效",
       "reset": "重置",
       "save": "保存"
     },
+    "card": {
+      "localProxy": {
+        "title": "本地监听与访问鉴权",
+        "desc": "配置 127.0.0.1 本地监听端口与客户端鉴权密钥"
+      },
+      "quickConnect": {
+        "title": "客户端快速接入",
+        "desc": "根据当前端口实时生成，一键复制地址或配置片段",
+        "copyCurl": "复制 cURL 测试",
+        "curlCopied": "已复制 cURL 测试命令",
+        "copyClaudeEnv": "复制 Claude 环境变量",
+        "claudeCopied": "已复制 Claude Code 环境变量"
+      },
+      "upstreams": {
+        "title": "上游服务地址",
+        "desc": "默认直连官方接口；使用兼容反代或镜像时可在此修改",
+        "restoreDefaults": "恢复官方默认"
+      },
+      "retryBudget": {
+        "title": "重试预算",
+        "desc": "控制单次请求在失败时的最大尝试次数与总超时上限"
+      },
+      "cooldowns": {
+        "title": "故障冷却时间",
+        "desc": "上游限流或报错后暂时隔离问题 Key，避免反复命中"
+      },
+      "poolSweep": {
+        "title": "密钥池自动巡检与并发",
+        "desc": "定时恢复冷却 Key 并刷新余额，控制并发避免触发限流"
+      },
+      "labDefaults": {
+        "title": "接口验真（Endpoint Lab）默认参数",
+        "desc": "新建验真会话时自动套用的检测模式、并发、报告格式与剪贴板行为"
+      },
+      "appearance": {
+        "title": "外观与交互偏好",
+        "desc": "自定义明暗主题、默认首页、表格密度与明文自动隐藏时长"
+      },
+      "systemBehavior": {
+        "title": "macOS 桌面与启动行为",
+        "desc": "控制代理自启、登录项以及关闭窗口后的菜单栏驻留模式"
+      },
+      "maintenance": {
+        "title": "本地数据与恢复默认",
+        "desc": "安全清理未置顶的历史记录，或重置本地界面与代理参数"
+      },
+      "shortcuts": {
+        "title": "常用快捷键速查",
+        "desc": "全局与页面内高频键盘快捷键一览"
+      }
+    },
+    "routingPresets": {
+      "title": "一键容灾策略预设",
+      "balanced": {
+        "title": "均衡默认",
+        "desc": "兼顾成功率与响应速度，适合日常主力使用"
+      },
+      "resilient": {
+        "title": "稳定优先",
+        "desc": "提高重试次数与冷却保护，适合 Key 较多的多池场景"
+      },
+      "fastFail": {
+        "title": "极速失败",
+        "desc": "快速切换并缩短超时，适合低延迟交互与调试"
+      }
+    },
+    "labDefaults": {
+      "profile": "默认验真模式",
+      "concurrency": "默认并发数",
+      "reportFormat": "默认验货报告格式",
+      "autoTestTop3": "粘贴后自动测前 3 个模型",
+      "autoTestTop3Help": "开启后，在接口验真粘贴新站并探测完模型后自动发起测活。",
+      "clipboardPeek": "智能剪贴板识别横幅",
+      "clipboardPeekHelp": "切回接口验真时自动检测剪贴板中的 API Key 与接口地址。"
+    },
+    "appearance": {
+      "theme": "外观主题",
+      "dark": "深色模式",
+      "light": "浅色模式",
+      "defaultScreen": "启动默认页面",
+      "tableDensity": "Keys 列表密度",
+      "density": {
+        "compact": "紧凑",
+        "comfortable": "舒展"
+      },
+      "revealDuration": "明文自动隐藏时长"
+    },
+    "data": {
+      "clearHistory": "清理未置顶的验真历史",
+      "clearHistoryHelp": "当前共有 {{count}} 条验真记录；已置顶记录会被保留。",
+      "clearHistoryConfirm": "确认删除所有未置顶的验真历史记录吗？此操作无法撤销。",
+      "clearHistoryDone": "已清理 {{count}} 条验真历史",
+      "clearBtn": "清理历史",
+      "resetUiPrefs": "重置界面与验真偏好",
+      "resetUiPrefsHelp": "将表格密度、明文隐藏时长及接口验真默认值恢复出厂状态。",
+      "uiPrefsReset": "界面与验真偏好已恢复默认",
+      "restoreProxyDefaults": "载入代理出厂默认参数",
+      "restoreProxyDefaultsHelp": "将端口、上游地址、重试与冷却时间恢复默认（需点击保存生效）。",
+      "loadDefaultsBtn": "载入默认",
+      "defaultsLoaded": "已载入默认参数，点击右下角「保存」即可生效"
+    },
+    "shortcuts": {
+      "commandPalette": "打开全局命令面板 / 粘贴即测",
+      "endpointLab": "快速跳转到接口验真",
+      "saveSettings": "保存当前设置页面更改",
+      "focusSearch": "聚焦当前页搜索框",
+      "switchScreens": "在左侧主页面间快速切换",
+      "navigateHistory": "在验真历史列表中上下切换",
+      "dismiss": "清空多选 / 退出对比模式"
+    },
     "upstreamBase": {
-      "label": "OpenRouter 上游地址"
+      "label": "OpenRouter 上游地址",
+      "hint": "不要以 /v1 结尾，Keypool 会自动拼接 /v1/*"
     },
     "deepseekUpstreamBase": {
-      "label": "DeepSeek 上游地址"
+      "label": "DeepSeek 上游地址",
+      "hint": "填写根域名即可，不要带 /v1 或 /anthropic"
     },
     "cooldownRateLimit": {
-      "label": "限流冷却时间（秒）"
+      "label": "限流冷却时间（秒）",
+      "hint": "上游返回 HTTP 429 时的基础冷却时长，连续限流自动翻倍。"
     },
     "cooldownServerError": {
-      "label": "服务端错误冷却（秒）"
+      "label": "服务端错误冷却（秒）",
+      "hint": "上游返回 5xx 或超时时的冷却时长，通常比限流更短。"
     },
     "probeInterval": {
       "label": "后台探活周期（秒）"

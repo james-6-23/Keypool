@@ -543,7 +543,7 @@
 
   /* Keys table — remaining balance ratio under the amount */
   .credit-bar-track {
-    @apply h-[3px] w-[3.75rem] max-w-full overflow-hidden rounded-full bg-foreground/[0.09];
+    @apply h-[2.5px] w-12 max-w-full overflow-hidden rounded-full bg-foreground/[0.09];
   }
 
   .credit-bar-fill {

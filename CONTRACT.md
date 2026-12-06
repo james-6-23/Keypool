@@ -378,7 +378,7 @@ export interface Settings {
   creditsConcurrency: number;
   /** Claude 最小请求使用的模型 ID，默认 `anthropic/claude-haiku-4.5`。 */
   claudeProbeModel: string;
-  autostartServer: boolean;      // app 启动时自动起代理，默认 true
+  autostartServer: boolean;      // app 启动时自动起代理，默认 false
   /** macOS：窗口隐藏时隐藏 Dock 图标，仅保留顶部菜单栏入口。默认 false。 */
   hideDockIcon: boolean;
   launchAtLogin: boolean;        // 开机自启，默认 false；写入即同步 macOS 登录项（LaunchAgent）

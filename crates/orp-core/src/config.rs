@@ -123,7 +123,7 @@ impl Default for Config {
             probe_interval_secs: 60,
             credits_concurrency: default_credits_concurrency(),
             claude_probe_model: default_claude_probe_model(),
-            autostart_server: true,
+            autostart_server: false,
             hide_dock_icon: false,
             launch_at_login: false,
             language: Language::ZhCn,

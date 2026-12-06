@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { useAddKeys, useInvalidateProbeHistory } from '@/hooks/useIpc';
 import { useTauriEvent } from '@/hooks/useTauriEvent';
 import { getIpc } from '@/lib/ipc';
+import { getUiPreferences, useUiPreferences } from '@/lib/preferences';
 import type {
   BalanceSnapshot,
   CapabilityBadge,
@@ -188,13 +189,20 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const [protocolSelection, setProtocolSelection] =
     useState<ProtocolSelection>('auto');
 
-  const [profile, setProfile] = useState<ProbeProfile>('identity');
+  const uiPrefs = useUiPreferences();
+  const [profile, setProfile] = useState<ProbeProfile>(
+    () => getUiPreferences().defaultLabProfile,
+  );
   const [deepCapabilities, setDeepCapabilities] = useState<
     DeepProbeCapability[]
   >(['vision', 'tools', 'reasoning', 'structuredOutput']);
   const [customPrompt, setCustomPrompt] = useState('');
-  const [concurrency, setConcurrency] = useState(3);
-  const [autoTestTop3, setAutoTestTop3] = useState(false);
+  const [concurrency, setConcurrency] = useState(
+    () => getUiPreferences().defaultLabConcurrency,
+  );
+  const [autoTestTop3, setAutoTestTop3] = useState(
+    () => getUiPreferences().defaultLabAutoTestTop3,
+  );
 
   const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set());
   const [manualModels, setManualModels] = useState<DiscoveredModel[]>([]);
@@ -208,7 +216,9 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   } | null>(null);
 
   // Report options
-  const [reportFormat, setReportFormat] = useState<ReportFormat>('telegram');
+  const [reportFormat, setReportFormat] = useState<ReportFormat>(
+    () => getUiPreferences().defaultReportFormat,
+  );
   const [includeFullKey, setIncludeFullKey] = useState(false);
   const [testedOnly, setTestedOnly] = useState(false);
 
@@ -300,14 +310,17 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   }, [refreshSavedLists]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !uiPrefs.labClipboardPeek) {
+      if (!uiPrefs.labClipboardPeek) setClipboardPeek(null);
+      return;
+    }
     void refreshClipboardPeek();
     const onFocus = () => {
       void refreshClipboardPeek();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [isActive, refreshClipboardPeek]);
+  }, [isActive, refreshClipboardPeek, uiPrefs.labClipboardPeek]);
 
   // Subscribe to streaming probe progress events. Strictly filtered by the
   // active run id: events from a cancelled/superseded run (or any run this

@@ -818,7 +818,7 @@ const DEFAULT_SETTINGS: Settings = {
   probeIntervalSecs: 60,
   creditsConcurrency: 10,
   claudeProbeModel: DEFAULT_CLAUDE_PROBE_MODEL,
-  autostartServer: true,
+  autostartServer: false,
   hideDockIcon: false,
   launchAtLogin: false,
   language: 'zh-CN',

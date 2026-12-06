@@ -13,6 +13,7 @@ import type {
   ProbeRunSummary,
 } from '@/lib/ipc/types';
 import type { KeyListView, KeyProviderFilter } from '@/lib/keyListView';
+import { getUiPreferences } from '@/lib/preferences';
 
 export type ScreenId =
   'dashboard' | 'keys' | 'lab' | 'history' | 'logs' | 'usage' | 'settings';
@@ -181,7 +182,11 @@ function resolve<T>(action: SetStateAction<T>, prev: T): T {
 export function createWorkbenchStore(
   initial: Partial<WorkbenchState> = {},
 ): WorkbenchStore {
-  let state: WorkbenchState = { ...INITIAL_STATE, ...initial };
+  let state: WorkbenchState = {
+    ...INITIAL_STATE,
+    screen: initial.screen ?? getUiPreferences().defaultScreen,
+    ...initial,
+  };
   const listeners = new Set<() => void>();
   let dirtyGuard: (() => boolean) | null = null;
 

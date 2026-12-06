@@ -6,6 +6,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { __setIpcForTests, type IpcApi } from '@/lib/ipc';
 import { createMockIpc } from '@/lib/ipc/mock';
 import { setLanguage } from '@/lib/i18n';
+import { getUiPreferences, resetUiPreferences } from '@/lib/preferences';
 import { WorkbenchProvider } from '@/stores/workbenchStore';
 import { SettingsScreen } from './SettingsScreen';
 
@@ -29,6 +30,7 @@ describe('SettingsScreen', () => {
 
   beforeEach(async () => {
     setLanguage('en');
+    resetUiPreferences();
     ipc = createMockIpc({ liveEvents: false, latency: 0 });
     await ipc.settingsUpdate({ language: 'en' });
     __setIpcForTests(ipc);
@@ -36,6 +38,7 @@ describe('SettingsScreen', () => {
 
   afterEach(() => {
     __setIpcForTests(null);
+    resetUiPreferences();
   });
 
   it('switches segmented sections and saves hot-applied settings', async () => {
@@ -77,5 +80,36 @@ describe('SettingsScreen', () => {
         'anthropic/claude-sonnet-4',
       );
     });
+  });
+
+  it('applies routing presets and persists instant-apply UI preferences', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    // Switch to Routing & retries and apply Resilience First preset
+    await user.click(await screen.findByRole('tab', { name: /Routing/i }));
+    await user.click(screen.getByRole('button', { name: /Resilience First/i }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(async () => {
+      const saved = await ipc.settingsGet();
+      expect(saved.retryMax).toBe(5);
+      expect(saved.cooldownRateLimitSecs).toBe(90);
+    });
+
+    // Switch to Desktop & appearance and change reveal timeout & density
+    await user.click(screen.getByRole('tab', { name: /Desktop/i }));
+    await user.click(screen.getByRole('button', { name: '30s' }));
+    await user.click(screen.getByRole('button', { name: 'Comfortable' }));
+
+    expect(getUiPreferences().keyRevealDurationSecs).toBe(30);
+    expect(getUiPreferences().keysTableDensity).toBe('comfortable');
+
+    // Switch to Data & shortcuts and reset UI preferences
+    await user.click(screen.getByRole('tab', { name: /Data/i }));
+    const resetButtons = screen.getAllByRole('button', { name: /^Reset$/i });
+    await user.click(resetButtons[0]!);
+    expect(getUiPreferences().keyRevealDurationSecs).toBe(10);
+    expect(getUiPreferences().keysTableDensity).toBe('compact');
   });
 });

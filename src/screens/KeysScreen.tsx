@@ -69,9 +69,11 @@ import {
   useWorkbench,
   type KeysFilterState,
 } from '@/stores/workbenchStore';
+import { useUiPreferences } from '@/lib/preferences';
 import { cn, formatNumber, formatRelative } from '@/lib/utils';
 
-const ROW_HEIGHT = 58;
+const COMPACT_ROW_HEIGHT = 46;
+const COMFORTABLE_ROW_HEIGHT = 54;
 const collator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
@@ -79,9 +81,11 @@ const collator = new Intl.Collator(undefined, {
 
 function formatMoney(value: number | null, currency: string | null): string {
   if (value === null) return '—';
-  if (currency === 'USD') return `$${value.toFixed(2)}`;
-  if (currency === 'CNY') return `¥${value.toFixed(2)}`;
-  return currency ? `${value.toFixed(2)} ${currency}` : value.toFixed(2);
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value).toFixed(2);
+  if (currency === 'USD') return `${sign}$${abs}`;
+  if (currency === 'CNY') return `${sign}¥${abs}`;
+  return currency ? `${sign}${abs} ${currency}` : `${sign}${abs}`;
 }
 
 function balanceRatio(key: ApiKey): number | null {
@@ -164,7 +168,7 @@ function SortHeader({
   colKey: SortKey;
   activeKey: SortKey;
   dir: 'asc' | 'desc';
-  align?: 'left' | 'right';
+  align?: 'left' | 'center' | 'right';
   onSort: (key: SortKey) => void;
   className?: string;
 }) {
@@ -180,6 +184,7 @@ function SortHeader({
       aria-sort={ariaSort}
       className={cn(
         'flex items-center',
+        align === 'center' && 'justify-center',
         align === 'right' && 'justify-end',
         className,
       )}
@@ -191,6 +196,7 @@ function SortHeader({
         onClick={() => onSort(colKey)}
         className={cn(
           'sort-header-btn',
+          align === 'center' && 'justify-center',
           align === 'right' && 'justify-end',
         )}
       >
@@ -225,6 +231,11 @@ export function KeysScreen() {
   const creditTask = useKeyCreditRefreshTask();
 
   const { keysFilter, setKeysFilter, providerScope } = wb;
+  const { keysTableDensity } = useUiPreferences();
+  const rowHeight =
+    keysTableDensity === 'comfortable'
+      ? COMFORTABLE_ROW_HEIGHT
+      : COMPACT_ROW_HEIGHT;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
   // Shift-click range anchor, stored by key id so background data updates
@@ -481,10 +492,14 @@ export function KeysScreen() {
   const rowVirtualizer = useVirtualizer({
     count: filteredKeys.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 12,
     initialRect: { width: 1000, height: 600 },
   });
+
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [rowHeight, rowVirtualizer]);
 
   const handleSort = (colKey: SortKey) => {
     setKeysFilter((prev) => {
@@ -653,8 +668,8 @@ export function KeysScreen() {
 
   const showClaudeCol = providerScope !== 'deepSeek';
   const gridColsClass = showClaudeCol
-    ? 'grid-cols-[28px_minmax(210px,2.3fr)_114px_122px_108px_78px_100px_138px]'
-    : 'grid-cols-[28px_minmax(230px,2.5fr)_114px_134px_92px_108px_138px]';
+    ? 'grid-cols-[26px_minmax(210px,1.9fr)_minmax(96px,0.95fr)_minmax(86px,0.8fr)_minmax(76px,0.75fr)_minmax(68px,0.65fr)_minmax(78px,0.75fr)_134px]'
+    : 'grid-cols-[26px_minmax(220px,2.1fr)_minmax(96px,0.95fr)_minmax(92px,0.85fr)_minmax(72px,0.7fr)_minmax(82px,0.8fr)_108px]';
 
   const statusPills: ReadonlyArray<{
     id: KeyListView;
@@ -1037,7 +1052,7 @@ export function KeysScreen() {
               <div
                 role="row"
                 className={cn(
-                  'grid shrink-0 items-center gap-3 border-b border-border/45 bg-foreground/[0.02] px-4 py-2 text-[11px] font-medium text-muted-foreground',
+                  'grid shrink-0 items-center gap-2 border-b border-border/45 bg-foreground/[0.02] px-3 py-1.5 text-[11px] font-medium text-muted-foreground',
                   gridColsClass,
                 )}
               >
@@ -1068,7 +1083,6 @@ export function KeysScreen() {
                   colKey="creditsRemaining"
                   activeKey={keysFilter.sortKey}
                   dir={keysFilter.sortDir}
-                  align="right"
                   onSort={handleSort}
                 />
                 {showClaudeCol && (
@@ -1078,7 +1092,6 @@ export function KeysScreen() {
                     activeKey={keysFilter.sortKey}
                     dir={keysFilter.sortDir}
                     onSort={handleSort}
-                    className="pl-3"
                   />
                 )}
                 <SortHeader
@@ -1086,7 +1099,6 @@ export function KeysScreen() {
                   colKey="requests"
                   activeKey={keysFilter.sortKey}
                   dir={keysFilter.sortDir}
-                  align="right"
                   onSort={handleSort}
                 />
                 <SortHeader
@@ -1094,7 +1106,6 @@ export function KeysScreen() {
                   colKey="lastUsed"
                   activeKey={keysFilter.sortKey}
                   dir={keysFilter.sortDir}
-                  align="right"
                   onSort={handleSort}
                 />
                 <div className="pr-1 text-right">{t('keys.col.actions')}</div>
@@ -1103,7 +1114,7 @@ export function KeysScreen() {
               {/* Virtualized Scroll Viewport */}
               <div
                 ref={scrollParentRef}
-                className="min-h-0 flex-1 overflow-y-auto py-1"
+                className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-0.5"
               >
                 <div
                   style={{
@@ -1119,8 +1130,8 @@ export function KeysScreen() {
                         ? virtualItems
                         : filteredKeys.slice(0, 50).map((_, index) => ({
                             index,
-                            size: ROW_HEIGHT,
-                            start: index * ROW_HEIGHT,
+                            size: rowHeight,
+                            start: index * rowHeight,
                           }));
                     return rendered.map((virtualRow) => {
                       const key = filteredKeys[virtualRow.index]!;
@@ -1156,13 +1167,13 @@ export function KeysScreen() {
                             height: `${virtualRow.size}px`,
                             transform: `translateY(${virtualRow.start}px)`,
                           }}
-                          className="px-2 py-[2px]"
+                          className="px-1.5 py-[1px]"
                         >
                           <div
                             role="row"
                             onClick={() => wb.setInspectedKeyId(key.id)}
                             className={cn(
-                              'group relative grid h-full cursor-pointer items-center gap-3 rounded-xl px-2 text-[12px] transition-all duration-150',
+                              'group relative grid h-full cursor-pointer items-center gap-2 rounded-lg px-1.5 text-[12px] transition-all duration-150',
                               gridColsClass,
                               isInspected
                                 ? 'bg-primary/[0.09] shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)]'
@@ -1175,7 +1186,7 @@ export function KeysScreen() {
                             {!isSelected && !isInspected && (
                               <span
                                 aria-hidden
-                                className="pointer-events-none absolute inset-x-3 -bottom-[2px] h-px bg-border/35 transition-opacity group-hover:opacity-0"
+                                className="pointer-events-none absolute inset-x-2 -bottom-[1px] h-px bg-border/30 transition-opacity group-hover:opacity-0"
                               />
                             )}
 
@@ -1199,22 +1210,22 @@ export function KeysScreen() {
                             </div>
 
                             {/* Key + Provider Badge + Label + Error Indicator */}
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] border border-border/50 bg-background/70 shadow-soft dark:bg-white/[0.05]">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] border border-border/50 bg-background/70 shadow-soft dark:bg-white/[0.05]">
                                 {key.provider === 'openRouter' ? (
-                                  <OpenRouter size={14} />
+                                  <OpenRouter size={13} />
                                 ) : (
-                                  <DeepSeek.Color size={14} />
+                                  <DeepSeek.Color size={13} />
                                 )}
                               </span>
                               <RevealableKeyText keyId={key.id}>
                                 <div className="flex items-center gap-1.5">
                                   {key.label ? (
-                                    <span className="truncate text-[12.5px] font-semibold leading-tight text-foreground">
+                                    <span className="truncate text-[12px] font-semibold leading-tight text-foreground">
                                       {key.label}
                                     </span>
                                   ) : (
-                                    <span className="truncate font-mono text-[12.5px] font-medium leading-tight text-foreground/95">
+                                    <span className="truncate font-mono text-[12px] font-medium leading-tight text-foreground/95">
                                       {key.keyMasked}
                                     </span>
                                   )}
@@ -1235,11 +1246,11 @@ export function KeysScreen() {
                                   )}
                                 </div>
                                 {key.label ? (
-                                  <div className="mt-0.5 truncate font-mono text-[11px] leading-tight text-muted-foreground">
+                                  <div className="mt-[1px] truncate font-mono text-[10.5px] leading-tight text-muted-foreground">
                                     {key.keyMasked}
                                   </div>
                                 ) : providerScope === 'all' ? (
-                                  <div className="mt-0.5 truncate text-[10.5px] leading-tight text-muted-foreground/80">
+                                  <div className="mt-[1px] truncate text-[10.5px] leading-tight text-muted-foreground/75">
                                     {t(`providers.${key.provider}`)}
                                   </div>
                                 ) : null}
@@ -1247,7 +1258,7 @@ export function KeysScreen() {
                             </div>
 
                             {/* Status Badge */}
-                            <div>
+                            <div className="flex items-center">
                               <StatusBadge
                                 status={key.status}
                                 cooldownUntil={key.cooldownUntil}
@@ -1258,14 +1269,14 @@ export function KeysScreen() {
                             </div>
 
                             {/* Remaining Credits + Micro Balance Ratio Bar */}
-                            <div className="flex flex-col items-end justify-center">
+                            <div className="flex flex-col items-start justify-center">
                               {isRefreshingRow ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                               ) : (
                                 <>
                                   <span
                                     className={cn(
-                                      'tabular text-[12.5px] font-semibold leading-tight',
+                                      'tabular font-mono text-[12px] font-semibold leading-tight',
                                       key.creditsRemaining !== null &&
                                         key.creditsRemaining <= 0
                                         ? 'text-status-dead'
@@ -1279,22 +1290,20 @@ export function KeysScreen() {
                                       key.creditsCurrency,
                                     )}
                                   </span>
-                                  {ratio !== null && (
+                                  {ratio !== null && ratio > 0 && (
                                     <div
-                                      className="credit-bar-track mt-1.5"
+                                      className="credit-bar-track mt-1"
                                       aria-hidden
                                     >
                                       <span
                                         className={cn(
                                           'credit-bar-fill',
-                                          ratio <= 0
-                                            ? 'credit-bar-fill--dead'
-                                            : lowBalance || ratio < 20
-                                              ? 'credit-bar-fill--low'
-                                              : undefined,
+                                          lowBalance || ratio < 20
+                                            ? 'credit-bar-fill--low'
+                                            : undefined,
                                         )}
                                         style={{
-                                          width: `${Math.max(ratio, ratio > 0 ? 6 : 0)}%`,
+                                          width: `${Math.max(ratio, 6)}%`,
                                         }}
                                       />
                                     </div>
@@ -1305,26 +1314,26 @@ export function KeysScreen() {
 
                             {/* Claude Capability Pill (OpenRouter) */}
                             {showClaudeCol && (
-                              <div className="pl-3">
+                              <div className="flex items-center">
                                 {key.provider === 'deepSeek' ? (
                                   <span className="text-[11px] text-muted-foreground/45">
                                     —
                                   </span>
                                 ) : claudeState === 'checking' ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
                                     <Loader2 className="h-3 w-3 animate-spin" />
                                   </span>
                                 ) : claudeState === 'available' ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-status-active/20 bg-status-active/10 px-2 py-[3px] text-[11px] font-medium leading-none text-status-active">
-                                    <Claude.Color size={11} />
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-status-active/20 bg-status-active/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-active">
+                                    <Claude.Color size={10} />
                                     <span>{t('keys.claude.usable')}</span>
                                   </span>
                                 ) : claudeState === 'unavailable' ? (
-                                  <span className="inline-flex items-center rounded-full border border-status-dead/20 bg-status-dead/10 px-2 py-[3px] text-[11px] font-medium leading-none text-status-dead">
+                                  <span className="inline-flex items-center rounded-full border border-status-dead/20 bg-status-dead/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-dead">
                                     {t('keys.claude.unavailable')}
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-[3px] text-[11px] leading-none text-muted-foreground">
+                                  <span className="inline-flex items-center rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-[2.5px] text-[10.5px] leading-none text-muted-foreground">
                                     {t('keys.claude.unknown')}
                                   </span>
                                 )}
@@ -1332,18 +1341,25 @@ export function KeysScreen() {
                             )}
 
                             {/* Requests */}
-                            <div className="tabular text-right font-medium text-muted-foreground">
+                            <div
+                              className={cn(
+                                'tabular font-mono text-[11.5px] font-medium',
+                                key.totalRequests > 0
+                                  ? 'text-foreground/85'
+                                  : 'text-muted-foreground/55',
+                              )}
+                            >
                               {formatNumber(key.totalRequests)}
                             </div>
 
                             {/* Last used */}
-                            <div className="tabular truncate text-right text-[11.5px] text-muted-foreground">
+                            <div className="tabular truncate text-[11px] text-muted-foreground">
                               {formatRelative(t, key.lastUsedAt)}
                             </div>
 
                             {/* Quick Row Action Cluster */}
                             <div
-                              className="flex items-center justify-end gap-0.5 opacity-65 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
+                              className="flex items-center justify-end gap-[1px] opacity-65 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <Button
@@ -1351,7 +1367,7 @@ export function KeysScreen() {
                                 variant="ghost"
                                 size="icon"
                                 className={cn(
-                                  'h-7 w-7 text-muted-foreground hover:text-foreground',
+                                  'h-[26px] w-[26px] text-muted-foreground hover:text-foreground',
                                   isCopied && 'text-status-active hover:text-status-active',
                                 )}
                                 onClick={() => handleCopyOne(key)}
@@ -1369,7 +1385,7 @@ export function KeysScreen() {
                                 variant="ghost"
                                 size="icon"
                                 disabled={isRefreshingRow || creditTask.isBusy}
-                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                className="h-[26px] w-[26px] text-muted-foreground hover:text-foreground"
                                 onClick={() =>
                                   creditTask.refreshCredits([key.id], 'row')
                                 }
@@ -1389,7 +1405,7 @@ export function KeysScreen() {
                                   variant="ghost"
                                   size="icon"
                                   disabled={isProbingRow || probeTask.isBusy}
-                                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                  className="h-[26px] w-[26px] text-muted-foreground hover:text-foreground"
                                   onClick={() =>
                                     probeTask.runProbe([key.id], 'row')
                                   }
@@ -1409,7 +1425,7 @@ export function KeysScreen() {
                                 type="button"
                                 variant="ghost"
                                 size="icon"
-                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                className="h-[26px] w-[26px] text-muted-foreground hover:text-foreground"
                                 onClick={() => handleToggleEnabled(key)}
                                 aria-label={
                                   key.status === 'disabled'
@@ -1435,7 +1451,7 @@ export function KeysScreen() {
                                 type="button"
                                 variant="ghost"
                                 size="icon"
-                                className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                className="h-[26px] w-[26px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                 onClick={() => requestDeleteOne(key)}
                                 aria-label={t('common.delete')}
                                 title={t('common.delete')}

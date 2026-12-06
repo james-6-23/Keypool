@@ -265,25 +265,44 @@
     "section": {
       "connection": {
         "title": "Connection & access",
-        "description": "Local listener, client access key, and upstream service."
+        "description": "Local listener, client access key, and upstream service.",
+        "desc": "Listen port, client auth key, and upstream URLs"
       },
       "routing": {
         "title": "Routing & retries",
-        "description": "How requests select keys and where failed attempts stop."
+        "description": "How requests select keys and where failed attempts stop.",
+        "desc": "Rotation strategy, retry budget, and cooldowns"
       },
       "health": {
         "title": "Health & credits",
-        "description": "Claude availability, cooldown recovery, and credit refresh."
+        "description": "Claude availability, cooldown recovery, and credit refresh.",
+        "desc": "Pool sweep interval, concurrency, and Lab defaults"
       },
       "desktop": {
-        "title": "Desktop experience",
-        "description": "Language, launch behavior, and menu-bar controls."
+        "title": "Desktop & appearance",
+        "description": "Language, launch behavior, and menu-bar controls.",
+        "desc": "Theme, language, UI preferences, and behavior"
+      },
+      "data": {
+        "title": "Data & updates",
+        "desc": "Software updates, maintenance, and hotkeys"
       }
+    },
+    "searchPlaceholder": "Search settings…",
+    "noMatchingSection": "No matching settings category",
+    "instantApply": "Instant apply",
+    "rail": {
+      "proxyRunning": "Proxy running",
+      "proxyStopped": "Proxy stopped",
+      "startProxy": "Start proxy",
+      "stopProxy": "Stop proxy",
+      "activeKeys": "Active keys: {{active}} / {{total}}"
     },
     "toast": {
       "saved": "Settings saved",
       "savedHint": "A running proxy restarts automatically when its port, access key, or upstream changes.",
-      "failed": "Could not save settings"
+      "failed": "Could not save settings",
+      "copied": "Copied to clipboard"
     },
     "language": {
       "label": "Language",
@@ -302,7 +321,8 @@
       "copy": "Copy access key",
       "copied": "Access key copied",
       "copyFailed": "Could not copy access key",
-      "generate": "Generate securely"
+      "generate": "Generate securely",
+      "clear": "Clear key"
     },
     "upstream": {
       "label": "OpenRouter upstream base URL",
@@ -318,7 +338,10 @@
       "refresh": "Refresh model list",
       "loading": "Fetching models from OpenRouter…",
       "loaded": "Found {{count}} Claude models",
-      "error": "Could not fetch the model list. The currently saved model remains available."
+      "error": "Could not fetch the model list. The currently saved model remains available.",
+      "hint": "Model used for minimal 1-token Claude availability checks on OpenRouter keys.",
+      "pickFromCatalogue": "Quick pick from synced OpenRouter models",
+      "pickPlaceholder": "Select a Claude model…"
     },
     "rotation": {
       "label": "Rotation strategy",
@@ -328,11 +351,13 @@
     "retryMax": {
       "label": "Max attempts",
       "help": "Total tries a single request gets, counting the first one — so 3 means one attempt plus two retries, not four tries. Each attempt uses a different key. Retrying only happens before the upstream starts responding; once bytes are flowing to your client, a failure is final.",
+      "hint": "Includes the initial attempt (3 = initial + 2 retries on other keys), max 20.",
       "suffix": "attempts total"
     },
     "retryBudget": {
-      "label": "Retry time budget",
-      "help": "Wall-clock ceiling on retrying. Whichever limit is hit first wins: with 3 attempts and a 20s budget, a request that burns 20 seconds on two slow attempts stops there and never makes the third. Keeps a pile of slow failures from stacking into a request your client already abandoned."
+      "label": "Retry time budget (s)",
+      "help": "Wall-clock ceiling on retrying. Whichever limit is hit first wins: with 3 attempts and a 20s budget, a request that burns 20 seconds on two slow attempts stops there and never makes the third. Keeps a pile of slow failures from stacking into a request your client already abandoned.",
+      "hint": "Total wall-clock ceiling across retries so slow failures do not stall clients."
     },
     "cooldownRate": {
       "label": "Rate-limit cooldown",
@@ -396,21 +421,136 @@
     },
     "bar": {
       "unsaved": "Unsaved changes",
-      "saved": "All changes saved",
+      "saved": "All proxy settings saved",
+      "shortcutHint": "⌘S to save · UI prefs apply immediately",
       "reset": "Reset",
       "save": "Save"
     },
+    "card": {
+      "localProxy": {
+        "title": "Local Listener & Client Auth",
+        "desc": "Configure the 127.0.0.1 bind port and optional local client access key"
+      },
+      "quickConnect": {
+        "title": "Quick Client Connect",
+        "desc": "Live local URLs reflecting your port, ready for one-click copy",
+        "copyCurl": "Copy cURL test",
+        "curlCopied": "cURL test command copied",
+        "copyClaudeEnv": "Copy Claude env",
+        "claudeCopied": "Claude Code environment snippet copied"
+      },
+      "upstreams": {
+        "title": "Upstream Service URLs",
+        "desc": "Defaults to official endpoints; override only for compatible mirrors",
+        "restoreDefaults": "Restore defaults"
+      },
+      "retryBudget": {
+        "title": "Retry Budget",
+        "desc": "Limit total attempts and wall-clock time spent retrying a failed call"
+      },
+      "cooldowns": {
+        "title": "Failure Cooldowns",
+        "desc": "Temporarily rest keys after rate limits or upstream server errors"
+      },
+      "poolSweep": {
+        "title": "Pool Sweep & Concurrency",
+        "desc": "Schedule cooldown recovery, credit refreshes, and check parallelism"
+      },
+      "labDefaults": {
+        "title": "Endpoint Lab Defaults",
+        "desc": "Default probe profile, concurrency, report format, and clipboard behavior"
+      },
+      "appearance": {
+        "title": "Appearance & Preferences",
+        "desc": "Customize theme, landing screen, table density, and key reveal timeout"
+      },
+      "systemBehavior": {
+        "title": "macOS Desktop Behavior",
+        "desc": "Control proxy autostart, login item registration, and menu-bar mode"
+      },
+      "maintenance": {
+        "title": "Local Data & Defaults",
+        "desc": "Prune unpinned verification history or restore UI and proxy defaults"
+      },
+      "shortcuts": {
+        "title": "Keyboard Shortcuts",
+        "desc": "Quick reference for global and screen-level hotkeys"
+      }
+    },
+    "routingPresets": {
+      "title": "Failover Strategy Presets",
+      "balanced": {
+        "title": "Balanced Default",
+        "desc": "Balanced resilience and latency for everyday workloads"
+      },
+      "resilient": {
+        "title": "Resilience First",
+        "desc": "Higher retry budget and longer cooldowns for larger key pools"
+      },
+      "fastFail": {
+        "title": "Fast Fail",
+        "desc": "Tighter budget and quick cooldowns for interactive debugging"
+      }
+    },
+    "labDefaults": {
+      "profile": "Default probe profile",
+      "concurrency": "Default concurrency",
+      "reportFormat": "Default report format",
+      "autoTestTop3": "Auto-probe top 3 after paste",
+      "autoTestTop3Help": "Automatically start probing the first 3 discovered models after paste.",
+      "clipboardPeek": "Smart clipboard banner",
+      "clipboardPeekHelp": "Detect API keys and URLs on the clipboard when entering Endpoint Lab."
+    },
+    "appearance": {
+      "theme": "Appearance",
+      "dark": "Dark",
+      "light": "Light",
+      "defaultScreen": "Startup screen",
+      "tableDensity": "Keys table density",
+      "density": {
+        "compact": "Compact",
+        "comfortable": "Comfortable"
+      },
+      "revealDuration": "Auto-hide revealed key"
+    },
+    "data": {
+      "clearHistory": "Clear unpinned verification history",
+      "clearHistoryHelp": "{{count}} runs stored locally; pinned runs are always preserved.",
+      "clearHistoryConfirm": "Delete all unpinned verification history runs? This cannot be undone.",
+      "clearHistoryDone": "Cleared {{count}} history runs",
+      "clearBtn": "Clear history",
+      "resetUiPrefs": "Reset UI & Lab preferences",
+      "resetUiPrefsHelp": "Restore table density, reveal timeout, and Endpoint Lab defaults.",
+      "uiPrefsReset": "UI & Lab preferences restored to defaults",
+      "restoreProxyDefaults": "Load factory proxy defaults",
+      "restoreProxyDefaultsHelp": "Reset port, upstream URLs, retries, and cooldowns (click Save to apply).",
+      "loadDefaultsBtn": "Load defaults",
+      "defaultsLoaded": "Default proxy parameters loaded — click Save to apply"
+    },
+    "shortcuts": {
+      "commandPalette": "Open command palette / paste to test",
+      "endpointLab": "Jump to Endpoint Lab",
+      "saveSettings": "Save changes in Settings",
+      "focusSearch": "Focus active search input",
+      "switchScreens": "Switch between main sidebar screens",
+      "navigateHistory": "Navigate runs in Verification History",
+      "dismiss": "Clear selection / exit compare mode"
+    },
     "upstreamBase": {
-      "label": "OpenRouter upstream base URL"
+      "label": "OpenRouter upstream base URL",
+      "hint": "Omit trailing /v1 — routes append /v1/* automatically"
     },
     "deepseekUpstreamBase": {
-      "label": "DeepSeek upstream base URL"
+      "label": "DeepSeek upstream base URL",
+      "hint": "Root URL only without /v1 or /anthropic"
     },
     "cooldownRateLimit": {
-      "label": "Rate-limit cooldown (s)"
+      "label": "Rate-limit cooldown (s)",
+      "hint": "Base cooldown after HTTP 429; doubles on repeated rate limits."
     },
     "cooldownServerError": {
-      "label": "Server-error cooldown (s)"
+      "label": "Server-error cooldown (s)",
+      "hint": "Cooldown after 5xx or timeout; typically shorter than 429."
     },
     "probeInterval": {
       "label": "Background probe interval (s)"

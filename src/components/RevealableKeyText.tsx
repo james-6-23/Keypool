@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useRevealKey } from '@/hooks/useIpc';
 import { useTranslation } from '@/lib/i18n';
+import { useUiPreferences } from '@/lib/preferences';
 import { cn } from '@/lib/utils';
 
 /** How long a revealed key stays on screen before it is masked again. */
@@ -39,14 +40,16 @@ export function RevealableKeyText({
 }: RevealableKeyTextProps) {
   const { t } = useTranslation();
   const reveal = useRevealKey();
+  const { keyRevealDurationSecs } = useUiPreferences();
   const [secret, setSecret] = useState<string | null>(null);
 
   // Re-mask automatically.
   useEffect(() => {
     if (secret === null) return;
-    const timer = window.setTimeout(() => setSecret(null), REVEAL_DURATION_MS);
+    const durationMs = keyRevealDurationSecs * 1000 || REVEAL_DURATION_MS;
+    const timer = window.setTimeout(() => setSecret(null), durationMs);
     return () => window.clearTimeout(timer);
-  }, [secret]);
+  }, [secret, keyRevealDurationSecs]);
 
   // A recycled row must never show the previous key's secret.
   useEffect(() => {
@@ -78,7 +81,7 @@ export function RevealableKeyText({
 
   return (
     <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', className)}>
-      <div className="min-w-0 flex-1">
+      <div className={cn('min-w-0', revealed && 'flex-1')}>
         {revealed ? (
           <span
             onClick={stop}
@@ -102,7 +105,9 @@ export function RevealableKeyText({
             className={cn(
               'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors',
               'hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              revealed ? 'text-foreground' : 'opacity-60 hover:opacity-100',
+              revealed
+                ? 'text-foreground opacity-100'
+                : 'opacity-45 group-hover:opacity-85 hover:!opacity-100',
             )}
           >
             {reveal.isPending ? (
