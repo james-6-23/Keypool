@@ -11,6 +11,7 @@ mod i18n;
 mod popover;
 mod settings;
 mod state;
+mod tester_commands;
 
 use std::sync::Arc;
 
@@ -133,6 +134,7 @@ pub fn run() {
                 let payload = events::UiNavigatePayload {
                     screen: Some("settings".into()),
                     provider: None,
+                    action: None,
                 };
                 let _ = app.emit_to("main", events::EV_UI_NAVIGATE, &payload);
             }
@@ -181,6 +183,19 @@ pub fn run() {
             commands::window_open_main,
             commands::window_hide_popover,
             commands::app_quit,
+            tester_commands::tester_parse_input,
+            tester_commands::tester_detect_endpoint,
+            tester_commands::tester_probe_models,
+            tester_commands::tester_cancel_probe,
+            tester_commands::tester_chat_stream,
+            tester_commands::tester_peek_clipboard,
+            tester_commands::tester_consume_clipboard,
+            tester_commands::tester_copy_report,
+            tester_commands::tester_presets_list,
+            tester_commands::tester_presets_save,
+            tester_commands::tester_presets_delete,
+            tester_commands::tester_history_list,
+            tester_commands::tester_history_delete,
         ])
         .build(tauri::generate_context!())
         .expect("Keypool failed to start")
@@ -208,6 +223,7 @@ pub fn run() {
                 // flight, which the user has already been billed for.
                 tauri::RunEvent::ExitRequested { .. } => {
                     let shared = app.state::<Arc<Shared>>().inner().clone();
+                    tester_commands::cancel_all_runs(&shared);
                     tauri::async_runtime::block_on(commands::stop(&shared));
                 }
                 _ => {}

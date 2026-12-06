@@ -267,7 +267,7 @@ pub async fn keys_copy_bulk(
     .await
 }
 
-fn write_clipboard(lang: Language, text: String) -> Result<(), String> {
+pub(crate) fn write_clipboard(lang: Language, text: String) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|e| crate::i18n::t(lang, crate::i18n::M::ClipboardFailed(&e.to_string())))?;
     clipboard
@@ -466,11 +466,16 @@ pub fn window_open_main(
     app: AppHandle,
     screen: Option<String>,
     provider: Option<KeyProvider>,
+    action: Option<String>,
 ) -> Result<(), String> {
     crate::popover::hide_popover(&app);
     crate::show_main_window(&app);
-    if screen.is_some() || provider.is_some() {
-        let payload = UiNavigatePayload { screen, provider };
+    if screen.is_some() || provider.is_some() || action.is_some() {
+        let payload = UiNavigatePayload {
+            screen,
+            provider,
+            action,
+        };
         let _ = app.emit_to("main", EV_UI_NAVIGATE, &payload);
     }
     Ok(())

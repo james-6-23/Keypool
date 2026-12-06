@@ -480,17 +480,312 @@ export interface KeysDeletedPayload {
   ids: string[];
 }
 
-export type AppScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
+export type AppScreenId =
+  | 'dashboard'
+  | 'keys'
+  | 'lab'
+  | 'logs'
+  | 'usage'
+  | 'settings';
+
+export type UiNavigateAction = 'consumeClipboard';
 
 export interface UiNavigatePayload {
   screen?: AppScreenId;
   provider?: KeyProvider;
+  action?: UiNavigateAction | null;
 }
 
 export interface WindowOpenMainArgs {
   screen?: AppScreenId;
   provider?: KeyProvider;
+  action?: UiNavigateAction | null;
 }
+
+// ---------------------------------------------------------------------------
+// Endpoint Lab — CONTRACT.md §3.4
+// ---------------------------------------------------------------------------
+
+export type ProtocolKind =
+  | 'openaiChat'
+  | 'openaiResponses'
+  | 'anthropicMessages'
+  | 'geminiNative';
+
+export type EndpointAuth =
+  | { kind: 'ephemeral'; apiKey: string }
+  | { kind: 'preset'; presetId: string }
+  | { kind: 'none' };
+
+export type ProbeProfile = 'identity' | 'ping' | 'deep' | 'custom';
+
+export type CapabilitySource = 'metadata' | 'inferred' | 'verified' | 'failed';
+
+export type CapabilityKey =
+  | 'vision'
+  | 'tools'
+  | 'reasoning'
+  | 'structuredOutput'
+  | 'files'
+  | 'webSearch'
+  | 'embedding'
+  | 'rerank'
+  | 'imageGen';
+
+export interface CapabilityBadge {
+  capability: CapabilityKey;
+  source: CapabilitySource;
+  detail?: string | null;
+}
+
+export type ProbeErrorCategory =
+  | 'authInvalid'
+  | 'wafBlocked'
+  | 'permissionOrQuota'
+  | 'modelNotFound'
+  | 'wrongPathOrProtocol'
+  | 'paramOrProtocolMismatch'
+  | 'rateLimited'
+  | 'upstreamError'
+  | 'nonJsonHtml'
+  | 'redirectBlocked'
+  | 'networkOrTls'
+  | 'cancelled';
+
+export interface ParsedEndpointInput {
+  baseUrl: string | null;
+  rawUrlMode: boolean;
+  apiKeys: string[];
+  vendorHint: string | null;
+  protocolHint: ProtocolKind | null;
+  candidateModels: string[];
+}
+
+export type ProtocolDetectionStatus =
+  | 'verified'
+  | 'partial'
+  | 'unsupported'
+  | 'untested';
+
+export interface ProtocolDetection {
+  protocol: ProtocolKind;
+  status: ProtocolDetectionStatus;
+  endpointUrl: string;
+  detail: string | null;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  ownedBy: string | null;
+  supportedProtocols: ProtocolKind[];
+  capabilities: CapabilityBadge[];
+  skipBatchByDefault: boolean;
+}
+
+export interface BalanceSnapshot {
+  source: string;
+  totalUsd: number | null;
+  usedUsd: number | null;
+  remainingUsd: number | null;
+  currency: string;
+  rawText: string | null;
+}
+
+export interface DetectedEndpoint {
+  normalizedBaseUrl: string;
+  rawUrlMode: boolean;
+  vendorHint: string | null;
+  preferredProtocol: ProtocolKind;
+  protocols: ProtocolDetection[];
+  models: DiscoveredModel[];
+  balance: BalanceSnapshot | null;
+  warnings: string[];
+}
+
+export interface ActiveProbeOutcome {
+  capability: CapabilityKey;
+  passed: boolean;
+  latencyMs: number;
+  detail: string | null;
+}
+
+export interface ProbeModelResult {
+  modelId: string;
+  protocol: ProtocolKind;
+  status: 'passed' | 'failed';
+  ttftMs: number | null;
+  totalMs: number;
+  outputTokens: number | null;
+  inputTokens: number | null;
+  tokensPerSec: number | null;
+  replyPreview: string | null;
+  fullReply: string | null;
+  returnedModel: string | null;
+  modelMismatch: boolean;
+  repetitionWarning: boolean;
+  httpStatus: number | null;
+  errorCategory: ProbeErrorCategory | null;
+  errorDetail: string | null;
+  suggestedProtocol: ProtocolKind | null;
+  activeProbes: ActiveProbeOutcome[];
+  responseHeaders: Record<string, string>;
+}
+
+/** Never includes plaintext apiKey; only exposes masked keyMasked (§3.1). */
+export interface EndpointPresetSummary {
+  id: string;
+  label: string;
+  baseUrl: string;
+  rawUrlMode: boolean;
+  protocolHint: ProtocolKind | null;
+  vendorHint: string | null;
+  keyMasked: string | null;
+  hasKey: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Persisted probe history summary; never persists or returns plaintext apiKey. */
+export interface ProbeRunSummary {
+  id: string;
+  presetId: string | null;
+  host: string;
+  baseUrl: string;
+  protocol: ProtocolKind;
+  vendorHint: string | null;
+  keyMasked: string | null;
+  modelsTotal: number;
+  modelsPassed: number;
+  modelsFailed: number;
+  summaryJson: string;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export type ChatStreamEvent =
+  | {
+      kind: 'delta';
+      text: string;
+      reasoning: string | null;
+      ttftMs: number | null;
+    }
+  | {
+      kind: 'done';
+      totalMs: number;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      tokensPerSec: number | null;
+      returnedModel: string | null;
+    }
+  | {
+      kind: 'error';
+      errorCategory: ProbeErrorCategory;
+      message: string;
+      httpStatus: number | null;
+    };
+
+export interface TesterClipboardPeek {
+  detected: boolean;
+  host: string | null;
+  keyCount: number;
+  vendorHint: string | null;
+  protocolHint: ProtocolKind | null;
+}
+
+export interface TesterProbeModelsResult {
+  runId: string;
+  results: ProbeModelResult[];
+  historyId: string | null;
+}
+
+export interface TesterProbeProgress {
+  runId: string;
+  modelId: string;
+  phase: 'running' | 'done';
+  completed: number;
+  total: number;
+  result: ProbeModelResult | null;
+}
+
+// Endpoint Lab command input shapes — CONTRACT.md §3.4.2
+
+export type TesterParseInputArgs = {
+  text: string;
+};
+
+export type TesterDetectEndpointArgs = {
+  baseUrl: string;
+  rawUrlMode: boolean;
+  auth: EndpointAuth;
+  protocolHint: ProtocolKind | null;
+  vendorHint: string | null;
+  candidateModels: string[];
+};
+
+export type TesterProbeModelsArgs = {
+  baseUrl: string;
+  rawUrlMode: boolean;
+  auth: EndpointAuth;
+  protocol: ProtocolKind;
+  models: string[];
+  profile: ProbeProfile;
+  customPrompt: string | null;
+  concurrency: number;
+  language: Language;
+  activeCapabilities: CapabilityKey[];
+  presetId: string | null;
+  vendorHint: string | null;
+  saveHistory: boolean;
+};
+
+export type TesterCancelProbeArgs = {
+  runId: string;
+};
+
+export type TesterChatStreamArgs = {
+  baseUrl: string;
+  rawUrlMode: boolean;
+  auth: EndpointAuth;
+  protocol: ProtocolKind;
+  model: string;
+  messages: ChatMessage[];
+  temperature: number | null;
+  maxTokens: number | null;
+  enableReasoning: boolean;
+};
+
+export type TesterCopyReportArgs = {
+  reportMasked: string;
+  reportTemplateWithKeyPlaceholder: string | null;
+  includeFullKey: boolean;
+  auth: EndpointAuth;
+};
+
+export type TesterPresetSaveArgs = {
+  id: string | null;
+  label: string;
+  baseUrl: string;
+  rawUrlMode: boolean;
+  protocolHint: ProtocolKind | null;
+  vendorHint: string | null;
+  auth: EndpointAuth;
+};
+
+export type TesterPresetDeleteArgs = {
+  id: string;
+};
+
+export type TesterHistoryListArgs = {
+  limit: number | null;
+};
+
+export type TesterHistoryDeleteArgs = {
+  id: string;
+};
 
 export interface IpcEventMap {
   'server:status': ServerStatus;
@@ -503,6 +798,7 @@ export interface IpcEventMap {
   'settings:updated': Settings;
   'ui:navigate': UiNavigatePayload;
   'ui:check-updates': null;
+  'tester:probe-progress': TesterProbeProgress;
 }
 
 export type IpcEventName = keyof IpcEventMap;
@@ -544,6 +840,30 @@ export interface IpcApi {
   windowOpenMain(args?: WindowOpenMainArgs): Promise<void>;
   windowHidePopover(): Promise<void>;
   appQuit(): Promise<void>;
+
+  /** Endpoint Lab (CONTRACT.md §3.4.2). */
+  testerParseInput(input: TesterParseInputArgs): Promise<ParsedEndpointInput>;
+  testerDetectEndpoint(
+    input: TesterDetectEndpointArgs,
+  ): Promise<DetectedEndpoint>;
+  testerProbeModels(
+    input: TesterProbeModelsArgs,
+  ): Promise<TesterProbeModelsResult>;
+  testerCancelProbe(input: TesterCancelProbeArgs): Promise<{ cancelled: boolean }>;
+  testerChatStream(
+    input: TesterChatStreamArgs,
+    onEvent: (event: ChatStreamEvent) => void,
+  ): Promise<{ runId: string }>;
+  testerPeekClipboard(): Promise<TesterClipboardPeek>;
+  testerConsumeClipboard(): Promise<ParsedEndpointInput | null>;
+  testerCopyReport(input: TesterCopyReportArgs): Promise<{ ok: true }>;
+  testerPresetsList(): Promise<EndpointPresetSummary[]>;
+  testerPresetsSave(
+    input: TesterPresetSaveArgs,
+  ): Promise<EndpointPresetSummary>;
+  testerPresetsDelete(input: TesterPresetDeleteArgs): Promise<{ ok: true }>;
+  testerHistoryList(input: TesterHistoryListArgs): Promise<ProbeRunSummary[]>;
+  testerHistoryDelete(input: TesterHistoryDeleteArgs): Promise<{ ok: true }>;
 
   listen<E extends IpcEventName>(
     event: E,

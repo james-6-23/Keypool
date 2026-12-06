@@ -5,8 +5,9 @@ use std::sync::Arc;
 use orp_core::keypool::{TaskKind, TaskPhase, TaskProgress, TaskProgressObserver};
 use orp_core::proxy::{KeyObserver, RequestObserver};
 use orp_core::store::{SqliteObserver, Store};
+use orp_core::tester::{ProbeProgressObserver, TesterProbeProgress};
 use orp_core::types::{ApiKey, KeyProvider, RequestLog, RequestStarted};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 pub const EV_SERVER_STATUS: &str = "server:status";
@@ -19,14 +20,17 @@ pub const EV_REQUEST_DONE: &str = "request:done";
 pub const EV_SETTINGS_UPDATED: &str = "settings:updated";
 pub const EV_UI_NAVIGATE: &str = "ui:navigate";
 pub const EV_UI_CHECK_UPDATES: &str = "ui:check-updates";
+pub const EVENT_TESTER_PROBE_PROGRESS: &str = "tester:probe-progress";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiNavigatePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<KeyProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,5 +141,25 @@ impl TaskProgressObserver for EmitTaskProgressObserver {
                 let _ = self.app.emit(EV_KEYS_IMPORT_PROGRESS, &legacy);
             }
         }
+    }
+}
+
+/// Emits `tester:probe-progress` to the `main` window for each model probe
+/// start (`running`) and completion (`done`).
+pub struct EmitTesterProbeProgressObserver {
+    app: AppHandle,
+}
+
+impl EmitTesterProbeProgressObserver {
+    pub fn new(app: AppHandle) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+impl ProbeProgressObserver for EmitTesterProbeProgressObserver {
+    fn on_progress(&self, progress: TesterProbeProgress) {
+        let _ = self
+            .app
+            .emit_to("main", EVENT_TESTER_PROBE_PROGRESS, &progress);
     }
 }

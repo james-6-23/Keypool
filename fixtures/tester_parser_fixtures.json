@@ -1,0 +1,215 @@
+[
+  {
+    "name": "telegram_new_api_wrapped_key",
+    "input": "供应商: New API\nAPI: https://jojocode.com/v1\nkey: sk-\nz8kGcmFwTESTfixtureKEY0000000000000000000000hmlc\n测试顺序\n✅ gpt-6-astra\n✅ gpt-5.6-sol\n模型返回\ngpt-6-astra\n我是 Codex（基于 GPT-5），一个面向软件开发的 AI 助手。\ngpt-5.6-sol\n我是 OpenAI 的 Codex，基于 GPT-5，专注于软件开发、代码理解、修改与测试。\n模型列表 (共 8 个)\n1. gpt-6-astra ✅ 👁 🛠️ 🧠 🔣 📎\n2. gpt-5.6-sol ✅ 👁 🛠️ 🧠 🔣 📎\n3. gpt-5.6-terra 👁 🛠️ 🧠 🔣 📎\n4. gpt-5.6-luna 👁 🛠️ 🧠 🔣 📎\n5. gpt-5.5 👁 🛠️ 🧠 🔣 📎\n6. gpt-5.4 👁 🛠️ 🧠 🔣 📎\n7. gpt-5.4-mini 👁 🛠️ 🧠 🔣 📎\n8. codex-auto-review",
+    "expected": {
+      "baseUrl": "https://jojocode.com/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-z8kGcmFwTESTfixtureKEY0000000000000000000000hmlc"
+      ],
+      "vendorHint": "New API",
+      "protocolHint": null,
+      "candidateModels": [
+        "gpt-6-astra",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "codex-auto-review"
+      ]
+    }
+  },
+  {
+    "name": "multi_key_with_duplicates",
+    "input": "Base URL: https://relay.example.com/v1\nsk-alpha11111111111111111111\nsk-beta22222222222222222222, sk-alpha11111111111111111111\nsk-gamma33333333333333333333",
+    "expected": {
+      "baseUrl": "https://relay.example.com/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-alpha11111111111111111111",
+        "sk-beta22222222222222222222",
+        "sk-gamma33333333333333333333"
+      ],
+      "vendorHint": null,
+      "protocolHint": null,
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "cherry_studio_raw_url_hash",
+    "input": "API: https://proxy.example.com/custom/path#\nKey: sk-cherryRawUrlTest1234567890",
+    "expected": {
+      "baseUrl": "https://proxy.example.com/custom/path",
+      "rawUrlMode": true,
+      "apiKeys": [
+        "sk-cherryRawUrlTest1234567890"
+      ],
+      "vendorHint": null,
+      "protocolHint": null,
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "full_endpoint_openai_chat",
+    "input": "https://api.example.org/v1/chat/completions\nsk-chatEndpointKey1234567890",
+    "expected": {
+      "baseUrl": "https://api.example.org/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-chatEndpointKey1234567890"
+      ],
+      "vendorHint": null,
+      "protocolHint": "openaiChat",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "full_endpoint_openai_responses",
+    "input": "Endpoint: https://gateway.example.org/v1/responses\nToken: sk-respEndpointKey1234567890",
+    "expected": {
+      "baseUrl": "https://gateway.example.org/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-respEndpointKey1234567890"
+      ],
+      "vendorHint": null,
+      "protocolHint": "openaiResponses",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "full_endpoint_anthropic_messages",
+    "input": "https://claude-relay.example.net/v1/messages\nsk-ant-api03-testAnthropicKey1234567890",
+    "expected": {
+      "baseUrl": "https://claude-relay.example.net",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-ant-api03-testAnthropicKey1234567890"
+      ],
+      "vendorHint": null,
+      "protocolHint": "anthropicMessages",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "full_endpoint_gemini_native",
+    "input": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent\nAIzaSyTestGeminiFixtureKey1234567890abcdef",
+    "expected": {
+      "baseUrl": "https://generativelanguage.googleapis.com",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "AIzaSyTestGeminiFixtureKey1234567890abcdef"
+      ],
+      "vendorHint": "Google Gemini",
+      "protocolHint": "geminiNative",
+      "candidateModels": [
+        "gemini-2.5-pro"
+      ]
+    }
+  },
+  {
+    "name": "curl_openai_bearer",
+    "input": "curl https://api.openai.com/v1/chat/completions \\\n  -H \"Content-Type: application/json\" \\\n  -H \"Authorization: Bearer sk-proj-curlOpenAiTestKey1234567890\" \\\n  -d '{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}'",
+    "expected": {
+      "baseUrl": "https://api.openai.com/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-proj-curlOpenAiTestKey1234567890"
+      ],
+      "vendorHint": "OpenAI",
+      "protocolHint": "openaiChat",
+      "candidateModels": [
+        "gpt-5"
+      ]
+    }
+  },
+  {
+    "name": "curl_anthropic_x_api_key",
+    "input": "curl https://api.anthropic.com/v1/messages \\\n  -H \"x-api-key: sk-ant-api03-curlAnthropicKey1234567890\" \\\n  -H \"anthropic-version: 2023-06-01\" \\\n  -H \"content-type: application/json\" \\\n  -d '{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}'",
+    "expected": {
+      "baseUrl": "https://api.anthropic.com",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-ant-api03-curlAnthropicKey1234567890"
+      ],
+      "vendorHint": "Anthropic",
+      "protocolHint": "anthropicMessages",
+      "candidateModels": [
+        "claude-sonnet-4-5"
+      ]
+    }
+  },
+  {
+    "name": "dotenv_openai_block",
+    "input": "OPENAI_BASE_URL=\"https://openrouter.ai/api/v1\"\nOPENAI_API_KEY=\"sk-or-v1-envOpenRouterKey1234567890abcdef\"\nOPENAI_MODEL=\"anthropic/claude-sonnet-4.5\"",
+    "expected": {
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-or-v1-envOpenRouterKey1234567890abcdef"
+      ],
+      "vendorHint": "OpenRouter",
+      "protocolHint": "openaiChat",
+      "candidateModels": [
+        "anthropic/claude-sonnet-4.5"
+      ]
+    }
+  },
+  {
+    "name": "gemini_google_endpoint_aiza_key",
+    "input": "Google Gemini\nURL: https://generativelanguage.googleapis.com\nKey: AIzaSyBareEndpointGeminiKey1234567890xyz",
+    "expected": {
+      "baseUrl": "https://generativelanguage.googleapis.com",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "AIzaSyBareEndpointGeminiKey1234567890xyz"
+      ],
+      "vendorHint": "Google Gemini",
+      "protocolHint": "geminiNative",
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "localhost_ollama_no_key",
+    "input": "Local Ollama server: http://127.0.0.1:11434/v1\nmodel: qwen2.5:14b",
+    "expected": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "rawUrlMode": false,
+      "apiKeys": [],
+      "vendorHint": "Ollama",
+      "protocolHint": null,
+      "candidateModels": [
+        "qwen2.5:14b"
+      ]
+    }
+  },
+  {
+    "name": "fullwidth_zero_width_markdown_fence",
+    "input": "```text\n供应商：One API\n接口地址：https://one.example.cn/v1\n密钥：sk-\n\u200bFullWidthZeroWidthKey1234567890\n```",
+    "expected": {
+      "baseUrl": "https://one.example.cn/v1",
+      "rawUrlMode": false,
+      "apiKeys": [
+        "sk-FullWidthZeroWidthKey1234567890"
+      ],
+      "vendorHint": "One API",
+      "protocolHint": null,
+      "candidateModels": []
+    }
+  },
+  {
+    "name": "casual_non_credential_text",
+    "input": "今天晚上 8 点一起吃饭吗？记得检查 disk-space 和 task-list，明天早上再聊。",
+    "expected": {
+      "baseUrl": null,
+      "rawUrlMode": false,
+      "apiKeys": [],
+      "vendorHint": null,
+      "protocolHint": null,
+      "candidateModels": []
+    }
+  }
+]

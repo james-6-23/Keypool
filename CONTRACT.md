@@ -479,7 +479,7 @@ export interface UsageSummary {
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; provider?: KeyProvider; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean; keyId?: string; model?: string; search?: string }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string; buckets?: number; provider?: KeyProvider }`；`buckets` 省略=24，后端钳到 `1..=96` | `UsageSummary` |
-| `window_open_main` | `{ screen?: 'dashboard' \| 'keys' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider }`；桌面壳命令：隐藏 Popover、恢复并聚焦主窗口，可选派发 `ui:navigate` | `void` |
+| `window_open_main` | `{ screen?: 'dashboard' \| 'keys' \| 'lab' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider; action?: 'consumeClipboard' \| null }`；桌面壳命令：隐藏 Popover、恢复并聚焦主窗口，可选派发 `ui:navigate`（**不得**经由 `ui:navigate` 传递明文 Key） | `void` |
 | `window_hide_popover` | —；桌面壳命令：隐藏 Menu Bar Popover，不改变 Dock 可见性 | `void` |
 | `app_quit` | —；桌面壳命令：隐藏 Popover 并走标准 `app.exit(0)`（触发 `ExitRequested` 优雅停机） | `void` |
 
@@ -640,7 +640,7 @@ mock 是 JS，区分在那里是真实存在的。
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
 | `request:done` | `RequestLog` | 响应体传完（或失败/流中断）时发（Phase 10 正式生效） |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
-| `ui:navigate` | `{ screen?: 'dashboard' \| 'keys' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider }` | 由 Menu Bar Popover 触发 `window_open_main` 时定向发往 `main` 窗口，用于跳转并预选 Provider |
+| `ui:navigate` | `{ screen?: 'dashboard' \| 'keys' \| 'lab' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider; action?: 'consumeClipboard' \| null }` | 由 Menu Bar Popover 触发 `window_open_main` 时定向发往 `main` 窗口，用于跳转、预选 Provider 或通知 Lab 消费剪贴板（不含明文 Key） |
 
 ```ts
 export interface RequestStarted {
@@ -676,6 +676,333 @@ export interface RequestStarted {
 > 该 command 只在整批探活完成后才 resolve；300 个 key 可能要跑好几分钟。
 > 存活、额度（成功时）和 Claude 结果分别到达时都可以 emit；没有逐个进度，前端就只能
 > 挂一个几分钟的不透明转圈，这是不可接受的体验。
+
+---
+
+### 3.4 Endpoint Lab（接口验真工作台）IPC 契约（Phase 1 + Phase 2）
+
+Endpoint Lab 用于零摩擦粘贴并检测任意临时 AI 接口（OpenAI Chat / OpenAI Responses /
+Anthropic Messages / Google Gemini Native 及 New API 等中转站）。全部外网请求与剪贴板读写
+在 Rust 侧执行，遵守 §3.1 凭证隔离与 §3.2.2 显式判别规则。
+
+#### 3.4.1 共享类型
+
+Rust 侧在 `crates/orp-core/src/tester/mod.rs`，所有类型均使用
+`#[derive(Serialize, Deserialize)]` + `#[serde(rename_all = "camelCase")]`。
+TS 侧在 `src/lib/ipc/types.ts` 手写镜像，字段名和字面量值必须与下方逐字一致。
+
+> **Rust `serde` 命名陷阱提醒**：
+> 1. `ProtocolKind` 的 JSON 线格式为 `'openaiChat'` / `'openaiResponses'`（不是 `'openAiChat'`）。
+>    Rust 枚举变体请命名为 `OpenaiChat` / `OpenaiResponses` 或显式标注 `#[serde(rename = "openaiChat")]`。
+> 2. 内部标记联合 `EndpointAuth` 和 `ChatStreamEvent` 使用 `#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]`，
+>    确保变体内字段（`apiKey`、`presetId`、`ttftMs`、`totalMs`、`inputTokens`、`outputTokens`、`tokensPerSec`、`returnedModel`、`errorCategory`、`httpStatus`）
+>    一律序列化为 `camelCase`。
+
+```ts
+export type ProtocolKind =
+  | 'openaiChat'
+  | 'openaiResponses'
+  | 'anthropicMessages'
+  | 'geminiNative';
+
+/**
+ * 显式 Tagged Union（§3.2.2）：避免 `apiKey?: string | null` 跨越 IPC 后的语义塌陷，
+ * 同时原生支持无鉴权的本机服务（Ollama / LM Studio / vLLM）。
+ */
+export type EndpointAuth =
+  | { kind: 'ephemeral'; apiKey: string }
+  | { kind: 'preset'; presetId: string }
+  | { kind: 'none' };
+
+export type ProbeProfile = 'identity' | 'ping' | 'deep' | 'custom';
+
+export type CapabilitySource = 'metadata' | 'inferred' | 'verified' | 'failed';
+
+export type CapabilityKey =
+  | 'vision'
+  | 'tools'
+  | 'reasoning'
+  | 'structuredOutput'
+  | 'files'
+  | 'webSearch'
+  | 'embedding'
+  | 'rerank'
+  | 'imageGen';
+
+export interface CapabilityBadge {
+  capability: CapabilityKey;
+  source: CapabilitySource;
+  detail?: string | null;
+}
+
+export type ProbeErrorCategory =
+  | 'authInvalid'
+  | 'wafBlocked'
+  | 'permissionOrQuota'
+  | 'modelNotFound'
+  | 'wrongPathOrProtocol'
+  | 'paramOrProtocolMismatch'
+  | 'rateLimited'
+  | 'upstreamError'
+  | 'nonJsonHtml'
+  | 'redirectBlocked'
+  | 'networkOrTls'
+  | 'cancelled';
+
+export interface ParsedEndpointInput {
+  baseUrl: string | null;
+  rawUrlMode: boolean;
+  apiKeys: string[];
+  vendorHint: string | null;
+  protocolHint: ProtocolKind | null;
+  candidateModels: string[];
+}
+
+export type ProtocolDetectionStatus =
+  | 'verified'
+  | 'partial'
+  | 'unsupported'
+  | 'untested';
+
+export interface ProtocolDetection {
+  protocol: ProtocolKind;
+  status: ProtocolDetectionStatus;
+  endpointUrl: string;
+  detail: string | null;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  ownedBy: string | null;
+  supportedProtocols: ProtocolKind[];
+  capabilities: CapabilityBadge[];
+  skipBatchByDefault: boolean;
+}
+
+export interface BalanceSnapshot {
+  source: string;
+  totalUsd: number | null;
+  usedUsd: number | null;
+  remainingUsd: number | null;
+  currency: string;
+  rawText: string | null;
+}
+
+export interface DetectedEndpoint {
+  normalizedBaseUrl: string;
+  rawUrlMode: boolean;
+  vendorHint: string | null;
+  preferredProtocol: ProtocolKind;
+  protocols: ProtocolDetection[];
+  models: DiscoveredModel[];
+  balance: BalanceSnapshot | null;
+  warnings: string[];
+}
+
+export interface ActiveProbeOutcome {
+  capability: CapabilityKey;
+  passed: boolean;
+  latencyMs: number;
+  detail: string | null;
+}
+
+export interface ProbeModelResult {
+  modelId: string;
+  protocol: ProtocolKind;
+  status: 'passed' | 'failed';
+  ttftMs: number | null;
+  totalMs: number;
+  outputTokens: number | null;
+  inputTokens: number | null;
+  tokensPerSec: number | null;
+  replyPreview: string | null;
+  fullReply: string | null;
+  returnedModel: string | null;
+  modelMismatch: boolean;
+  repetitionWarning: boolean;
+  httpStatus: number | null;
+  errorCategory: ProbeErrorCategory | null;
+  errorDetail: string | null;
+  suggestedProtocol: ProtocolKind | null;
+  activeProbes: ActiveProbeOutcome[];
+  responseHeaders: Record<string, string>;
+}
+
+/** 严禁包含明文 apiKey，仅暴露脱敏值 keyMasked（§3.1）。 */
+export interface EndpointPresetSummary {
+  id: string;
+  label: string;
+  baseUrl: string;
+  rawUrlMode: boolean;
+  protocolHint: ProtocolKind | null;
+  vendorHint: string | null;
+  keyMasked: string | null;
+  hasKey: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 历史测活记录，永不持久化或回传明文 apiKey（§3.1）。 */
+export interface ProbeRunSummary {
+  id: string;
+  presetId: string | null;
+  host: string;
+  baseUrl: string;
+  protocol: ProtocolKind;
+  vendorHint: string | null;
+  keyMasked: string | null;
+  modelsTotal: number;
+  modelsPassed: number;
+  modelsFailed: number;
+  summaryJson: string;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+/** Tauri v2 `Channel<ChatStreamEvent>` 推送的流式试聊增量事件（按 `kind` 判别）。 */
+export type ChatStreamEvent =
+  | { kind: 'delta'; text: string; reasoning: string | null; ttftMs: number | null }
+  | {
+      kind: 'done';
+      totalMs: number;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      tokensPerSec: number | null;
+      returnedModel: string | null;
+    }
+  | {
+      kind: 'error';
+      errorCategory: ProbeErrorCategory;
+      message: string;
+      httpStatus: number | null;
+    };
+
+export interface TesterClipboardPeek {
+  detected: boolean;
+  host: string | null;
+  keyCount: number;
+  vendorHint: string | null;
+  protocolHint: ProtocolKind | null;
+}
+
+export interface TesterProbeModelsResult {
+  runId: string;
+  results: ProbeModelResult[];
+  historyId: string | null;
+}
+
+export interface TesterProbeProgress {
+  runId: string;
+  modelId: string;
+  phase: 'running' | 'done';
+  completed: number;
+  total: number;
+  result: ProbeModelResult | null;
+}
+```
+
+#### 3.4.2 Commands
+
+所有带参数的 `tester_*` 命令统一使用顶层 `input` 参数包装（Tauri `invoke('tester_*', { input })`；
+`tester_chat_stream` 为 `invoke('tester_chat_stream', { input, onEvent })`，对应 Rust 侧
+`input: ...` 与 `on_event: Channel<ChatStreamEvent>`）。无参命令不传 payload。
+
+| Command | 入参（Tauri invoke 参数） | 返回 |
+|---|---|---|
+| `tester_parse_input` | `input: { text: string }` | `ParsedEndpointInput` |
+| `tester_detect_endpoint` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocolHint: ProtocolKind \| null; vendorHint: string \| null; candidateModels: string[] }` | `DetectedEndpoint` |
+| `tester_probe_models` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; models: string[]; profile: ProbeProfile; customPrompt: string \| null; concurrency: number; language: 'zh-CN' \| 'en'; activeCapabilities: CapabilityKey[]; presetId: string \| null; vendorHint: string \| null; saveHistory: boolean }` | `{ runId: string; results: ProbeModelResult[]; historyId: string \| null }` |
+| `tester_cancel_probe` | `input: { runId: string }` | `{ cancelled: boolean }` |
+| `tester_chat_stream` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; model: string; messages: ChatMessage[]; temperature: number \| null; maxTokens: number \| null; enableReasoning: boolean }`, `onEvent: Channel<ChatStreamEvent>` | `{ runId: string }` |
+| `tester_peek_clipboard` | —（Rust 本地 `arboard` 嗅探；**绝不**返回剪贴板原文或明文 Key） | `{ detected: boolean; host: string \| null; keyCount: number; vendorHint: string \| null; protocolHint: ProtocolKind \| null }` |
+| `tester_consume_clipboard` | —（仅在用户主动点击横幅或快捷键后调用） | `ParsedEndpointInput \| null` |
+| `tester_copy_report` | `input: { reportMasked: string; reportTemplateWithKeyPlaceholder: string \| null; includeFullKey: boolean; auth: EndpointAuth }` | `{ ok: true }` |
+| `tester_presets_list` | — | `EndpointPresetSummary[]` |
+| `tester_presets_save` | `input: { id: string \| null; label: string; baseUrl: string; rawUrlMode: boolean; protocolHint: ProtocolKind \| null; vendorHint: string \| null; auth: EndpointAuth }` | `EndpointPresetSummary` |
+| `tester_presets_delete` | `input: { id: string }` | `{ ok: true }` |
+| `tester_history_list` | `input: { limit: number \| null }` | `ProbeRunSummary[]` |
+| `tester_history_delete` | `input: { id: string }` | `{ ok: true }` |
+
+**关键命令语义约束**：
+
+1. **`tester_peek_clipboard` 隐私边界**：通过 Rust `arboard` 在 `spawn_blocking` 中读取并解析剪贴板，
+   仅返回脱敏摘要 `{ detected, host, keyCount, vendorHint, protocolHint }`，不发任何网络请求，
+   不返回剪贴板原文或任何 Key 字符。仅当解析出有效 `baseUrl` 且（`apiKeys.length > 0` 或本机地址）时
+   `detected` 才为 `true`。
+2. **`tester_copy_report` 凭证隔离**：当 `includeFullKey === false` 时直接将 `reportMasked` 写入系统剪贴板；
+   当 `includeFullKey === true` 且 `reportTemplateWithKeyPlaceholder` 非空时，在 Rust 侧按 `auth` 解析密钥
+   （若为 `{ kind: 'preset', presetId }` 则直接查 SQLite 取出密文，永不跨 IPC 回传前端），将模板中的
+   `{{API_KEY}}` 替换后写入 `arboard`；若 `auth.kind === 'none'` 则回退写入 `reportMasked`。
+3. **`tester_presets_save` 更新保留密钥**：当 `id !== null`（更新已有预设）且 `auth.kind === 'preset'` 时，
+   保留数据库里已存储的原 API Key 不覆盖；传入 `{ kind: 'ephemeral', apiKey }` 替换为新 Key；
+   传入 `{ kind: 'none' }` 清空已存 Key（`hasKey: false, keyMasked: null`）。
+4. **`tester_probe_models` 并发与中止**：`concurrency` 由后端钳制到 `1..=8`（推荐默认 `3`）。
+   运行期间遇到 `≥ 2` 次 HTTP `429` 自动降并发至 `1` 并尊重 `Retry-After`（上限 5s）。
+   调用 `tester_cancel_probe` 后须立即触发 `watch` 通道中断在途请求并返回 `{ cancelled: true }`；
+   已结束或不存在的 `runId` 返回 `{ cancelled: false }`。
+5. **`tester_detect_endpoint` 零 Token 消耗**：只执行协议发现、`/models` 拉取与可选只读余额探测，
+   不得自动触发任何计费对话/补全请求。
+
+#### 3.4.3 Events 与 Streaming Channel
+
+| 通道类型 | 名称 | Payload | 触发时机 |
+|---|---|---|---|
+| Event (`emit`) | `tester:probe-progress` | `{ runId: string; modelId: string; phase: 'running' \| 'done'; completed: number; total: number; result: ProbeModelResult \| null }` | `tester_probe_models` 每个模型开始探测（`phase: 'running', result: null`）与完成/失败/取消（`phase: 'done', result: ProbeModelResult`）时发出 |
+| Event (`emit`) | `ui:navigate`（扩展） | `{ screen?: 'dashboard' \| 'keys' \| 'lab' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider; action?: 'consumeClipboard' \| null }` | 由 Menu Bar Popover 调用 `window_open_main` 定向发往 `main` 窗口；当 `screen === 'lab'` 且 `action === 'consumeClipboard'` 时，Lab 主动调用 `tester_consume_clipboard`（事件本身严禁携带明文 Key） |
+| Tauri `Channel` | `tester_chat_stream` 的 `onEvent` | `ChatStreamEvent` | 流式试聊期间高频增量推送 `delta`、最终 `done` 或 `error`，避免向 Popover 窗口广播高频事件 |
+
+#### 3.4.4 安全、网络与 Smart Input Parser 共享规则
+
+- **独立 `tester_http` 客户端**：禁止复用代理 `proxy_http` 或 `probe_http`。
+  `connect_timeout = 10s`，`read_timeout = 15s`（单探针总上限 `30s`），强制 `Accept-Encoding: identity`
+  与 `Cache-Control: no-store`。重定向策略仅允许**同主机且不发生 `https → http` 降级**的最多 2 次跳转，
+  跨主机重定向必须拦截并归类为 `redirectBlocked`（防止 API Key 随 302 泄露）。
+  响应体上限：模型目录 `8 MiB`、错误正文 `64 KiB`、单次流缓冲 `1 MiB`。
+- **内网地址放行与协议限制**：允许 `http://` / `https://` 访问 `127.0.0.1`、`localhost`、`[::1]` 及
+  RFC1918 局域网地址（支持本机 Ollama / LM Studio / vLLM / Keypool 代理）；拒绝其他任意非 `http(s)` scheme。
+- **日志脱敏**：内存中密钥统一用 `SecretString` 封装（`Debug` 恒输出 `[REDACTED]`）。
+  Gemini 优先使用 `x-goog-api-key` 请求头；仅当老旧中转 401/403 回退 `?key=` 时，任何 URL 在写入
+  `tracing` 日志、`errorDetail` 或 `endpointUrl` / `responseHeaders` 前必须剥离查询参数。
+- **Smart Input Parser 共享规则（黄金测试集：`fixtures/tester_parser_fixtures.json`）**：
+  Rust (`crates/orp-core/src/tester/parser.rs`) 与 TypeScript (`src/lib/tester/parser.ts`) 必须严格
+  遵守以下顺序规则并通过 `fixtures/tester_parser_fixtures.json` 全部用例：
+  1. **预处理**：移除不可见零宽字符（`\u200B`、`\u200C`、`\u200D`、`\uFEFF`、`\u2060`）；将 `\r\n`/`\r` 统一为 `\n`；
+     丢弃以 ```` ``` ```` 开头的 Markdown 代码块围栏行；将全角冒号 `：` 转为 `:`。
+  2. **换行断裂 Key 拼接**：若某行以 `sk-` / `sk-ant-` / `sk-proj-` / `sk-or-v1-` / `AIza`（及其后若干合法 Key 字符）
+     结尾（可带 `key:` / `api_key:` / `密钥:` 等标签前缀），且下一非空行是单个连续 `[A-Za-z0-9._-]{8,}` token
+     （不含 `:` 且不以 `http://`/`https://` 开头），则直接无分隔拼接还原完整 Key。
+  3. **多 Key 提取与去重**：从 `Authorization: Bearer <k>`、`x-api-key: <k>`、`x-goog-api-key: <k>`、
+     `.env` 的 `*_API_KEY=<k>` 以及独立边界上的 `sk-[A-Za-z0-9._-]{12,}` / `AIza[A-Za-z0-9_-]{20,}` 提取，
+     剥离外层引号与尾部标点，忽略空串与占位符，区分大小写按首次出现顺序去重。
+  4. **URL 提取与标准化**：提取首个 `https?://` URL 并剔除尾部中英文标点。
+     若以 `#` 结尾则设 `rawUrlMode = true` 并仅移除末尾 `#`（保留原路径与后缀）；
+     否则 `rawUrlMode = false`，移除 `?query` / `#fragment`，按顺序剥离已知端点后缀并产出 `protocolHint`：
+     - `/chat/completions` → 剥离该段（保留 `/v1`），`protocolHint = 'openaiChat'`
+     - `/responses` → 剥离该段（保留 `/v1`），`protocolHint = 'openaiResponses'`
+     - `/v1/messages` 或 `/messages` → 剥离该段，`protocolHint = 'anthropicMessages'`
+     - `/v1beta/models/<id>(?::(?:generateContent|streamGenerateContent))?` 或 `/v1/models/<id>:(?:generateContent|streamGenerateContent)` → 剥离从 `/v1beta/models`（或 `/v1/models`）起的整段，`protocolHint = 'geminiNative'`，并把 `<id>` 加入 `candidateModels`
+     - `/v1beta/models` → 剥离该段，`protocolHint = 'geminiNative'`
+     - `/models` → 剥离该段（保留 `/v1`）
+     最后移除末尾多余的 `/`。
+  5. **协议提示回退**（仅当步骤 4 未确定 `protocolHint` 时）：
+     `x-api-key` / `ANTHROPIC_*` / `sk-ant-` / `api.anthropic.com` → `'anthropicMessages'`；
+     `x-goog-api-key` / `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `AIza` / `generativelanguage.googleapis.com` → `'geminiNative'`；
+     `OPENAI_BASE_URL` / `OPENAI_API_KEY` → `'openaiChat'`；其余为 `null`。
+  6. **供应商提示 (`vendorHint`)**：优先匹配显式标签行
+     `^\s*(?:供应商|提供商|渠道|平台|vendor|provider)\s*:\s*(.+)$`（大小写不敏感）；
+     否则按主机名推断常见官方/本机服务（`openrouter.ai` → `"OpenRouter"`、`api.deepseek.com` → `"DeepSeek"`、
+     `api.openai.com` → `"OpenAI"`、`api.anthropic.com` → `"Anthropic"`、
+     `generativelanguage.googleapis.com` → `"Google Gemini"`、
+     `127.0.0.1:11434`/`localhost:11434` → `"Ollama"`、`127.0.0.1:1234`/`localhost:1234` → `"LM Studio"`）；
+     否则为 `null`。
+  7. **候选模型 (`candidateModels`)**：按出现顺序提取并去重：步骤 4 捕获的 Gemini `<id>`、
+     JSON `"model": "..."`、`(OPENAI_|ANTHROPIC_|GEMINI_)?MODEL[:=]...`、
+     以 `✅`/`❌`/`-`/`*`/`•` 开头的模型行（token 含 `-`/`/`/`.`/`:` 之一）、
+     以及 `^\s*\d+[.)、]\s*<token>` 编号列表行；排除 URL 与 API Key token。
 
 ---
 

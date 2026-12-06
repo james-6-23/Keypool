@@ -6,6 +6,7 @@ import {
   Coins,
   Copy,
   ExternalLink,
+  FlaskConical,
   Loader2,
   Power,
   Settings2,
@@ -30,6 +31,7 @@ interface PopoverQuickActionsProps {
   creditsProgress: { completed: number; total: number } | null;
   onProbeAll: () => void;
   onRefreshCredits: () => void;
+  onOpenLab: () => void;
   onOpenMain: () => void;
   onOpenSettings: () => void;
   onQuit: () => void;
@@ -69,6 +71,7 @@ export function PopoverQuickActions({
   creditsProgress,
   onProbeAll,
   onRefreshCredits,
+  onOpenLab,
   onOpenMain,
   onOpenSettings,
   onQuit,
@@ -92,7 +95,16 @@ export function PopoverQuickActions({
   return (
     <div className="shrink-0">
       {/* Quick actions row */}
-      <div className="grid grid-cols-3 gap-2 px-3 pb-2.5">
+      <div className="grid grid-cols-4 gap-1.5 px-3 pb-2.5">
+        <button
+          type="button"
+          onClick={onOpenLab}
+          className="popover-action-btn inline-flex h-[32px] items-center justify-center gap-1 rounded-[10px] px-1.5 text-[11.5px] font-medium text-foreground/90 outline-none transition-all duration-150 hover:bg-white/90 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring/60 dark:hover:bg-white/[0.14]"
+        >
+          <FlaskConical className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span className="truncate">{t('popover.quickTest')}</span>
+        </button>
+
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button

@@ -10,8 +10,18 @@ import {
 import type { ErrorKindFilter, KeyProvider } from '@/lib/ipc/types';
 import type { KeyListView, KeyProviderFilter } from '@/lib/keyListView';
 
-export type ScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
+export type ScreenId =
+  | 'dashboard'
+  | 'keys'
+  | 'lab'
+  | 'logs'
+  | 'usage'
+  | 'settings';
 export type UsageRangeId = '1h' | '24h' | '7d' | '30d';
+
+export type PendingLabAction =
+  | { kind: 'consumeClipboard' }
+  | { kind: 'pasteText'; text: string };
 
 export interface KeysFilterState {
   search: string;
@@ -74,6 +84,15 @@ interface WorkbenchContextValue {
   openLogsForModel: (model: string, provider?: KeyProviderFilter) => void;
   openLogsWithErrors: (errorKind?: ErrorKindFilter) => void;
 
+  // Endpoint Lab coordination (TopBar / Popover / CommandPalette -> Lab)
+  pendingLabAction: PendingLabAction | null;
+  setPendingLabAction: (action: PendingLabAction | null) => void;
+  openLabWithAction: (action: PendingLabAction) => void;
+  labHistoryOpen: boolean;
+  setLabHistoryOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  labResetNonce: number;
+  triggerLabReset: () => void;
+
   // Settings unsaved-changes guard
   registerDirtyGuard: (isDirtyFn: () => boolean) => () => void;
   unsavedPrompt: UnsavedNavPrompt | null;
@@ -113,6 +132,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [importDialogProvider, setImportDialogProvider] =
     useState<KeyProvider>('openRouter');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [pendingLabAction, setPendingLabAction] =
+    useState<PendingLabAction | null>(null);
+  const [labHistoryOpen, setLabHistoryOpen] = useState(false);
+  const [labResetNonce, setLabResetNonce] = useState(0);
 
   const dirtyGuardRef = useRef<(() => boolean) | null>(null);
   const [unsavedPrompt, setUnsavedPrompt] = useState<UnsavedNavPrompt | null>(
@@ -246,6 +269,19 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setUnsavedPrompt(null);
   }, []);
 
+  const openLabWithAction = useCallback(
+    (action: PendingLabAction) => {
+      navigateWithGuard('lab', () => {
+        setPendingLabAction(action);
+      });
+    },
+    [navigateWithGuard],
+  );
+
+  const triggerLabReset = useCallback(() => {
+    setLabResetNonce((n) => n + 1);
+  }, []);
+
   const value = useMemo<WorkbenchContextValue>(
     () => ({
       screen,
@@ -271,6 +307,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       openLogsForKey,
       openLogsForModel,
       openLogsWithErrors,
+      pendingLabAction,
+      setPendingLabAction,
+      openLabWithAction,
+      labHistoryOpen,
+      setLabHistoryOpen,
+      labResetNonce,
+      triggerLabReset,
       registerDirtyGuard,
       unsavedPrompt,
       dismissUnsavedPrompt,
@@ -293,6 +336,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       openLogsForKey,
       openLogsForModel,
       openLogsWithErrors,
+      pendingLabAction,
+      openLabWithAction,
+      labHistoryOpen,
+      labResetNonce,
+      triggerLabReset,
       registerDirtyGuard,
       unsavedPrompt,
       dismissUnsavedPrompt,

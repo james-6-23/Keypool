@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Zap } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import {
@@ -20,7 +21,15 @@ import {
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useTheme } from '@/hooks/useTheme';
 import { useSharedAvailableUpdateVersion } from '@/hooks/useUpdater';
-import { getIpc, isTauri, type KeyProvider } from '@/lib/ipc';
+import {
+  getIpc,
+  isTauri,
+  type AppScreenId,
+  type KeyProvider,
+  type TesterClipboardPeek,
+  type UiNavigateAction,
+} from '@/lib/ipc';
+import { useTranslation } from '@/lib/i18n';
 import { LiveFeedProvider, useLiveFeed } from '@/stores/LiveFeedProvider';
 import { PopoverActivity } from './PopoverActivity';
 import { PopoverHeader } from './PopoverHeader';
@@ -32,8 +41,11 @@ const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 function PopoverContent() {
   useIpcEventBridge();
   useLanguageSync();
+  const { t } = useTranslation();
   const [theme, toggleTheme] = useTheme();
   const [refreshTick, setRefreshTick] = useState(0);
+  const [clipboardPeek, setClipboardPeek] =
+    useState<TesterClipboardPeek | null>(null);
 
   const status = useServerStatus();
   const serverToggle = useServerToggle();
@@ -44,7 +56,14 @@ function PopoverContent() {
   const liveRequests = useLiveFeed();
   const availableUpdateVersion = useSharedAvailableUpdateVersion();
 
-  // Re-snapshot 24h metrics + recent logs whenever the popover becomes focused,
+  const peekClipboard = useCallback(() => {
+    void getIpc()
+      .testerPeekClipboard()
+      .then((peek) => setClipboardPeek(peek))
+      .catch(() => setClipboardPeek(null));
+  }, []);
+
+  // Re-snapshot 24h metrics + recent logs + clipboard peek whenever focused,
   // and clear any automatic WebKit first-control focus ring on open.
   useEffect(() => {
     const clearAutoFocus = () => {
@@ -56,13 +75,15 @@ function PopoverContent() {
       }
     };
     clearAutoFocus();
+    peekClipboard();
     const onFocus = () => {
       clearAutoFocus();
       setRefreshTick((n) => n + 1);
+      peekClipboard();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, []);
+  }, [peekClipboard]);
 
   const usageRange = useMemo(() => {
     void refreshTick;
@@ -83,12 +104,14 @@ function PopoverContent() {
   const claudeProbeModel = settings.data?.claudeProbeModel ?? '';
 
   const openMain = (
-    screen?: 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings',
+    screen?: AppScreenId,
     provider?: KeyProvider,
+    action?: UiNavigateAction | null,
   ) => {
     void getIpc().windowOpenMain({
       ...(screen ? { screen } : {}),
       ...(provider ? { provider } : {}),
+      ...(action !== undefined ? { action } : {}),
     });
   };
 
@@ -150,6 +173,25 @@ function PopoverContent() {
       />
 
       <main className="flex min-h-0 flex-1 flex-col gap-2.5 px-3 pb-2.5">
+        {clipboardPeek?.detected && clipboardPeek.host && (
+          <button
+            type="button"
+            onClick={() => openMain('lab', undefined, 'consumeClipboard')}
+            className="popover-action-btn flex shrink-0 items-center justify-between gap-2 rounded-[11px] border-primary/35 bg-primary/[0.09] px-2.5 py-1.5 text-left text-[11.5px] font-medium text-foreground outline-none transition-all duration-150 hover:bg-primary/[0.15] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring/60"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Zap className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+              <span className="truncate">
+                {t('popover.clipboardBanner', { host: clipboardPeek.host })}
+              </span>
+            </span>
+            <ArrowRight
+              className="h-3.5 w-3.5 shrink-0 text-primary"
+              aria-hidden
+            />
+          </button>
+        )}
+
         <PopoverPoolCards
           keys={keys}
           claudeProbeModel={claudeProbeModel}
@@ -185,6 +227,7 @@ function PopoverContent() {
             'all',
           )
         }
+        onOpenLab={() => openMain('lab')}
         onOpenMain={() => openMain('dashboard')}
         onOpenSettings={() => openMain('settings')}
         onQuit={quitApp}

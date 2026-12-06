@@ -119,4 +119,31 @@ describe('App workbench shell', () => {
       await screen.findByRole('heading', { name: 'Logs' }),
     ).toBeInTheDocument();
   });
+
+  it('navigates to Endpoint Lab via ⌘T and supports direct URL+Key paste in ⌘K', async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole('heading', { name: 'Dashboard' });
+    await user.keyboard('{Meta>}t{/Meta}');
+    expect(
+      await screen.findByRole('heading', { name: 'Endpoint Lab' }),
+    ).toBeInTheDocument();
+
+    // Open Command Palette and paste URL + Key directly
+    await user.keyboard('{Meta>}k{/Meta}');
+    const input = await screen.findByPlaceholderText(
+      /Type a command, screen, client config/i,
+    );
+    await user.type(
+      input,
+      'https://jojocode.com/v1 sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+    );
+    expect(
+      await screen.findByText(/Test jojocode\.com now/i),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByText('gpt-6-astra')).toBeInTheDocument();
+  });
 });

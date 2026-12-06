@@ -3077,9 +3077,11 @@ dependencies = [
  "anyhow",
  "clap",
  "orp-core",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

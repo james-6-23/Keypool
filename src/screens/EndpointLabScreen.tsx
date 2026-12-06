@@ -1,0 +1,949 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Sparkles } from 'lucide-react';
+import { toast } from 'sonner';
+import { useAddKeys } from '@/hooks/useIpc';
+import { getIpc } from '@/lib/ipc';
+import type {
+  DetectedEndpoint,
+  EndpointAuth,
+  EndpointPresetSummary,
+  KeyProvider,
+  Language,
+  ParsedEndpointInput,
+  ProbeModelResult,
+  ProbeProfile,
+  ProbeRunSummary,
+  ProtocolKind,
+  TesterClipboardPeek,
+} from '@/lib/ipc/types';
+import { useTranslation } from '@/lib/i18n';
+import {
+  buildClientSnippet,
+  type ClientSnippetTarget,
+} from '@/lib/tester/clientSnippets';
+import {
+  extractHost,
+  maskApiKey,
+  parseEndpointInput,
+} from '@/lib/tester/parser';
+import {
+  buildCopyReportPayload,
+  type ReportFormat,
+} from '@/lib/tester/report';
+import { useWorkbench } from '@/stores/workbenchStore';
+import { LabActionBar } from '@/features/endpoint-lab/LabActionBar';
+import { LabHistoryRail } from '@/features/endpoint-lab/LabHistoryRail';
+import { ModelInspectorDrawer } from '@/features/endpoint-lab/ModelInspectorDrawer';
+import { ModelList } from '@/features/endpoint-lab/ModelList';
+import { OmniPasteBar } from '@/features/endpoint-lab/OmniPasteBar';
+import { ProtocolStrip } from '@/features/endpoint-lab/ProtocolStrip';
+import type {
+  DeepProbeCapability,
+  ProtocolSelection,
+} from '@/features/endpoint-lab/types';
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+function currentLanguage(lng: string): Language {
+  return lng === 'zh-CN' || lng.startsWith('zh') ? 'zh-CN' : 'en';
+}
+
+function detectKeypoolImportProvider(
+  baseUrl: string,
+  apiKey: string,
+): KeyProvider | null {
+  const key = apiKey.trim();
+  if (!key) return null;
+  const lowerUrl = baseUrl.toLowerCase();
+  if (lowerUrl.includes('openrouter.ai') || key.startsWith('sk-or-v1-')) {
+    return 'openRouter';
+  }
+  if (lowerUrl.includes('api.deepseek.com') && key.startsWith('sk-')) {
+    return 'deepSeek';
+  }
+  return null;
+}
+
+export function EndpointLabScreen() {
+  const { t, i18n } = useTranslation();
+  const wb = useWorkbench();
+  const addKeys = useAddKeys();
+  const lang = currentLanguage(i18n.language);
+
+  // Clipboard peek
+  const [clipboardPeek, setClipboardPeek] =
+    useState<TesterClipboardPeek | null>(null);
+  const [clipboardDismissed, setClipboardDismissed] = useState(false);
+
+  // Endpoint session state
+  const [baseUrl, setBaseUrl] = useState('');
+  const [rawUrlMode, setRawUrlMode] = useState(false);
+  const [apiKeys, setApiKeys] = useState<string[]>([]);
+  const [activeKeyIndex, setActiveKeyIndex] = useState(0);
+  const [vendorHint, setVendorHint] = useState<string | null>(null);
+  const [candidateModels, setCandidateModels] = useState<string[]>([]);
+
+  // Preset-backed auth state (plaintext stays in Rust SQLite)
+  const [presetId, setPresetId] = useState<string | null>(null);
+  const [presetLabel, setPresetLabel] = useState<string | null>(null);
+  const [presetKeyMasked, setPresetKeyMasked] = useState<string | null>(null);
+
+  // Detection & model probe state
+  const [detecting, setDetecting] = useState(false);
+  const [detected, setDetected] = useState<DetectedEndpoint | null>(null);
+  const [protocolSelection, setProtocolSelection] =
+    useState<ProtocolSelection>('auto');
+
+  const [profile, setProfile] = useState<ProbeProfile>('identity');
+  const [deepCapabilities, setDeepCapabilities] = useState<
+    DeepProbeCapability[]
+  >(['vision', 'tools', 'reasoning', 'structuredOutput']);
+  const [customPrompt, setCustomPrompt] = useState('');
+  const [concurrency, setConcurrency] = useState(3);
+  const [autoTestTop3, setAutoTestTop3] = useState(false);
+
+  const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set());
+  const [results, setResults] = useState<Record<string, ProbeModelResult>>({});
+  const [testedOrder, setTestedOrder] = useState<string[]>([]);
+  const [runningModels, setRunningModels] = useState<Set<string>>(new Set());
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [probeProgress, setProbeProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+
+  // Report options
+  const [reportFormat, setReportFormat] = useState<ReportFormat>('telegram');
+  const [includeFullKey, setIncludeFullKey] = useState(false);
+  const [testedOnly, setTestedOnly] = useState(false);
+
+  // Inspector drawer
+  const [inspectedModelId, setInspectedModelId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'playground' | 'inspect'>(
+    'playground',
+  );
+
+  // Presets & History rail data
+  const [presets, setPresets] = useState<EndpointPresetSummary[]>([]);
+  const [history, setHistory] = useState<ProbeRunSummary[]>([]);
+  const [savingPreset, setSavingPreset] = useState(false);
+
+  const activeRunIdRef = useRef<string | null>(null);
+  const lastResetNonceRef = useRef(wb.labResetNonce);
+
+  const activeKey = apiKeys[activeKeyIndex] ?? '';
+  const effectiveProtocol: ProtocolKind =
+    protocolSelection === 'auto'
+      ? (detected?.preferredProtocol ?? 'openaiChat')
+      : protocolSelection;
+
+  const buildAuth = useCallback(
+    (
+      overrideKey?: string,
+      overridePresetId?: string | null,
+    ): EndpointAuth => {
+      const k = (overrideKey ?? activeKey).trim();
+      if (k) return { kind: 'ephemeral', apiKey: k };
+      if (overridePresetId !== undefined) {
+        return overridePresetId !== null
+          ? { kind: 'preset', presetId: overridePresetId }
+          : { kind: 'none' };
+      }
+      if (presetId !== null && presetKeyMasked !== null) {
+        return { kind: 'preset', presetId };
+      }
+      return { kind: 'none' };
+    },
+    [activeKey, presetId, presetKeyMasked],
+  );
+
+  const refreshSavedLists = useCallback(async () => {
+    try {
+      const ipc = getIpc();
+      const [presetList, historyList] = await Promise.all([
+        ipc.testerPresetsList(),
+        ipc.testerHistoryList({ limit: 30 }),
+      ]);
+      setPresets(presetList);
+      setHistory(historyList);
+    } catch {
+      /* ignore transient fetch failures */
+    }
+  }, []);
+
+  const refreshClipboardPeek = useCallback(async () => {
+    try {
+      const peek = await getIpc().testerPeekClipboard();
+      setClipboardPeek(peek);
+      if (peek.detected) {
+        setClipboardDismissed(false);
+      }
+    } catch {
+      /* clipboard may be unavailable */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshClipboardPeek();
+    void refreshSavedLists();
+    const onFocus = () => {
+      void refreshClipboardPeek();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshClipboardPeek, refreshSavedLists]);
+
+  // Subscribe to streaming probe progress events
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void getIpc()
+      .listen('tester:probe-progress', (ev) => {
+        if (
+          activeRunIdRef.current !== null &&
+          ev.runId !== activeRunIdRef.current
+        ) {
+          return;
+        }
+        if (activeRunIdRef.current === null) {
+          activeRunIdRef.current = ev.runId;
+          setActiveRunId(ev.runId);
+        }
+        setProbeProgress({ completed: ev.completed, total: ev.total });
+        if (ev.phase === 'running') {
+          setRunningModels((prev) => {
+            const next = new Set(prev);
+            next.add(ev.modelId);
+            return next;
+          });
+        } else {
+          setRunningModels((prev) => {
+            const next = new Set(prev);
+            next.delete(ev.modelId);
+            return next;
+          });
+          if (ev.result) {
+            const res = ev.result;
+            setResults((prev) => ({ ...prev, [res.modelId]: res }));
+            setTestedOrder((prev) =>
+              prev.includes(res.modelId) ? prev : [...prev, res.modelId],
+            );
+          }
+        }
+      })
+      .then((un) => {
+        if (cancelled) un();
+        else unlisten = un;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Reset session when TopBar "New Session" is clicked
+  useEffect(() => {
+    if (wb.labResetNonce === lastResetNonceRef.current) return;
+    lastResetNonceRef.current = wb.labResetNonce;
+    if (activeRunIdRef.current) {
+      void getIpc().testerCancelProbe({ runId: activeRunIdRef.current });
+      activeRunIdRef.current = null;
+    }
+    setActiveRunId(null);
+    setBaseUrl('');
+    setRawUrlMode(false);
+    setApiKeys([]);
+    setActiveKeyIndex(0);
+    setVendorHint(null);
+    setCandidateModels([]);
+    setPresetId(null);
+    setPresetLabel(null);
+    setPresetKeyMasked(null);
+    setDetected(null);
+    setProtocolSelection('auto');
+    setSelectedModels(new Set());
+    setResults({});
+    setTestedOrder([]);
+    setRunningModels(new Set());
+    setProbeProgress(null);
+    setInspectedModelId(null);
+  }, [wb.labResetNonce]);
+
+  const runProbeForModels = useCallback(
+    async (
+      modelIds: string[],
+      overrides?: {
+        baseUrl?: string;
+        rawUrlMode?: boolean;
+        auth?: EndpointAuth;
+        protocol?: ProtocolKind;
+        presetId?: string | null;
+        vendorHint?: string | null;
+      },
+    ) => {
+      if (modelIds.length === 0) return;
+      const targetUrl = (overrides?.baseUrl ?? baseUrl).trim();
+      if (!targetUrl) return;
+      const targetRaw = overrides?.rawUrlMode ?? rawUrlMode;
+      const targetAuth = overrides?.auth ?? buildAuth();
+      const targetProtocol = overrides?.protocol ?? effectiveProtocol;
+      const targetPresetId =
+        overrides?.presetId !== undefined ? overrides.presetId : presetId;
+      const targetVendor =
+        overrides?.vendorHint !== undefined ? overrides.vendorHint : vendorHint;
+
+      activeRunIdRef.current = null;
+      setProbeProgress({ completed: 0, total: modelIds.length });
+      setRunningModels(new Set(modelIds));
+
+      try {
+        const out = await getIpc().testerProbeModels({
+          baseUrl: targetUrl,
+          rawUrlMode: targetRaw,
+          auth: targetAuth,
+          protocol: targetProtocol,
+          models: modelIds,
+          profile,
+          customPrompt:
+            profile === 'custom' && customPrompt.trim()
+              ? customPrompt.trim()
+              : null,
+          concurrency,
+          language: lang,
+          activeCapabilities: profile === 'deep' ? deepCapabilities : [],
+          presetId: targetPresetId,
+          vendorHint: targetVendor,
+          saveHistory: true,
+        });
+        const merged: Record<string, ProbeModelResult> = {};
+        for (const r of out.results) {
+          merged[r.modelId] = r;
+        }
+        setResults((prev) => ({ ...prev, ...merged }));
+        setTestedOrder((prev) => {
+          const next = [...prev];
+          for (const r of out.results) {
+            if (!next.includes(r.modelId)) next.push(r.modelId);
+          }
+          return next;
+        });
+        if (out.historyId) {
+          void refreshSavedLists();
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        activeRunIdRef.current = null;
+        setActiveRunId(null);
+        setRunningModels(new Set());
+        setProbeProgress(null);
+      }
+    },
+    [
+      baseUrl,
+      rawUrlMode,
+      buildAuth,
+      effectiveProtocol,
+      presetId,
+      vendorHint,
+      profile,
+      customPrompt,
+      concurrency,
+      lang,
+      deepCapabilities,
+      refreshSavedLists,
+    ],
+  );
+
+  const runDetect = useCallback(
+    async (opts: {
+      baseUrl: string;
+      rawUrlMode: boolean;
+      auth: EndpointAuth;
+      protocolHint: ProtocolKind | null;
+      vendorHint: string | null;
+      candidateModels: string[];
+      presetId?: string | null;
+      triggerAutoTest?: boolean;
+    }) => {
+      const trimmedUrl = opts.baseUrl.trim();
+      if (!trimmedUrl) return;
+      setDetecting(true);
+      setResults({});
+      setTestedOrder([]);
+      try {
+        const res = await getIpc().testerDetectEndpoint({
+          baseUrl: trimmedUrl,
+          rawUrlMode: opts.rawUrlMode,
+          auth: opts.auth,
+          protocolHint: opts.protocolHint,
+          vendorHint: opts.vendorHint,
+          candidateModels: opts.candidateModels,
+        });
+        setDetected(res);
+        setBaseUrl(res.normalizedBaseUrl);
+        setRawUrlMode(res.rawUrlMode);
+        setVendorHint(res.vendorHint ?? opts.vendorHint);
+        const defaultSelected = res.models
+          .filter((m) => !m.skipBatchByDefault)
+          .slice(0, 3)
+          .map((m) => m.id);
+        setSelectedModels(new Set(defaultSelected));
+
+        if (opts.triggerAutoTest && defaultSelected.length > 0) {
+          void runProbeForModels(defaultSelected, {
+            baseUrl: res.normalizedBaseUrl,
+            rawUrlMode: res.rawUrlMode,
+            auth: opts.auth,
+            protocol:
+              opts.protocolHint ?? res.preferredProtocol,
+            presetId: opts.presetId ?? null,
+            vendorHint: res.vendorHint ?? opts.vendorHint,
+          });
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDetecting(false);
+      }
+    },
+    [runProbeForModels],
+  );
+
+  const applyParsedInput = useCallback(
+    (parsed: ParsedEndpointInput) => {
+      if (!parsed.baseUrl) {
+        toast.error(t('lab.paste.noUrlDetected'));
+        return;
+      }
+      setBaseUrl(parsed.baseUrl);
+      setRawUrlMode(parsed.rawUrlMode);
+      setApiKeys(parsed.apiKeys);
+      setActiveKeyIndex(0);
+      setVendorHint(parsed.vendorHint);
+      setCandidateModels(parsed.candidateModels);
+      setPresetId(null);
+      setPresetLabel(null);
+      setPresetKeyMasked(null);
+      setProtocolSelection(parsed.protocolHint ?? 'auto');
+
+      const auth: EndpointAuth = parsed.apiKeys[0]
+        ? { kind: 'ephemeral', apiKey: parsed.apiKeys[0] }
+        : { kind: 'none' };
+
+      void runDetect({
+        baseUrl: parsed.baseUrl,
+        rawUrlMode: parsed.rawUrlMode,
+        auth,
+        protocolHint: parsed.protocolHint,
+        vendorHint: parsed.vendorHint,
+        candidateModels: parsed.candidateModels,
+        presetId: null,
+        triggerAutoTest: autoTestTop3,
+      });
+    },
+    [autoTestTop3, runDetect, t],
+  );
+
+  const handlePasteRawText = useCallback(
+    (raw: string) => {
+      const parsed = parseEndpointInput(raw);
+      applyParsedInput(parsed);
+    },
+    [applyParsedInput],
+  );
+
+  const handleConsumeClipboard = useCallback(async () => {
+    try {
+      const parsed = await getIpc().testerConsumeClipboard();
+      setClipboardDismissed(true);
+      setClipboardPeek(null);
+      if (!parsed || !parsed.baseUrl) {
+        toast.info(t('lab.clipboard.empty'));
+        return;
+      }
+      applyParsedInput(parsed);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }, [applyParsedInput, t]);
+
+  // Process handoff actions from Popover / ⌘⇧V / ⌘K direct paste
+  useEffect(() => {
+    const action = wb.pendingLabAction;
+    if (!action) return;
+    wb.setPendingLabAction(null);
+    if (action.kind === 'consumeClipboard') {
+      void handleConsumeClipboard();
+    } else if (action.kind === 'pasteText') {
+      handlePasteRawText(action.text);
+    }
+  }, [wb, handleConsumeClipboard, handlePasteRawText]);
+
+  // Document-level paste listener when Endpoint Lab is active and focus is NOT in an input
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text');
+      if (!text || !text.trim()) return;
+      const parsed = parseEndpointInput(text);
+      if (parsed.baseUrl) {
+        e.preventDefault();
+        applyParsedInput(parsed);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [applyParsedInput]);
+
+  const handleManualDetect = () => {
+    void runDetect({
+      baseUrl,
+      rawUrlMode,
+      auth: buildAuth(),
+      protocolHint: protocolSelection === 'auto' ? null : protocolSelection,
+      vendorHint,
+      candidateModels,
+      presetId,
+      triggerAutoTest: false,
+    });
+  };
+
+  const handleCancelProbe = () => {
+    const runId = activeRunIdRef.current ?? activeRunId;
+    if (runId) {
+      void getIpc().testerCancelProbe({ runId });
+    }
+  };
+
+  const handleRetryWithProtocol = (modelId: string, nextProto: ProtocolKind) => {
+    setProtocolSelection(nextProto);
+    void runProbeForModels([modelId], { protocol: nextProto });
+  };
+
+  const handleLoadPreset = (preset: EndpointPresetSummary) => {
+    setBaseUrl(preset.baseUrl);
+    setRawUrlMode(preset.rawUrlMode);
+    setApiKeys([]);
+    setActiveKeyIndex(0);
+    setVendorHint(preset.vendorHint);
+    setCandidateModels([]);
+    setPresetId(preset.id);
+    setPresetLabel(preset.label);
+    setPresetKeyMasked(preset.keyMasked);
+    setProtocolSelection(preset.protocolHint ?? 'auto');
+
+    const auth: EndpointAuth = preset.hasKey
+      ? { kind: 'preset', presetId: preset.id }
+      : { kind: 'none' };
+
+    void runDetect({
+      baseUrl: preset.baseUrl,
+      rawUrlMode: preset.rawUrlMode,
+      auth,
+      protocolHint: preset.protocolHint,
+      vendorHint: preset.vendorHint,
+      candidateModels: [],
+      presetId: preset.id,
+      triggerAutoTest: false,
+    });
+  };
+
+  const handleLoadHistoryRun = (run: ProbeRunSummary) => {
+    const linkedPreset = run.presetId
+      ? presets.find((p) => p.id === run.presetId) ?? null
+      : null;
+    if (linkedPreset) {
+      handleLoadPreset(linkedPreset);
+      return;
+    }
+    setBaseUrl(run.baseUrl);
+    setRawUrlMode(false);
+    setApiKeys([]);
+    setActiveKeyIndex(0);
+    setVendorHint(run.vendorHint);
+    setCandidateModels([]);
+    setPresetId(null);
+    setPresetLabel(null);
+    setPresetKeyMasked(null);
+    setProtocolSelection(run.protocol);
+    void runDetect({
+      baseUrl: run.baseUrl,
+      rawUrlMode: false,
+      auth: { kind: 'none' },
+      protocolHint: run.protocol,
+      vendorHint: run.vendorHint,
+      candidateModels: [],
+      presetId: null,
+      triggerAutoTest: false,
+    });
+  };
+
+  const handleSavePreset = async (label: string) => {
+    if (!baseUrl.trim()) return;
+    setSavingPreset(true);
+    try {
+      const saved = await getIpc().testerPresetsSave({
+        id: presetId,
+        label,
+        baseUrl: baseUrl.trim(),
+        rawUrlMode,
+        protocolHint:
+          protocolSelection === 'auto' ? effectiveProtocol : protocolSelection,
+        vendorHint,
+        auth: buildAuth(),
+      });
+      setPresetId(saved.id);
+      setPresetLabel(saved.label);
+      setPresetKeyMasked(saved.keyMasked);
+      toast.success(t('lab.toast.presetSaved', { label: saved.label }));
+      void refreshSavedLists();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleRenamePreset = async (
+    preset: EndpointPresetSummary,
+    nextLabel: string,
+  ) => {
+    try {
+      await getIpc().testerPresetsSave({
+        id: preset.id,
+        label: nextLabel,
+        baseUrl: preset.baseUrl,
+        rawUrlMode: preset.rawUrlMode,
+        protocolHint: preset.protocolHint,
+        vendorHint: preset.vendorHint,
+        auth: preset.hasKey
+          ? { kind: 'preset', presetId: preset.id }
+          : { kind: 'none' },
+      });
+      if (presetId === preset.id) {
+        setPresetLabel(nextLabel);
+      }
+      toast.success(t('lab.toast.presetRenamed'));
+      void refreshSavedLists();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeletePreset = async (id: string) => {
+    try {
+      await getIpc().testerPresetsDelete({ id });
+      if (presetId === id) {
+        setPresetId(null);
+        setPresetLabel(null);
+        setPresetKeyMasked(null);
+      }
+      toast.success(t('lab.toast.presetDeleted'));
+      void refreshSavedLists();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteHistoryRun = async (id: string) => {
+    try {
+      await getIpc().testerHistoryDelete({ id });
+      void refreshSavedLists();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCopyReport = async () => {
+    if (!detected) return;
+    const keyMaskedDisplay = activeKey.trim()
+      ? maskApiKey(activeKey.trim())
+      : presetKeyMasked;
+    const { reportMasked, reportTemplateWithKeyPlaceholder } =
+      buildCopyReportPayload({
+        format: reportFormat,
+        testedOnly,
+        keyMasked: keyMaskedDisplay,
+        ephemeralApiKey: activeKey.trim() || null,
+        vendorHint: vendorHint ?? detected.vendorHint,
+        baseUrl: baseUrl || detected.normalizedBaseUrl,
+        protocol: effectiveProtocol,
+        models: detected.models,
+        results,
+        testedOrder,
+        language: lang,
+      });
+
+    try {
+      await getIpc().testerCopyReport({
+        reportMasked,
+        reportTemplateWithKeyPlaceholder,
+        includeFullKey,
+        auth: buildAuth(),
+      });
+      toast.success(
+        includeFullKey
+          ? t('lab.toast.reportCopiedFull')
+          : t('lab.toast.reportCopiedMasked'),
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCopyClientConfig = (target: ClientSnippetTarget) => {
+    const firstModel =
+      testedOrder[0] ??
+      [...selectedModels][0] ??
+      detected?.models[0]?.id ??
+      'gpt-5';
+    const snippet = buildClientSnippet(target, {
+      baseUrl: baseUrl || detected?.normalizedBaseUrl || '',
+      rawUrlMode,
+      protocol: effectiveProtocol,
+      apiKey: activeKey.trim() || null,
+      keyMasked: presetKeyMasked,
+      modelId: firstModel,
+      vendorHint,
+      includeSecret: Boolean(activeKey.trim()),
+    });
+    void navigator.clipboard
+      ?.writeText(snippet)
+      .then(() => toast.success(t('lab.toast.configCopied')))
+      .catch(() => toast.error(t('keys.toast.copyFailed')));
+  };
+
+  const importableProvider = useMemo(
+    () => detectKeypoolImportProvider(baseUrl, activeKey),
+    [baseUrl, activeKey],
+  );
+
+  const handleImportToKeypool = (provider: KeyProvider) => {
+    const raw = activeKey.trim();
+    if (!raw) return;
+    addKeys.mutate(
+      { raw, provider },
+      {
+        onSuccess: (res) => {
+          if (res.added.length > 0) {
+            toast.success(
+              t('lab.toast.importedToKeypool', {
+                count: res.added.length,
+                provider: t(`providers.${provider}`),
+              }),
+            );
+          } else if (res.duplicatesExisting > 0) {
+            toast.info(t('lab.toast.alreadyInKeypool'));
+          } else {
+            toast.warning(t('import.toast.none'));
+          }
+        },
+        onError: (err) => toast.error(err.message),
+      },
+    );
+  };
+
+  const hasSession = Boolean(baseUrl.trim() || detected);
+  const models = detected?.models ?? [];
+  const passedCount = Object.values(results).filter(
+    (r) => r.status === 'passed',
+  ).length;
+  const failedCount = Object.values(results).filter(
+    (r) => r.status === 'failed',
+  ).length;
+  const isProbing = runningModels.size > 0 || probeProgress !== null;
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="mx-auto flex min-h-0 w-full max-w-[74rem] flex-1 flex-col gap-3 px-5 pb-4 pt-3">
+        <OmniPasteBar
+          clipboardPeek={clipboardPeek}
+          clipboardDismissed={clipboardDismissed}
+          onDismissClipboard={() => setClipboardDismissed(true)}
+          onConsumeClipboard={() => void handleConsumeClipboard()}
+          hasSession={hasSession}
+          baseUrl={baseUrl}
+          onBaseUrlChange={setBaseUrl}
+          rawUrlMode={rawUrlMode}
+          onRawUrlModeChange={setRawUrlMode}
+          apiKeys={apiKeys}
+          activeKeyIndex={activeKeyIndex}
+          onActiveKeyIndexChange={setActiveKeyIndex}
+          onActiveKeyEdit={(val) => {
+            setApiKeys((prev) => {
+              if (prev.length === 0) return [val];
+              const next = [...prev];
+              next[activeKeyIndex] = val;
+              return next;
+            });
+          }}
+          presetId={presetId}
+          presetLabel={presetLabel}
+          presetKeyMasked={presetKeyMasked}
+          onClearPresetKey={() => {
+            setPresetKeyMasked(null);
+            setApiKeys(['']);
+            setActiveKeyIndex(0);
+          }}
+          vendorHint={vendorHint}
+          balance={detected?.balance ?? null}
+          warnings={detected?.warnings ?? []}
+          autoTestTop3={autoTestTop3}
+          onAutoTestTop3Change={setAutoTestTop3}
+          detecting={detecting}
+          onPasteRawText={handlePasteRawText}
+          onDetect={handleManualDetect}
+        />
+
+        {detecting && !detected ? (
+          <div className="panel flex flex-1 flex-col items-center justify-center gap-2.5 text-[12.5px] text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            <span>{t('lab.detecting')}</span>
+          </div>
+        ) : detected ? (
+          <>
+            <ProtocolStrip
+              selected={protocolSelection}
+              effectiveProtocol={effectiveProtocol}
+              detections={detected.protocols}
+              onSelect={setProtocolSelection}
+            />
+
+            <ModelList
+              models={models}
+              results={results}
+              runningModels={runningModels}
+              selectedModels={selectedModels}
+              onToggleModel={(id) =>
+                setSelectedModels((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onSelectModels={(ids) => setSelectedModels(new Set(ids))}
+              profile={profile}
+              onProfileChange={setProfile}
+              deepCapabilities={deepCapabilities}
+              onToggleDeepCapability={(cap) =>
+                setDeepCapabilities((prev) =>
+                  prev.includes(cap)
+                    ? prev.filter((c) => c !== cap)
+                    : [...prev, cap],
+                )
+              }
+              customPrompt={customPrompt}
+              onCustomPromptChange={setCustomPrompt}
+              concurrency={concurrency}
+              onConcurrencyChange={setConcurrency}
+              isProbing={isProbing}
+              progress={probeProgress}
+              onRunSelected={() =>
+                void runProbeForModels([...selectedModels])
+              }
+              onRunSingle={(id) => void runProbeForModels([id])}
+              onRetryWithProtocol={handleRetryWithProtocol}
+              onCancelProbe={handleCancelProbe}
+              onInspectModel={(id, tab) => {
+                setInspectedModelId(id);
+                setInspectorTab(tab);
+              }}
+            />
+
+            <LabActionBar
+              passedCount={passedCount}
+              failedCount={failedCount}
+              totalModels={models.length}
+              reportFormat={reportFormat}
+              onReportFormatChange={setReportFormat}
+              includeFullKey={includeFullKey}
+              onIncludeFullKeyChange={setIncludeFullKey}
+              testedOnly={testedOnly}
+              onTestedOnlyChange={setTestedOnly}
+              onCopyReport={() => void handleCopyReport()}
+              defaultPresetLabel={
+                presetLabel ||
+                vendorHint ||
+                extractHost(baseUrl) ||
+                t('lab.vendorCustom')
+              }
+              savingPreset={savingPreset}
+              onSavePreset={(label) => void handleSavePreset(label)}
+              onCopyClientConfig={handleCopyClientConfig}
+              importableProvider={importableProvider}
+              importingToPool={addKeys.isPending}
+              onImportToKeypool={handleImportToKeypool}
+            />
+          </>
+        ) : (
+          <div className="panel flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <Sparkles className="h-5 w-5" aria-hidden />
+            </span>
+            <div className="max-w-md space-y-1">
+              <h3 className="text-[13.5px] font-semibold tracking-tight text-foreground">
+                {t('lab.empty.title')}
+              </h3>
+              <p className="text-[12px] leading-relaxed text-muted-foreground">
+                {t('lab.empty.desc')}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="code-chip">OpenAI Chat</span>
+              <span className="code-chip">Responses</span>
+              <span className="code-chip">Anthropic Messages</span>
+              <span className="code-chip">Gemini Native</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ModelInspectorDrawer
+        open={inspectedModelId !== null}
+        onOpenChange={(open) => {
+          if (!open) setInspectedModelId(null);
+        }}
+        modelId={inspectedModelId}
+        initialTab={inspectorTab}
+        baseUrl={baseUrl || detected?.normalizedBaseUrl || ''}
+        rawUrlMode={rawUrlMode}
+        protocol={effectiveProtocol}
+        auth={buildAuth()}
+        ephemeralApiKey={activeKey.trim() || null}
+        keyMasked={
+          activeKey.trim() ? maskApiKey(activeKey.trim()) : presetKeyMasked
+        }
+        probeResult={
+          inspectedModelId ? (results[inspectedModelId] ?? null) : null
+        }
+      />
+
+      <LabHistoryRail
+        open={wb.labHistoryOpen}
+        onOpenChange={wb.setLabHistoryOpen}
+        presets={presets}
+        history={history}
+        onLoadPreset={handleLoadPreset}
+        onRenamePreset={(preset, nextLabel) =>
+          void handleRenamePreset(preset, nextLabel)
+        }
+        onDeletePreset={(id) => void handleDeletePreset(id)}
+        onLoadHistoryRun={handleLoadHistoryRun}
+        onDeleteHistoryRun={(id) => void handleDeleteHistoryRun(id)}
+      />
+    </div>
+  );
+}

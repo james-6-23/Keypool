@@ -3,6 +3,7 @@
     "nav": {
       "dashboard": "Dashboard",
       "keys": "Keys",
+      "lab": "Endpoint Lab",
       "logs": "Logs",
       "usage": "Usage",
       "settings": "Settings"
@@ -24,7 +25,7 @@
     "proxyRunningPort": "Running · :{{port}}",
     "proxyStoppedPort": "Stopped · :{{port}}",
     "proxyErrorPort": "Error · :{{port}}",
-    "tagline": "Local key-pool router",
+    "tagline": "Endpoint Lab & key-pool proxy",
     "section": {
       "workspace": "Workspace",
       "system": "System"
@@ -857,10 +858,13 @@
       "trigger": "Search commands or keys…",
       "placeholder": "Type a command, screen, client config, or key label/mask…",
       "empty": "No matching commands or keys",
+      "groupQuickTest": "Detected Endpoint · Quick Test",
       "groupNav": "Navigation & Scope",
       "groupActions": "Quick Actions",
       "groupConnect": "Copy Client Config",
       "groupKeys": "Jump to Key",
+      "quickTestClipboard": "Quick Test from Clipboard",
+      "quickTestDirect": "Test {{host}} now",
       "startProxy": "Start local proxy",
       "stopProxy": "Stop local proxy",
       "importKeys": "Bulk import keys",
@@ -941,6 +945,8 @@
     "streaming": "Streaming…",
     "copyEnv": "Copy env",
     "copied": "Copied",
+    "quickTest": "Lab",
+    "clipboardBanner": "Quick test clipboard · {{host}}",
     "probeAll": "Probe",
     "refreshCredits": "Credits",
     "openMain": "Open Keypool",
@@ -971,5 +977,192 @@
     "upToDateToast": "Keypool v{{version}} is up to date",
     "checkFailed": "Could not check for updates",
     "installFailed": "Update failed"
+  },
+  "lab": {
+    "topbar": {
+      "subtitle": "Paste & verify any AI endpoint across 4 protocols in seconds",
+      "history": "Presets & History",
+      "newSession": "New Session"
+    },
+    "clipboard": {
+      "bannerAria": "Clipboard endpoint detected",
+      "banner": "Clipboard endpoint detected · {{host}} ({{count}} key)",
+      "quickTest": "Quick Test",
+      "empty": "No valid endpoint URL found in clipboard"
+    },
+    "paste": {
+      "title": "Paste any endpoint snippet for zero-cost detection",
+      "subtitle": "Supports Telegram/chat text (stitches wrapped keys), cURL, .env, or Cherry Studio # raw URLs.",
+      "placeholder": "Paste chat snippet, URL + Key, cURL, or .env… ⌘V",
+      "autoTestTop3": "Auto-test top 3 after paste",
+      "zeroCostNote": "Zero token spend by default (models & protocol only)",
+      "parseAndDetect": "Parse & Detect",
+      "shortcutHint": "Press ⌘V anywhere to paste a new endpoint",
+      "noUrlDetected": "No valid http(s):// endpoint URL detected"
+    },
+    "vendorCustom": "Custom Endpoint",
+    "endpoint": {
+      "baseUrlAria": "Endpoint Base URL",
+      "rawUrlToggle": "Toggle # raw URL mode",
+      "rawUrlHelp": "Cherry Studio # raw URL mode: disables automatic /v1 & path normalization",
+      "rawUrlActive": "# Raw URL active",
+      "apiKeyAria": "API Key",
+      "apiKeyOptional": "API Key (optional for local servers)",
+      "revealKey": "Reveal key",
+      "hideKey": "Hide key",
+      "overrideKey": "Override",
+      "switchKeyHint": "Click to switch to the next extracted key",
+      "balanceSource": "Balance source: {{source}}",
+      "detect": "Detect",
+      "pasteNew": "Paste new"
+    },
+    "detecting": "Detecting protocols, fetching models & balance…",
+    "empty": {
+      "title": "Drop in any temporary API URL & Key",
+      "desc": "Verify relays without polluting your chat apps. Instantly parses wrapped keys, detects protocols & capabilities, and copies clean Telegram or Markdown reports."
+    },
+    "protocol": {
+      "aria": "Endpoint protocol",
+      "auto": "Auto",
+      "openaiChat": "OpenAI Chat",
+      "openaiResponses": "Responses",
+      "anthropicMessages": "Claude",
+      "geminiNative": "Gemini",
+      "status": {
+        "verified": "Verified",
+        "partial": "Partial",
+        "unsupported": "Unsupported",
+        "untested": "Untested"
+      }
+    },
+    "profile": {
+      "aria": "Probe profile",
+      "identity": "Identity",
+      "ping": "Ping",
+      "deep": "Deep Probes",
+      "custom": "Custom",
+      "customPlaceholder": "Enter custom test prompt…"
+    },
+    "capabilities": {
+      "vision": "Vision",
+      "tools": "Tools",
+      "reasoning": "Reasoning",
+      "structuredOutput": "JSON",
+      "files": "Files",
+      "webSearch": "Web",
+      "embedding": "Embed",
+      "rerank": "Rerank",
+      "imageGen": "Image",
+      "source": {
+        "metadata": "Declared by upstream metadata",
+        "inferred": "Inferred from model ID",
+        "verified": "Verified via active micro-probe",
+        "failed": "Failed active micro-probe"
+      }
+    },
+    "filters": {
+      "all": "All",
+      "passed": "Passed",
+      "failed": "Failed",
+      "vision": "Vision",
+      "tools": "Tools",
+      "reasoning": "Reasoning",
+      "files": "Files",
+      "untested": "Untested"
+    },
+    "models": {
+      "searchPlaceholder": "Filter models…",
+      "concurrency": "Concurrency",
+      "testSelected": "Test Selected ({{count}})",
+      "stop": "Stop",
+      "selectTop5": "Top 5",
+      "selectFiltered": "Select Filtered",
+      "emptyFiltered": "No models match the current filter",
+      "selectModelAria": "Select model {{model}}",
+      "clickToCopy": "Click to copy model ID",
+      "copiedId": "Copied model ID: {{model}}",
+      "skippedBatch": "Skipped by default",
+      "probing": "Probing…",
+      "passed": "Passed",
+      "failed": "Failed",
+      "untested": "Untested",
+      "returnedModelMismatch": "Returned: {{model}}",
+      "repetitionWarning": "Repetition detected",
+      "retryWithProtocol": "Retry with {{protocol}}",
+      "testOne": "Test",
+      "chatInspect": "Chat / Inspect"
+    },
+    "errors": {
+      "authInvalid": "Invalid or revoked key (401)",
+      "wafBlocked": "Blocked by Cloudflare / WAF",
+      "permissionOrQuota": "Quota exhausted or forbidden",
+      "modelNotFound": "Model not found",
+      "wrongPathOrProtocol": "Wrong path or protocol",
+      "paramOrProtocolMismatch": "Parameter or protocol mismatch",
+      "rateLimited": "Rate limited (429)",
+      "upstreamError": "Upstream server error (5xx)",
+      "nonJsonHtml": "Returned HTML instead of API JSON",
+      "redirectBlocked": "Cross-host redirect blocked",
+      "networkOrTls": "Network or TLS error",
+      "cancelled": "Cancelled"
+    },
+    "drawer": {
+      "tabPlayground": "Playground",
+      "tabInspect": "Inspect",
+      "copiedCurl": "Copied cURL command",
+      "systemPrompt": "System Prompt",
+      "systemPromptPlaceholder": "Optional system prompt…",
+      "temperature": "Temp",
+      "reasoning": "Reasoning",
+      "playgroundEmpty": "Send a message to stream live responses and inspect TTFT & throughput.",
+      "thinkingTrace": "Reasoning trace",
+      "chatPlaceholder": "Send a test message…",
+      "send": "Send",
+      "inspectEmpty": "Run a probe on this model to inspect its full reply, returned model ID, and headers.",
+      "status": "Status",
+      "requestedModel": "Requested model",
+      "returnedModel": "Returned model",
+      "latency": "Latency",
+      "tokens": "Tokens & speed",
+      "fullReply": "Full reply",
+      "errorDetail": "Error detail",
+      "activeProbes": "Active capability probes",
+      "responseHeaders": "Response headers"
+    },
+    "history": {
+      "title": "Presets & History",
+      "subtitle": "Load saved endpoint presets (keys stay in local SQLite) or re-run past checks.",
+      "presetsTab": "Saved Presets",
+      "runsTab": "Recent History",
+      "emptyPresets": "No saved presets yet. Click Save Preset in the bottom bar to bookmark this endpoint.",
+      "emptyRuns": "No probe history yet.",
+      "loadPreset": "Load preset",
+      "renamePreset": "Rename preset",
+      "rerun": "Load & re-run"
+    },
+    "actionBar": {
+      "modelsCount": "{{count}} models",
+      "copyReport": "Copy Report",
+      "reportOptionsAria": "Report format and key masking options",
+      "formatTelegram": "Telegram Compact",
+      "formatMarkdown": "Markdown Table",
+      "maskedKeyDefault": "Masked Key (safe default)",
+      "fullKeyOn": "Include Full Key",
+      "testedOnly": "Tested models only",
+      "savePreset": "Save Preset",
+      "presetLabelPlaceholder": "Preset name…",
+      "copyConfig": "Copy Config",
+      "importToKeypool": "Import to {{provider}}"
+    },
+    "toast": {
+      "presetSaved": "Saved preset \"{{label}}\"",
+      "presetRenamed": "Preset renamed",
+      "presetDeleted": "Preset deleted",
+      "reportCopiedMasked": "Verification report copied (key masked)",
+      "reportCopiedFull": "Verification report copied (full key included)",
+      "configCopied": "Client config copied",
+      "importedToKeypool": "Imported {{count}} key(s) into {{provider}} pool",
+      "alreadyInKeypool": "This key is already in your Keypool pool"
+    }
   }
 }

@@ -4,7 +4,9 @@ import {
   Activity,
   ArrowUpCircle,
   BarChart3,
+  ClipboardPaste,
   Copy,
+  FlaskConical,
   KeyRound,
   Languages,
   Moon,
@@ -17,6 +19,7 @@ import {
   Stethoscope,
   Sun,
   Upload,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -36,12 +39,17 @@ import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { useOptionalUpdater } from '@/hooks/useUpdater';
 import { useTheme } from '@/hooks/useTheme';
 import { setLanguage, useTranslation } from '@/lib/i18n';
+import {
+  extractHost,
+  isLocalEndpointUrl,
+  parseEndpointInput,
+} from '@/lib/tester/parser';
 import { useWorkbench, type ScreenId } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
 
 interface CommandItem {
   id: string;
-  group: 'nav' | 'actions' | 'connect' | 'keys';
+  group: 'quickTest' | 'nav' | 'actions' | 'connect' | 'keys';
   label: string;
   subtitle?: string;
   shortcut?: string;
@@ -106,18 +114,48 @@ export function CommandPalette() {
     const navItems: Array<{ id: ScreenId; icon: React.ReactNode; shortcut: string }> = [
       { id: 'dashboard', icon: <Activity className="h-3.5 w-3.5" />, shortcut: '⌘1' },
       { id: 'keys', icon: <KeyRound className="h-3.5 w-3.5" />, shortcut: '⌘2' },
-      { id: 'logs', icon: <ScrollText className="h-3.5 w-3.5" />, shortcut: '⌘3' },
-      { id: 'usage', icon: <BarChart3 className="h-3.5 w-3.5" />, shortcut: '⌘4' },
-      { id: 'settings', icon: <Settings2 className="h-3.5 w-3.5" />, shortcut: '⌘5' },
+      { id: 'lab', icon: <FlaskConical className="h-3.5 w-3.5" />, shortcut: '⌘3' },
+      { id: 'logs', icon: <ScrollText className="h-3.5 w-3.5" />, shortcut: '⌘4' },
+      { id: 'usage', icon: <BarChart3 className="h-3.5 w-3.5" />, shortcut: '⌘5' },
+      { id: 'settings', icon: <Settings2 className="h-3.5 w-3.5" />, shortcut: '⌘6' },
     ];
 
+    const rawTrimmed = query.trim();
+    const directPasteItem: CommandItem[] = [];
+    if (rawTrimmed.length > 0) {
+      const parsed = parseEndpointInput(rawTrimmed);
+      const host = extractHost(parsed.baseUrl);
+      if (
+        parsed.baseUrl &&
+        host &&
+        (parsed.apiKeys.length > 0 || isLocalEndpointUrl(parsed.baseUrl))
+      ) {
+        directPasteItem.push({
+          id: 'lab:direct-paste',
+          group: 'quickTest',
+          label: t('workbench.command.quickTestDirect', { host }),
+          subtitle:
+            parsed.apiKeys.length > 0
+              ? `${parsed.apiKeys.length} Key`
+              : parsed.vendorHint ?? parsed.baseUrl,
+          keywords: rawTrimmed,
+          icon: <Zap className="h-3.5 w-3.5 text-primary" />,
+          run: () => {
+            wb.openLabWithAction({ kind: 'pasteText', text: rawTrimmed });
+            close();
+          },
+        });
+      }
+    }
+
     const list: CommandItem[] = [
+      ...directPasteItem,
       ...navItems.map((n) => ({
         id: `nav:${n.id}`,
         group: 'nav' as const,
         label: t(`app.nav.${n.id}`),
         shortcut: n.shortcut,
-        keywords: `${n.id} ${t(`app.nav.${n.id}`)}`,
+        keywords: `${n.id} ${t(`app.nav.${n.id}`)} ${n.id === 'lab' ? 'endpoint lab tester 验真 测活' : ''}`,
         icon: n.icon,
         run: () => {
           wb.navigate(n.id);
@@ -174,6 +212,18 @@ export function CommandPalette() {
         ),
         run: () => {
           toggleServer.mutate(!running);
+          close();
+        },
+      },
+      {
+        id: 'act:lab-clipboard',
+        group: 'actions',
+        label: t('workbench.command.quickTestClipboard'),
+        shortcut: '⌘⇧V',
+        keywords: 'clipboard test endpoint lab paste 剪贴板 秒测 验真',
+        icon: <ClipboardPaste className="h-3.5 w-3.5 text-primary" />,
+        run: () => {
+          wb.openLabWithAction({ kind: 'consumeClipboard' });
           close();
         },
       },
@@ -326,6 +376,7 @@ export function CommandPalette() {
     if (!q) return list;
     return list.filter(
       (item) =>
+        item.group === 'quickTest' ||
         item.label.toLowerCase().includes(q) ||
         item.keywords.toLowerCase().includes(q) ||
         (item.subtitle?.toLowerCase().includes(q) ?? false),
@@ -375,6 +426,7 @@ export function CommandPalette() {
   };
 
   const groups: Array<{ id: CommandItem['group']; title: string }> = [
+    { id: 'quickTest', title: t('workbench.command.groupQuickTest') },
     { id: 'nav', title: t('workbench.command.groupNav') },
     { id: 'actions', title: t('workbench.command.groupActions') },
     { id: 'connect', title: t('workbench.command.groupConnect') },

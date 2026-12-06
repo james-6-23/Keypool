@@ -3,6 +3,7 @@
     "nav": {
       "dashboard": "总览",
       "keys": "密钥",
+      "lab": "接口验真",
       "logs": "日志",
       "usage": "用量",
       "settings": "设置"
@@ -24,7 +25,7 @@
     "proxyRunningPort": "运行中 · :{{port}}",
     "proxyStoppedPort": "已停止 · :{{port}}",
     "proxyErrorPort": "异常 · :{{port}}",
-    "tagline": "本地 Key 池路由",
+    "tagline": "接口验真 · 密钥池代理",
     "section": {
       "workspace": "工作区",
       "system": "系统"
@@ -855,10 +856,13 @@
       "trigger": "搜索命令或 Key…",
       "placeholder": "输入命令、页面、客户端配置或 Key 备注/掩码…",
       "empty": "没有匹配的命令或密钥",
+      "groupQuickTest": "检测到接口 · 立即验真",
       "groupNav": "导航与视角",
       "groupActions": "快捷操作",
       "groupConnect": "一键复制客户端配置",
       "groupKeys": "密钥直达",
+      "quickTestClipboard": "从剪贴板秒测接口",
+      "quickTestDirect": "立即测试 {{host}}",
       "startProxy": "启动本地代理",
       "stopProxy": "停止本地代理",
       "importKeys": "批量导入 Key",
@@ -939,6 +943,8 @@
     "streaming": "流式中…",
     "copyEnv": "复制配置",
     "copied": "已复制",
+    "quickTest": "验真",
+    "clipboardBanner": "秒测剪贴板接口 · {{host}}",
     "probeAll": "探活",
     "refreshCredits": "刷余额",
     "openMain": "打开主工作台",
@@ -969,5 +975,192 @@
     "upToDateToast": "当前已是最新版本（v{{version}}）",
     "checkFailed": "检查更新失败",
     "installFailed": "下载或安装更新失败"
+  },
+  "lab": {
+    "topbar": {
+      "subtitle": "5 秒粘贴即测 · 多协议自动识别与真假模型验真",
+      "history": "预设与历史",
+      "newSession": "新建会话"
+    },
+    "clipboard": {
+      "bannerAria": "剪贴板接口检测",
+      "banner": "检测到剪贴板接口 · {{host}}（{{count}} 个 Key）",
+      "quickTest": "点击秒测",
+      "empty": "剪贴板中没有检测到有效接口地址"
+    },
+    "paste": {
+      "title": "粘贴任意接口文本，立即零消耗识别",
+      "subtitle": "支持 Telegram/微信聊天片段（自动拼接折行 Key）、cURL、.env 或 Cherry Studio 的 # 原始地址。",
+      "placeholder": "粘贴任意聊天内容、URL + Key、cURL 或 .env… ⌘V",
+      "autoTestTop3": "粘贴后自动测前 3 个",
+      "zeroCostNote": "默认仅探测协议与模型列表，不消耗 Token",
+      "parseAndDetect": "解析并探测",
+      "shortcutHint": "任意空白处 ⌘V 可直接粘贴新接口",
+      "noUrlDetected": "未识别到有效的 http(s):// 接口地址"
+    },
+    "vendorCustom": "自定义中转站",
+    "endpoint": {
+      "baseUrlAria": "接口 Base URL",
+      "rawUrlToggle": "切换 # 原始路径模式",
+      "rawUrlHelp": "Cherry Studio # 原始路径模式：关闭自动补全 /v1 与端点路径改写",
+      "rawUrlActive": "已启用 # 原始路径",
+      "apiKeyAria": "API Key",
+      "apiKeyOptional": "API Key（本机服务可留空）",
+      "revealKey": "显示 Key",
+      "hideKey": "隐藏 Key",
+      "overrideKey": "覆盖 Key",
+      "switchKeyHint": "点击切换下一个已提取的 Key",
+      "balanceSource": "余额来源：{{source}}",
+      "detect": "重新探测",
+      "pasteNew": "粘贴新文本"
+    },
+    "detecting": "正在识别协议、拉取模型列表与余额…",
+    "empty": {
+      "title": "把中转站地址和 Key 直接粘进来",
+      "desc": "无需新建供应商、不污染聊天客户端。本地毫秒级解析折行 Key、自动识别多协议与模型能力，并一键生成 Telegram 验货报告。"
+    },
+    "protocol": {
+      "aria": "接口协议切换",
+      "auto": "Auto",
+      "openaiChat": "OpenAI Chat",
+      "openaiResponses": "Responses",
+      "anthropicMessages": "Claude",
+      "geminiNative": "Gemini",
+      "status": {
+        "verified": "已验证可用",
+        "partial": "部分支持",
+        "unsupported": "不支持",
+        "untested": "未探测"
+      }
+    },
+    "profile": {
+      "aria": "探针模式",
+      "identity": "Identity 验真",
+      "ping": "Ping 极速",
+      "deep": "Deep 能力实测",
+      "custom": "Custom",
+      "customPlaceholder": "输入自定义测试提示词…"
+    },
+    "capabilities": {
+      "vision": "Vision",
+      "tools": "Tools",
+      "reasoning": "Reasoning",
+      "structuredOutput": "JSON",
+      "files": "Files",
+      "webSearch": "Web",
+      "embedding": "Embed",
+      "rerank": "Rerank",
+      "imageGen": "Image",
+      "source": {
+        "metadata": "上游元数据声明",
+        "inferred": "模型名称规则推断",
+        "verified": "主动微探针实测通过",
+        "failed": "主动微探针实测未通过"
+      }
+    },
+    "filters": {
+      "all": "全部",
+      "passed": "通过",
+      "failed": "失败",
+      "vision": "视觉",
+      "tools": "工具",
+      "reasoning": "推理",
+      "files": "文件",
+      "untested": "未测"
+    },
+    "models": {
+      "searchPlaceholder": "搜索模型 ID…",
+      "concurrency": "并发",
+      "testSelected": "开始测试 ({{count}})",
+      "stop": "停止",
+      "selectTop5": "选前 5 个",
+      "selectFiltered": "全选筛选",
+      "emptyFiltered": "没有匹配当前筛选条件的模型",
+      "selectModelAria": "选择模型 {{model}}",
+      "clickToCopy": "点击复制模型 ID",
+      "copiedId": "已复制模型 ID：{{model}}",
+      "skippedBatch": "默认跳过",
+      "probing": "流式探测中…",
+      "passed": "通过",
+      "failed": "失败",
+      "untested": "尚未测试",
+      "returnedModelMismatch": "实际返回: {{model}}",
+      "repetitionWarning": "疑似复读异常",
+      "retryWithProtocol": "改用 {{protocol}} 重试",
+      "testOne": "测活",
+      "chatInspect": "试聊/详情"
+    },
+    "errors": {
+      "authInvalid": "Key 无效或已失效 (401)",
+      "wafBlocked": "被 Cloudflare / WAF 拦截",
+      "permissionOrQuota": "额度不足或无模型权限",
+      "modelNotFound": "模型不存在或未上线",
+      "wrongPathOrProtocol": "路径或协议不匹配",
+      "paramOrProtocolMismatch": "参数或协议不兼容",
+      "rateLimited": "触发频率限制 (429)",
+      "upstreamError": "上游服务端错误 (5xx)",
+      "nonJsonHtml": "返回 HTML 而非 API 响应",
+      "redirectBlocked": "已拦截跨站重定向",
+      "networkOrTls": "网络连接或 TLS 失败",
+      "cancelled": "已取消"
+    },
+    "drawer": {
+      "tabPlayground": "流式试聊",
+      "tabInspect": "详情检查",
+      "copiedCurl": "已复制 cURL 命令",
+      "systemPrompt": "System Prompt",
+      "systemPromptPlaceholder": "可选 System Prompt…",
+      "temperature": "Temperature",
+      "reasoning": "思考/推理",
+      "playgroundEmpty": "直接向当前接口与模型发一条消息，实时观测流式首字延迟与吞吐。",
+      "thinkingTrace": "推理过程",
+      "chatPlaceholder": "输入消息并回车发送…",
+      "send": "发送",
+      "inspectEmpty": "先对该模型执行一次探测，即可在此查看完整回复、实际返回模型与响应头。",
+      "status": "状态",
+      "requestedModel": "请求模型",
+      "returnedModel": "实际返回模型",
+      "latency": "延迟",
+      "tokens": "Token 与吞吐",
+      "fullReply": "完整回复",
+      "errorDetail": "错误详情",
+      "activeProbes": "主动能力微探针",
+      "responseHeaders": "响应头"
+    },
+    "history": {
+      "title": "预设与历史",
+      "subtitle": "收藏常用中转站预设（密钥仅存本机加密库），或一键复测历史记录。",
+      "presetsTab": "收藏预设",
+      "runsTab": "最近历史",
+      "emptyPresets": "还没有收藏预设。测试完任意接口后，点击底部「收藏预设」保存。",
+      "emptyRuns": "暂无测活历史记录。",
+      "loadPreset": "载入预设",
+      "renamePreset": "重命名预设",
+      "rerun": "载入并复测"
+    },
+    "actionBar": {
+      "modelsCount": "共 {{count}} 个模型",
+      "copyReport": "复制验货报告",
+      "reportOptionsAria": "验货报告格式与脱敏选项",
+      "formatTelegram": "Telegram 紧凑格式",
+      "formatMarkdown": "Markdown 表格格式",
+      "maskedKeyDefault": "Key 脱敏（默认安全）",
+      "fullKeyOn": "包含完整 Key（谨慎分享）",
+      "testedOnly": "仅包含已测模型",
+      "savePreset": "收藏预设",
+      "presetLabelPlaceholder": "输入预设名称…",
+      "copyConfig": "复制配置",
+      "importToKeypool": "导入 {{provider}} 池"
+    },
+    "toast": {
+      "presetSaved": "已保存预设「{{label}}」",
+      "presetRenamed": "预设名称已更新",
+      "presetDeleted": "已删除预设",
+      "reportCopiedMasked": "已复制验货报告（Key 已脱敏）",
+      "reportCopiedFull": "已复制验货报告（含完整 Key）",
+      "configCopied": "已复制客户端配置",
+      "importedToKeypool": "已导入 {{count}} 个 Key 到 {{provider}} 池",
+      "alreadyInKeypool": "该 Key 已存在于 Keypool 代理池中"
+    }
   }
 }

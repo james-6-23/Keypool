@@ -26,11 +26,16 @@ mod logs;
 mod observer;
 
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use uuid::Uuid;
 
+use crate::tester::{
+    mask_api_key, EndpointAuth, EndpointPresetSummary, ProbeRunSummary, ProtocolKind, SecretString,
+};
 use crate::{Error, Result};
 
 pub use keys::{probe_backoff, DbKeySource, StoredKeyRecord, MAX_PROBE_BACKOFF};
@@ -143,6 +148,40 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX IF NOT EXISTS idx_requests_error_ts ON requests (error_kind, ts DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_requests_key_ts ON requests (key_id, ts DESC, id DESC);
     "#,
+    // v10 — Endpoint Lab presets and probe run history (`CONTRACT.md` §3.4).
+    // `probe_runs` deliberately has NO plaintext `api_key` column.
+    r#"
+    CREATE TABLE endpoint_presets (
+        id            TEXT PRIMARY KEY,
+        label         TEXT NOT NULL,
+        base_url      TEXT NOT NULL,
+        raw_url_mode  INTEGER NOT NULL DEFAULT 0,
+        protocol_hint TEXT,
+        vendor_hint   TEXT,
+        api_key       TEXT,
+        key_masked    TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE probe_runs (
+        id            TEXT PRIMARY KEY,
+        preset_id     TEXT,
+        host          TEXT NOT NULL,
+        base_url      TEXT NOT NULL,
+        protocol      TEXT NOT NULL,
+        vendor_hint   TEXT,
+        key_masked    TEXT,
+        models_total  INTEGER NOT NULL,
+        models_passed INTEGER NOT NULL,
+        models_failed INTEGER NOT NULL,
+        summary_json  TEXT NOT NULL,
+        created_at    TEXT NOT NULL
+    );
+
+    CREATE INDEX idx_endpoint_presets_updated ON endpoint_presets (updated_at DESC, id DESC);
+    CREATE INDEX idx_probe_runs_created ON probe_runs (created_at DESC, id DESC);
+    "#,
 ];
 
 #[derive(Clone)]
@@ -227,6 +266,396 @@ impl Store {
     fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.read.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    // -----------------------------------------------------------------------
+    // Endpoint Lab presets & probe run history (Migration v10)
+    // -----------------------------------------------------------------------
+
+    /// List all saved Endpoint Lab presets, newest updated first.
+    /// Never returns plaintext `api_key` — only `key_masked` and `has_key`.
+    pub fn list_endpoint_presets(&self) -> Result<Vec<EndpointPresetSummary>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, label, base_url, raw_url_mode, protocol_hint, vendor_hint,
+                    api_key, key_masked, created_at, updated_at
+             FROM endpoint_presets
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_endpoint_preset)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Create or update an Endpoint Lab preset (`CONTRACT.md` §3.4.2 rule 3).
+    ///
+    /// - Updating (`id: Some(...)`) with `EndpointAuth::Preset` preserves the
+    ///   already-stored secret without overwriting it.
+    /// - `EndpointAuth::Ephemeral { api_key }` replaces the stored secret.
+    /// - `EndpointAuth::None` clears the stored secret (`has_key = false`).
+    pub fn save_endpoint_preset(
+        &self,
+        input: SaveEndpointPresetInput,
+    ) -> Result<EndpointPresetSummary> {
+        let label = input.label.trim().to_string();
+        if label.is_empty() {
+            return Err(Error::Config("preset label cannot be empty".into()));
+        }
+        let base_url = input.base_url.trim().to_string();
+        if base_url.is_empty() {
+            return Err(Error::Config("preset base_url cannot be empty".into()));
+        }
+
+        let conn = self.lock();
+        let now = Utc::now();
+        let now_str = encode_ts(now);
+        let proto_str = input.protocol_hint.map(|p| p.as_wire_str().to_string());
+        let vendor = input
+            .vendor_hint
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        if let Some(existing_id) = input.id.filter(|s| !s.trim().is_empty()) {
+            let existing: Option<(Option<String>, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT api_key, key_masked, created_at FROM endpoint_presets WHERE id = ?1",
+                    params![&existing_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+
+            let (api_key, key_masked, created_at_str) = match existing {
+                Some((old_key, old_masked, old_created)) => {
+                    let (new_key, new_masked) = match input.auth {
+                        EndpointAuth::Preset { preset_id } => {
+                            if preset_id == existing_id {
+                                (old_key, old_masked)
+                            } else {
+                                let looked_up: Option<(Option<String>, Option<String>)> = conn
+                                    .query_row(
+                                        "SELECT api_key, key_masked FROM endpoint_presets WHERE id = ?1",
+                                        params![&preset_id],
+                                        |r| Ok((r.get(0)?, r.get(1)?)),
+                                    )
+                                    .optional()?;
+                                looked_up.ok_or_else(|| {
+                                    Error::Config(format!(
+                                        "endpoint preset `{preset_id}` not found"
+                                    ))
+                                })?
+                            }
+                        }
+                        EndpointAuth::Ephemeral { api_key } => {
+                            let trimmed = api_key.trim();
+                            if trimmed.is_empty() {
+                                (None, None)
+                            } else {
+                                (Some(trimmed.to_string()), Some(mask_api_key(trimmed)))
+                            }
+                        }
+                        EndpointAuth::None => (None, None),
+                    };
+                    (new_key, new_masked, old_created)
+                }
+                None => {
+                    let (new_key, new_masked) = resolve_new_preset_key(&conn, input.auth)?;
+                    (new_key, new_masked, now_str.clone())
+                }
+            };
+
+            conn.execute(
+                "INSERT INTO endpoint_presets (
+                    id, label, base_url, raw_url_mode, protocol_hint, vendor_hint,
+                    api_key, key_masked, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    base_url = excluded.base_url,
+                    raw_url_mode = excluded.raw_url_mode,
+                    protocol_hint = excluded.protocol_hint,
+                    vendor_hint = excluded.vendor_hint,
+                    api_key = excluded.api_key,
+                    key_masked = excluded.key_masked,
+                    updated_at = excluded.updated_at",
+                params![
+                    &existing_id,
+                    &label,
+                    &base_url,
+                    i64::from(input.raw_url_mode),
+                    &proto_str,
+                    &vendor,
+                    &api_key,
+                    &key_masked,
+                    &created_at_str,
+                    &now_str,
+                ],
+            )?;
+
+            let has_key = api_key.as_deref().is_some_and(|k| !k.is_empty());
+            return Ok(EndpointPresetSummary {
+                id: existing_id,
+                label,
+                base_url,
+                raw_url_mode: input.raw_url_mode,
+                protocol_hint: input.protocol_hint,
+                vendor_hint: vendor,
+                key_masked,
+                has_key,
+                created_at: decode_ts(&created_at_str)?,
+                updated_at: now,
+            });
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let (api_key, key_masked) = resolve_new_preset_key(&conn, input.auth)?;
+        conn.execute(
+            "INSERT INTO endpoint_presets (
+                id, label, base_url, raw_url_mode, protocol_hint, vendor_hint,
+                api_key, key_masked, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                &id,
+                &label,
+                &base_url,
+                i64::from(input.raw_url_mode),
+                &proto_str,
+                &vendor,
+                &api_key,
+                &key_masked,
+                &now_str,
+                &now_str,
+            ],
+        )?;
+
+        let has_key = api_key.as_deref().is_some_and(|k| !k.is_empty());
+        Ok(EndpointPresetSummary {
+            id,
+            label,
+            base_url,
+            raw_url_mode: input.raw_url_mode,
+            protocol_hint: input.protocol_hint,
+            vendor_hint: vendor,
+            key_masked,
+            has_key,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// Delete an Endpoint Lab preset by ID. Returns `true` if a row was removed.
+    pub fn delete_endpoint_preset(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        let affected = conn.execute("DELETE FROM endpoint_presets WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
+    /// Resolve a saved preset's plaintext secret by ID for Rust-side HTTP calls
+    /// or clipboard report assembly. Never expose this across IPC.
+    ///
+    /// Returns `Err` if `id` does not exist, `Ok(None)` if the preset has no key,
+    /// and `Ok(Some(SecretString))` if a key is stored.
+    pub fn get_endpoint_preset_secret(&self, id: &str) -> Result<Option<SecretString>> {
+        let conn = self.reader();
+        let row: Option<Option<String>> = conn
+            .query_row(
+                "SELECT api_key FROM endpoint_presets WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            None => Err(Error::Config(format!("endpoint preset `{id}` not found"))),
+            Some(None) => Ok(None),
+            Some(Some(raw)) if raw.trim().is_empty() => Ok(None),
+            Some(Some(raw)) => Ok(Some(SecretString::new(raw))),
+        }
+    }
+
+    /// List recent Endpoint Lab probe runs, newest first.
+    pub fn list_probe_runs(&self, limit: Option<usize>) -> Result<Vec<ProbeRunSummary>> {
+        let lim = limit.unwrap_or(50).clamp(1, 500) as i64;
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
+                    models_total, models_passed, models_failed, summary_json, created_at
+             FROM probe_runs
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![lim], row_to_probe_run)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Persist a new Endpoint Lab probe run summary (contains only masked key).
+    pub fn insert_probe_run(&self, input: InsertProbeRunInput) -> Result<ProbeRunSummary> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let now_str = encode_ts(now);
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO probe_runs (
+                id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
+                models_total, models_passed, models_failed, summary_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                &id,
+                &input.preset_id,
+                &input.host,
+                &input.base_url,
+                input.protocol.as_wire_str(),
+                &input.vendor_hint,
+                &input.key_masked,
+                input.models_total as i64,
+                input.models_passed as i64,
+                input.models_failed as i64,
+                &input.summary_json,
+                &now_str,
+            ],
+        )?;
+        Ok(ProbeRunSummary {
+            id,
+            preset_id: input.preset_id,
+            host: input.host,
+            base_url: input.base_url,
+            protocol: input.protocol,
+            vendor_hint: input.vendor_hint,
+            key_masked: input.key_masked,
+            models_total: input.models_total,
+            models_passed: input.models_passed,
+            models_failed: input.models_failed,
+            summary_json: input.summary_json,
+            created_at: now,
+        })
+    }
+
+    /// Delete a probe run history record by ID. Returns `true` if removed.
+    pub fn delete_probe_run(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        let affected = conn.execute("DELETE FROM probe_runs WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SaveEndpointPresetInput {
+    pub id: Option<String>,
+    pub label: String,
+    pub base_url: String,
+    pub raw_url_mode: bool,
+    pub protocol_hint: Option<ProtocolKind>,
+    pub vendor_hint: Option<String>,
+    pub auth: EndpointAuth,
+}
+
+#[derive(Debug, Clone)]
+pub struct InsertProbeRunInput {
+    pub preset_id: Option<String>,
+    pub host: String,
+    pub base_url: String,
+    pub protocol: ProtocolKind,
+    pub vendor_hint: Option<String>,
+    pub key_masked: Option<String>,
+    pub models_total: usize,
+    pub models_passed: usize,
+    pub models_failed: usize,
+    pub summary_json: String,
+}
+
+fn resolve_new_preset_key(
+    conn: &Connection,
+    auth: EndpointAuth,
+) -> Result<(Option<String>, Option<String>)> {
+    match auth {
+        EndpointAuth::Ephemeral { api_key } => {
+            let trimmed = api_key.trim();
+            if trimmed.is_empty() {
+                Ok((None, None))
+            } else {
+                Ok((Some(trimmed.to_string()), Some(mask_api_key(trimmed))))
+            }
+        }
+        EndpointAuth::Preset { preset_id } => {
+            let looked_up: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT api_key, key_masked FROM endpoint_presets WHERE id = ?1",
+                    params![&preset_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            looked_up
+                .ok_or_else(|| Error::Config(format!("endpoint preset `{preset_id}` not found")))
+        }
+        EndpointAuth::None => Ok((None, None)),
+    }
+}
+
+fn row_to_endpoint_preset(row: &Row<'_>) -> rusqlite::Result<EndpointPresetSummary> {
+    let raw_url_mode: i64 = row.get(3)?;
+    let protocol_hint_raw: Option<String> = row.get(4)?;
+    let api_key: Option<String> = row.get(6)?;
+    let key_masked: Option<String> = row.get(7)?;
+    let created_at: String = row.get(8)?;
+    let updated_at: String = row.get(9)?;
+
+    let conv = |e: Error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    };
+
+    let protocol_hint = protocol_hint_raw
+        .as_deref()
+        .map(|s| ProtocolKind::from_str(s).map_err(Error::Config))
+        .transpose()
+        .map_err(conv)?;
+
+    let has_key = api_key.as_deref().is_some_and(|k| !k.is_empty());
+    let effective_masked = key_masked.or_else(|| {
+        api_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .map(mask_api_key)
+    });
+
+    Ok(EndpointPresetSummary {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        base_url: row.get(2)?,
+        raw_url_mode: raw_url_mode != 0,
+        protocol_hint,
+        vendor_hint: row.get(5)?,
+        key_masked: effective_masked,
+        has_key,
+        created_at: decode_ts(&created_at).map_err(conv)?,
+        updated_at: decode_ts(&updated_at).map_err(conv)?,
+    })
+}
+
+fn row_to_probe_run(row: &Row<'_>) -> rusqlite::Result<ProbeRunSummary> {
+    let protocol_raw: String = row.get(4)?;
+    let models_total: i64 = row.get(7)?;
+    let models_passed: i64 = row.get(8)?;
+    let models_failed: i64 = row.get(9)?;
+    let created_at: String = row.get(11)?;
+
+    let conv = |e: Error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    };
+
+    let protocol = ProtocolKind::from_str(&protocol_raw)
+        .map_err(Error::Config)
+        .map_err(conv)?;
+
+    Ok(ProbeRunSummary {
+        id: row.get(0)?,
+        preset_id: row.get(1)?,
+        host: row.get(2)?,
+        base_url: row.get(3)?,
+        protocol,
+        vendor_hint: row.get(5)?,
+        key_masked: row.get(6)?,
+        models_total: models_total.max(0) as usize,
+        models_passed: models_passed.max(0) as usize,
+        models_failed: models_failed.max(0) as usize,
+        summary_json: row.get(10)?,
+        created_at: decode_ts(&created_at).map_err(conv)?,
+    })
 }
 
 fn migrate(conn: &Connection) -> Result<()> {

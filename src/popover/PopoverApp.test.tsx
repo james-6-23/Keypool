@@ -110,4 +110,32 @@ describe('Menu Bar Popover', () => {
       ].join('\n'),
     );
   });
+
+  it('renders clipboard quick-test banner when clipboard contains an endpoint and opens Lab on click', async () => {
+    const clipIpc = createMockIpc({
+      latency: 0,
+      liveEvents: false,
+      mockClipboardText:
+        'https://jojocode.com/v1\nsk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+    });
+    await clipIpc.settingsUpdate({ language: 'en' });
+    __setIpcForTests(clipIpc);
+    const openSpy = vi.spyOn(clipIpc, 'windowOpenMain');
+    const user = userEvent.setup();
+
+    renderPopover();
+
+    const banner = await screen.findByRole('button', {
+      name: /Quick test clipboard · jojocode\.com/i,
+    });
+    await user.click(banner);
+
+    expect(openSpy).toHaveBeenCalledWith({
+      screen: 'lab',
+      action: 'consumeClipboard',
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Lab' }));
+    expect(openSpy).toHaveBeenCalledWith({ screen: 'lab' });
+  });
 });

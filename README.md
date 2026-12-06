@@ -1,8 +1,8 @@
 # Keypool
 
 <p align="center">
-  <strong>面向 macOS 的 OpenRouter &amp; DeepSeek 双池隔离本地 API Key 路由器</strong><br/>
-  自动轮询 · 故障转移 · 限流冷却与探活恢复 · 零改写流式透传 · 实时 Token 与额度观测
+  <strong>面向 macOS 的 AI 接口验真、密钥池与本地代理工作台</strong><br/>
+  多协议接口验真与实时试聊 · OpenRouter &amp; DeepSeek 双池隔离轮询 · 故障转移与探活恢复 · 零改写流式透传
 </p>
 
 <p align="center">
@@ -17,33 +17,39 @@
 
 ## 简介
 
-**Keypool** 是一个同时提供 **macOS 原生桌面工作台** 与 **无头 CLI 服务（`orp-cli`）** 的本地 LLM API Key 池代理路由器。
+**Keypool** 是一个同时提供 **macOS 原生桌面工作台** 与 **无头 CLI 工具（`orp-cli`）** 的本地 **AI 接口验真、密钥池与本地代理工作台**。
 
-它在本机回环地址（默认 `127.0.0.1:3100`）提供统一的 OpenAI 与 Anthropic 代理入口，将你导入的多组 **OpenRouter（`sk-or-v1-...`）** 与 **DeepSeek（`sk-...`）** Key 纳入独立管理的资源池，自动完成请求调度、异常重试、限流冷却、后台探活恢复、额度刷新以及流式 Token 统计——同时坚持**零协议转换、零请求体改写、明文 Key 永不出后端**的工程原则。
+它一方面内置 **Endpoint Lab（接口验真工作台）** 与 `orp test` 命令行测活工具，支持零摩擦粘贴任意第三方中转站（如 New API）、官方接口或本机模型服务（Ollama / LM Studio / vLLM），自动识别协议与可用模型、并发测活并流式试聊；另一方面在本机回环地址（默认 `127.0.0.1:3100`）提供统一的 OpenAI 与 Anthropic 代理入口，将你导入的多组 **OpenRouter（`sk-or-v1-...`）** 与 **DeepSeek（`sk-...`）** Key 纳入独立管理的资源池，自动完成请求调度、异常重试、限流冷却、后台探活恢复、额度刷新以及流式 Token 统计——同时坚持**零协议转换、零请求体改写、明文 Key 永不出后端**的工程原则。
 
 ---
 
 ## 核心特性
 
-### 1. 严格隔离的双 Provider 池与透明转发
+### 1. Endpoint Lab（AI 接口验真工作台）
+- **零摩擦智能粘贴与剪贴板嗅探**：直接粘贴群聊消息、`.env`、`curl` 或断裂换行的 URL/Key，自动解析 Base URL、多组 Key、供应商与候选模型；菜单栏 Popover 与 Lab 页仅在 Rust 侧脱敏嗅探剪贴板摘要（`host` / Key 数量），绝不提前暴露明文。
+- **四协议零 Token 发现**：原生覆盖 **OpenAI Chat**、**OpenAI Responses**、**Anthropic Messages** 与 **Google Gemini Native**，一键完成协议探测、`/models` 目录拉取、Tier-1 能力推断与只读余额查询，不触发计费生成请求。
+- **可控并发测活、能力探针与流式试聊**：支持有界并发（`1..=8`，遇 `429` 自动降并发并遵守 `Retry-After`）、随时中止（`watch` 通道秒断）、TTFT / TPS / 假模型与复读检测、Tier-2 主动能力验证（Vision / Tools / Reasoning / Structured Output）以及基于 Tauri Channel 的多轮流式试聊。
+- **预设、历史与安全报告导出**：SQLite 本地持久化端点预设与测活历史（历史表绝不存明文 Key）；支持一键复制 Telegram / Markdown 测活报告，如需包含完整 Key 由 Rust 侧直接替换写入系统剪贴板。
+
+### 2. 严格隔离的双 Provider 池与透明转发
 - **路径显式隔离**：`/v1/*` 严格路由至 OpenRouter 池，`/deepseek/v1/*` 严格路由至 DeepSeek 池；绝不根据模型名猜测上游，绝不跨池借用 Key。
 - **双协议零改写透传**：同时服务 OpenAI（Chat Completions / Responses）与 Anthropic（Messages / Claude Code）客户端，原样转发请求体与 SSE 流式事件，不修改任何语义字段。
 
-### 2. 智能调度、容灾重试与自动探活
+### 3. 智能调度、容灾重试与自动探活
 - **高并发内存调度**：采用写穿透内存 Key 池（`InMemoryKeyPool`）与 LRU 轮询，结合独立只读连接服务日志查询，避免统计读取阻塞代理写路径。
 - **状态机自愈**：自动识别上游错误并按策略处理——临时故障/限流自动跳过重试并进入指数退避冷却，到期自动探活回池；余额耗尽或吊销（401 / 402）精准标记为不可用。
 - **Claude 专属优选策略**：支持对 OpenRouter Key 独立探测指定 Claude 模型可用性（DeepSeek 直连池跳过该付费探测）；Claude 请求仅分发给探测通过且余额大于 $5 的 OpenRouter Key，按余额降序优先调度，余额相同时再按 LRU 轮转。
 
-### 3. 全链路流式观测与 Token 统计
+### 4. 全链路流式观测与 Token 统计
 - **零额外任务流式旁路**：通过 `UsageTeeStream` 在透传上游原始字节的同时增量解析未压缩 SSE 帧，实时提取 OpenAI Chat、OpenAI/DeepSeek Responses 与 Anthropic Messages 的 `prompt_tokens` / `completion_tokens`。
 - **完整生命周期日志**：区分首字/响应头延迟（`latencyMs`）与端到端总耗时（`totalMs`），精准捕获上游断流（`streamTruncated`）与客户端取消状态，连同路由配置错误（`404`/`405` `notRouted`）一并记录便于排障。
 
-### 4. 额度聚合与批量 Key 治理
+### 5. 额度聚合与批量 Key 治理
 - **如实呈现多币种余额**：定时刷新各池余额——OpenRouter 保留 USD 总额/已用/剩余；DeepSeek 保留接口返回的可用余额与币种，并在密钥页按固定汇率 `1 USD = 7.20 CNY` 汇总池内非负总余额。
 - **导入即校验与自动清洗**：批量导入后实时推送任务进度，自动剔除明确返回 `HTTP 401` 的无效 Key（保留限流/网络波动导致的失败以待重试）。
 - **安全批量复制**：支持按表格当前顺序勾选复制多个 Key，明文由 Rust 后端直接写入系统剪贴板，全程不经过前端 IPC。
 
-### 5. 原生 macOS 桌面工作台
+### 6. 原生 macOS 桌面工作台
 - **现代化交互界面**：毛玻璃视觉风格、全局命令面板（Command Palette）、LobeHub 模型品牌图标、中/英双语与深浅色主题无缝切换。
 - **面向后台服务的生命周期**：关闭窗口默认隐藏至菜单栏托盘而不中断在途请求；从托盘退出时执行最长 30 秒的优雅停机，确保已计费请求完整收尾；支持 macOS 开机自启（LaunchAgent）。
 
@@ -90,8 +96,8 @@ flowchart LR
 
 | 路径 | 职责说明 |
 | :--- | :--- |
-| `crates/orp-core` | 核心代理引擎（`proxy/`、`keypool/`、`stats/`、`store/`、`provider.rs`），**零 Tauri 依赖**，可独立编译测试 |
-| `crates/orp-cli` | 无头命令行入口，支持批量导入 Key 与纯 CLI 启动代理服务 |
+| `crates/orp-core` | 核心代理与接口验真引擎（`proxy/`、`keypool/`、`tester/`、`stats/`、`store/`、`provider.rs`），**零 Tauri 依赖**，可独立编译测试 |
+| `crates/orp-cli` | 无头命令行入口，支持 `orp test` 接口测活、批量导入 Key 与纯 CLI 启动代理服务 |
 | `src-tauri` | Tauri 2 macOS 桌面壳，负责系统托盘、IPC 命令封装、事件桥接、本地设置与多语言错误文案 |
 | `src` | React 18 + TypeScript + Tailwind 前端工作台（内置 Mock IPC，可在纯浏览器中完整开发与压测） |
 | `scripts` | DMG 打包辅助脚本（内嵌安装说明、产物复制与 SemVer 自动版本计算） |
@@ -129,6 +135,9 @@ cargo run -p orp-cli -- --db ~/orp.sqlite
 
 # 健康检查
 curl -s http://127.0.0.1:3100/health | jq
+
+# 命令行接口验真（支持 Telegram / Markdown / JSON 报告，默认脱敏 Key）
+cargo run -p orp-cli -- test https://api.example.com/v1 sk-your-api-key --models gpt-4o-mini,claude-3-5-sonnet --format markdown
 ```
 
 支持通过 CLI 参数或环境变量配置：

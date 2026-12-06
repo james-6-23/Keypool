@@ -15,13 +15,25 @@ import {
 } from '@/lib/openRouterModels';
 import { PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
 import {
+  extractHost,
+  isLocalEndpointUrl,
+  maskApiKey,
+  parseEndpointInput,
+} from '@/lib/tester/parser';
+import { API_KEY_PLACEHOLDER } from '@/lib/tester/report';
+import {
   ALLOWED_METHOD,
   USAGE_DEFAULT_BUCKETS,
   USAGE_MAX_BUCKETS,
 } from './types';
 import type {
+  ActiveProbeOutcome,
   ApiKey,
   BulkImportResult,
+  CapabilityKey,
+  DetectedEndpoint,
+  DiscoveredModel,
+  EndpointPresetSummary,
   ErrorKind,
   IpcApi,
   IpcEventMap,
@@ -37,10 +49,16 @@ import type {
   LogsListArgs,
   LogsListResult,
   OpenRouterModel,
+  ParsedEndpointInput,
+  ProbeModelResult,
+  ProbeRunSummary,
+  ProtocolDetection,
+  ProtocolKind,
   RequestLog,
   RequestOrigin,
   ServerStatus,
   Settings,
+  TesterClipboardPeek,
   UnlistenFn,
   UsageByKey,
   UsageBucket,
@@ -845,7 +863,83 @@ export interface MockOptions {
    * Dashboard reads as "no traffic" when traffic is in fact 100% rejected.
    */
   misrouted?: boolean;
+  /**
+   * Optional simulated clipboard payload for Endpoint Lab peek/consume.
+   * Defaults to a realistic New API snippet when `liveEvents` is true, and
+   * `null` in deterministic test mode (`liveEvents: false`).
+   */
+  mockClipboardText?: string | null;
 }
+
+const DEFAULT_MOCK_CLIPBOARD =
+  '供应商: New API\nAPI: https://jojocode.com/v1\nkey: sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc';
+
+const MOCK_LAB_MODELS: readonly DiscoveredModel[] = [
+  {
+    id: 'gpt-6-astra',
+    ownedBy: 'openai',
+    supportedProtocols: ['openaiChat', 'openaiResponses'],
+    capabilities: [
+      { capability: 'vision', source: 'metadata' },
+      { capability: 'tools', source: 'metadata' },
+      { capability: 'reasoning', source: 'metadata' },
+      { capability: 'structuredOutput', source: 'metadata' },
+      { capability: 'files', source: 'inferred' },
+    ],
+    skipBatchByDefault: false,
+  },
+  {
+    id: 'gpt-5.6-sol',
+    ownedBy: 'openai',
+    supportedProtocols: ['openaiChat', 'openaiResponses'],
+    capabilities: [
+      { capability: 'vision', source: 'metadata' },
+      { capability: 'tools', source: 'metadata' },
+      { capability: 'reasoning', source: 'inferred' },
+      { capability: 'structuredOutput', source: 'inferred' },
+    ],
+    skipBatchByDefault: false,
+  },
+  {
+    id: 'claude-sonnet-4-5',
+    ownedBy: 'anthropic',
+    supportedProtocols: ['openaiChat', 'anthropicMessages'],
+    capabilities: [
+      { capability: 'vision', source: 'metadata' },
+      { capability: 'tools', source: 'metadata' },
+      { capability: 'reasoning', source: 'metadata' },
+      { capability: 'files', source: 'inferred' },
+    ],
+    skipBatchByDefault: false,
+  },
+  {
+    id: 'gemini-2.5-pro',
+    ownedBy: 'google',
+    supportedProtocols: ['openaiChat', 'geminiNative'],
+    capabilities: [
+      { capability: 'vision', source: 'metadata' },
+      { capability: 'tools', source: 'metadata' },
+      { capability: 'reasoning', source: 'metadata' },
+      { capability: 'files', source: 'metadata' },
+      { capability: 'webSearch', source: 'inferred' },
+    ],
+    skipBatchByDefault: false,
+  },
+  {
+    id: 'codex-auto-review',
+    ownedBy: 'custom',
+    supportedProtocols: ['openaiResponses'],
+    capabilities: [],
+    skipBatchByDefault: false,
+  },
+  {
+    id: 'gpt-image-1',
+    ownedBy: 'openai',
+    supportedProtocols: ['openaiChat'],
+    capabilities: [{ capability: 'imageGen', source: 'inferred' }],
+    skipBatchByDefault: true,
+  },
+];
 
 export function createMockIpc(options: MockOptions = {}): IpcApi {
   const {
@@ -856,6 +950,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     keyCount = 12,
     streamDelayMs = 0,
     misrouted = false,
+    mockClipboardText = liveEvents ? DEFAULT_MOCK_CLIPBOARD : null,
   } = options;
 
   const rng = makeRng(seed);
@@ -871,6 +966,48 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   let startedAt = now - 4 * 3600 * 1000;
   let serverLastError: string | null = null;
   let nextImportRunId = 0;
+
+  // Endpoint Lab in-memory state (secrets stay isolated from summaries)
+  let testerClipboard: string | null = mockClipboardText;
+  let nextTesterRunSeq = 1;
+  const activeTesterRuns = new Map<string, { cancelled: boolean }>();
+  const testerPresetSecrets = new Map<string, string>();
+  let testerPresets: EndpointPresetSummary[] = [
+    {
+      id: 'preset-newapi-demo',
+      label: 'New API · Jojocode',
+      baseUrl: 'https://jojocode.com/v1',
+      rawUrlMode: false,
+      protocolHint: 'openaiChat',
+      vendorHint: 'New API',
+      keyMasked: 'sk-z8kGc…hmlc',
+      hasKey: true,
+      createdAt: new Date(now - 2 * 86_400_000).toISOString(),
+      updatedAt: new Date(now - 3_600_000).toISOString(),
+    },
+  ];
+  testerPresetSecrets.set(
+    'preset-newapi-demo',
+    'sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+  );
+  let testerHistory: ProbeRunSummary[] = [
+    {
+      id: 'run-seed-1',
+      presetId: 'preset-newapi-demo',
+      host: 'jojocode.com',
+      baseUrl: 'https://jojocode.com/v1',
+      protocol: 'openaiChat',
+      vendorHint: 'New API',
+      keyMasked: 'sk-z8kGc…hmlc',
+      modelsTotal: 3,
+      modelsPassed: 2,
+      modelsFailed: 1,
+      summaryJson: JSON.stringify({
+        models: ['gpt-6-astra', 'gpt-5.6-sol', 'codex-auto-review'],
+      }),
+      createdAt: new Date(now - 1_800_000).toISOString(),
+    },
+  ];
 
   const listeners = new Map<IpcEventName, Set<Handler>>();
 
@@ -1836,10 +1973,11 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     },
 
     async windowOpenMain(args) {
-      if (args?.screen || args?.provider) {
+      if (args?.screen || args?.provider || args?.action) {
         emit('ui:navigate', {
           ...(args.screen ? { screen: args.screen } : {}),
           ...(args.provider ? { provider: args.provider } : {}),
+          ...(args.action !== undefined ? { action: args.action } : {}),
         });
       }
     },
@@ -1850,6 +1988,530 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
     async appQuit() {
       // No-op in browser preview mode.
+    },
+
+    async testerParseInput(input) {
+      return parseEndpointInput(input.text);
+    },
+
+    async testerDetectEndpoint(input): Promise<DetectedEndpoint> {
+      await lag();
+      const base = input.baseUrl.trim().replace(/\/+$/, '');
+      const lower = base.toLowerCase();
+      const preferred: ProtocolKind =
+        input.protocolHint ??
+        (lower.includes('anthropic')
+          ? 'anthropicMessages'
+          : lower.includes('generativelanguage.googleapis.com')
+            ? 'geminiNative'
+            : 'openaiChat');
+
+      const v1Base = input.rawUrlMode
+        ? base
+        : /\/v\d+(?:beta)?$/i.test(base)
+          ? base
+          : `${base}/v1`;
+      const rootBase = base.replace(/\/v1$/i, '');
+
+      const protocols: ProtocolDetection[] = [
+        {
+          protocol: 'openaiChat',
+          status:
+            preferred === 'geminiNative'
+              ? 'unsupported'
+              : 'verified',
+          endpointUrl: `${v1Base}/chat/completions`,
+          detail: preferred === 'geminiNative' ? 'HTTP 404' : 'GET /models 200',
+        },
+        {
+          protocol: 'openaiResponses',
+          status:
+            preferred === 'geminiNative'
+              ? 'unsupported'
+              : 'verified',
+          endpointUrl: `${v1Base}/responses`,
+          detail:
+            preferred === 'geminiNative'
+              ? 'HTTP 404'
+              : 'supported_endpoint_types',
+        },
+        {
+          protocol: 'anthropicMessages',
+          status:
+            preferred === 'anthropicMessages'
+              ? 'verified'
+              : preferred === 'geminiNative'
+                ? 'unsupported'
+                : 'partial',
+          endpointUrl: `${rootBase}/v1/messages`,
+          detail:
+            preferred === 'anthropicMessages'
+              ? 'Anthropic API ready'
+              : 'Relay may support Claude models',
+        },
+        {
+          protocol: 'geminiNative',
+          status: preferred === 'geminiNative' ? 'verified' : 'unsupported',
+          endpointUrl: `${rootBase}/v1beta/models`,
+          detail: preferred === 'geminiNative' ? 'Gemini v1beta ready' : null,
+        },
+      ];
+
+      const models: DiscoveredModel[] = MOCK_LAB_MODELS.map((m) => ({
+        ...m,
+        supportedProtocols: [...m.supportedProtocols],
+        capabilities: m.capabilities.map((c) => ({ ...c })),
+      }));
+      const seen = new Set(models.map((m) => m.id));
+      for (const candidate of input.candidateModels) {
+        if (!seen.has(candidate)) {
+          seen.add(candidate);
+          models.push({
+            id: candidate,
+            ownedBy: null,
+            supportedProtocols: [preferred],
+            capabilities: [],
+            skipBatchByDefault: false,
+          });
+        }
+      }
+
+      const isLocal = isLocalEndpointUrl(base);
+      const balance = isLocal
+        ? null
+        : {
+            source: lower.includes('openrouter')
+              ? 'openrouter'
+              : lower.includes('deepseek')
+                ? 'deepseek'
+                : 'new-api',
+            totalUsd: 50,
+            usedUsd: 7.2,
+            remainingUsd: 42.8,
+            currency: 'USD',
+            rawText: '$42.80 / $50.00',
+          };
+
+      return {
+        normalizedBaseUrl: base,
+        rawUrlMode: input.rawUrlMode,
+        vendorHint:
+          input.vendorHint ??
+          (lower.includes('openrouter')
+            ? 'OpenRouter'
+            : lower.includes('deepseek')
+              ? 'DeepSeek'
+              : lower.includes('anthropic')
+                ? 'Anthropic'
+                : lower.includes('googleapis')
+                  ? 'Google Gemini'
+                  : isLocal
+                    ? 'Ollama'
+                    : 'New API'),
+        preferredProtocol: preferred,
+        protocols,
+        models,
+        balance,
+        warnings: [],
+      };
+    },
+
+    async testerProbeModels(input) {
+      const runId = `mock-probe-${nextTesterRunSeq++}`;
+      const runState = { cancelled: false };
+      activeTesterRuns.set(runId, runState);
+
+      const results: ProbeModelResult[] = [];
+      const total = input.models.length;
+      const isZh = input.language === 'zh-CN';
+
+      try {
+        for (let i = 0; i < total; i += 1) {
+          const modelId = input.models[i]!;
+          if (runState.cancelled) {
+            const cancelledRes: ProbeModelResult = {
+              modelId,
+              protocol: input.protocol,
+              status: 'failed',
+              ttftMs: null,
+              totalMs: 0,
+              outputTokens: null,
+              inputTokens: null,
+              tokensPerSec: null,
+              replyPreview: null,
+              fullReply: null,
+              returnedModel: null,
+              modelMismatch: false,
+              repetitionWarning: false,
+              httpStatus: null,
+              errorCategory: 'cancelled',
+              errorDetail: isZh ? '已手动中止测试' : 'Probe cancelled by user',
+              suggestedProtocol: null,
+              activeProbes: [],
+              responseHeaders: {},
+            };
+            results.push(cancelledRes);
+            emit('tester:probe-progress', {
+              runId,
+              modelId,
+              phase: 'done',
+              completed: results.length,
+              total,
+              result: cancelledRes,
+            });
+            continue;
+          }
+
+          emit('tester:probe-progress', {
+            runId,
+            modelId,
+            phase: 'running',
+            completed: results.length,
+            total,
+            result: null,
+          });
+
+          if (latency > 0) {
+            await delay(latency * randomInt(rng, 140, 320));
+          }
+
+          const shouldFailResponsesMismatch =
+            modelId === 'codex-auto-review' && input.protocol === 'openaiChat';
+
+          let result: ProbeModelResult;
+          if (shouldFailResponsesMismatch) {
+            result = {
+              modelId,
+              protocol: input.protocol,
+              status: 'failed',
+              ttftMs: null,
+              totalMs: 268,
+              outputTokens: null,
+              inputTokens: null,
+              tokensPerSec: null,
+              replyPreview: null,
+              fullReply: null,
+              returnedModel: null,
+              modelMismatch: false,
+              repetitionWarning: false,
+              httpStatus: 404,
+              errorCategory: 'wrongPathOrProtocol',
+              errorDetail:
+                'This model is only supported in v1/responses and not in v1/chat/completions.',
+              suggestedProtocol: 'openaiResponses',
+              activeProbes: [],
+              responseHeaders: { 'content-type': 'application/json' },
+            };
+          } else {
+            const isSpoofed = modelId === 'gpt-6-astra';
+            const returnedModel = isSpoofed ? 'codex-gpt-5' : modelId;
+            const ttftMs =
+              modelId === 'gpt-6-astra'
+                ? 412
+                : modelId === 'gpt-5.6-sol'
+                  ? 365
+                  : modelId === 'claude-sonnet-4-5'
+                    ? 520
+                    : 485;
+            const totalMs = ttftMs + 760;
+            const tps = Number((36 + (i % 4) * 5.2).toFixed(1));
+            const replyText =
+              input.profile === 'ping'
+                ? 'pong'
+                : isSpoofed
+                  ? isZh
+                    ? '我是 Codex（基于 GPT-5），一个面向软件开发的 AI 助手。'
+                    : 'I am Codex (powered by GPT-5), an AI coding assistant.'
+                  : modelId.includes('claude')
+                    ? isZh
+                      ? '我是 Claude Sonnet 4.5，由 Anthropic 开发的 AI 助手。'
+                      : 'I am Claude Sonnet 4.5, an AI assistant built by Anthropic.'
+                    : modelId.includes('gemini')
+                      ? isZh
+                        ? '我是 Gemini 2.5 Pro，由 Google 训练的多模态大语言模型。'
+                        : 'I am Gemini 2.5 Pro, a multimodal model trained by Google.'
+                      : isZh
+                        ? `我是 ${modelId}，已通过 ${input.protocol} 接口正常响应。`
+                        : `I am ${modelId}, responding normally over ${input.protocol}.`;
+
+            const activeProbes: ActiveProbeOutcome[] =
+              input.profile === 'deep'
+                ? input.activeCapabilities.map((cap: CapabilityKey) => ({
+                    capability: cap,
+                    passed: !(isSpoofed && cap === 'tools'),
+                    latencyMs: 320 + cap.length * 25,
+                    detail:
+                      isSpoofed && cap === 'tools'
+                        ? 'Model replied in plain text instead of tool_calls'
+                        : 'Verified',
+                  }))
+                : [];
+
+            result = {
+              modelId,
+              protocol: input.protocol,
+              status: 'passed',
+              ttftMs,
+              totalMs,
+              inputTokens: 16,
+              outputTokens: 34,
+              tokensPerSec: tps,
+              replyPreview: replyText,
+              fullReply: replyText,
+              returnedModel,
+              modelMismatch: isSpoofed,
+              repetitionWarning: false,
+              httpStatus: 200,
+              errorCategory: null,
+              errorDetail: null,
+              suggestedProtocol: null,
+              activeProbes,
+              responseHeaders: {
+                'content-type': 'text/event-stream',
+                'x-request-id': `req_${runId}_${i}`,
+              },
+            };
+          }
+
+          results.push(result);
+          emit('tester:probe-progress', {
+            runId,
+            modelId,
+            phase: 'done',
+            completed: results.length,
+            total,
+            result,
+          });
+        }
+      } finally {
+        activeTesterRuns.delete(runId);
+      }
+
+      let historyId: string | null = null;
+      if (input.saveHistory && results.length > 0) {
+        historyId = `run-${Date.now()}-${nextTesterRunSeq}`;
+        const authPresetId =
+          input.auth.kind === 'preset' ? input.auth.presetId : null;
+        const keyMasked =
+          input.auth.kind === 'ephemeral'
+            ? maskApiKey(input.auth.apiKey)
+            : authPresetId !== null
+              ? (testerPresets.find((p) => p.id === authPresetId)?.keyMasked ??
+                null)
+              : null;
+        const summary: ProbeRunSummary = {
+          id: historyId,
+          presetId: input.presetId,
+          host: extractHost(input.baseUrl) ?? input.baseUrl,
+          baseUrl: input.baseUrl,
+          protocol: input.protocol,
+          vendorHint: input.vendorHint,
+          keyMasked,
+          modelsTotal: results.length,
+          modelsPassed: results.filter((r) => r.status === 'passed').length,
+          modelsFailed: results.filter((r) => r.status === 'failed').length,
+          summaryJson: JSON.stringify({
+            models: results.map((r) => r.modelId),
+          }),
+          createdAt: new Date().toISOString(),
+        };
+        testerHistory = [summary, ...testerHistory].slice(0, 50);
+      }
+
+      return { runId, results, historyId };
+    },
+
+    async testerCancelProbe(input) {
+      const state = activeTesterRuns.get(input.runId);
+      if (!state) return { cancelled: false };
+      state.cancelled = true;
+      return { cancelled: true };
+    },
+
+    async testerChatStream(input, onEvent) {
+      const runId = `mock-chat-${nextTesterRunSeq++}`;
+      const runState = { cancelled: false };
+      activeTesterRuns.set(runId, runState);
+
+      const lastUser =
+        [...input.messages].reverse().find((m) => m.role === 'user')?.content ??
+        '';
+      const chunks = [
+        `[${input.model}] `,
+        'Connected via ',
+        `${input.protocol}. `,
+        lastUser
+          ? `Echoing prompt: "${lastUser.slice(0, 60)}"`
+          : 'Ready for testing.',
+      ];
+
+      void (async () => {
+        const start = Date.now();
+        try {
+          if (input.enableReasoning) {
+            if (latency > 0) await delay(latency * 60);
+            if (runState.cancelled) return;
+            onEvent({
+              kind: 'delta',
+              text: '',
+              reasoning: `Analyzing request for ${input.model} over ${input.protocol}…`,
+              ttftMs: Math.max(120, Date.now() - start),
+            });
+          }
+          for (let i = 0; i < chunks.length; i += 1) {
+            if (latency > 0) await delay(latency * 60);
+            if (runState.cancelled) return;
+            onEvent({
+              kind: 'delta',
+              text: chunks[i]!,
+              reasoning: null,
+              ttftMs: i === 0 ? Math.max(180, Date.now() - start) : null,
+            });
+          }
+          if (runState.cancelled) return;
+          onEvent({
+            kind: 'done',
+            totalMs: Math.max(420, Date.now() - start),
+            inputTokens: 24,
+            outputTokens: 36,
+            tokensPerSec: 46.5,
+            returnedModel:
+              input.model === 'gpt-6-astra' ? 'codex-gpt-5' : input.model,
+          });
+        } finally {
+          activeTesterRuns.delete(runId);
+        }
+      })();
+
+      return { runId };
+    },
+
+    async testerPeekClipboard(): Promise<TesterClipboardPeek> {
+      if (!testerClipboard) {
+        return {
+          detected: false,
+          host: null,
+          keyCount: 0,
+          vendorHint: null,
+          protocolHint: null,
+        };
+      }
+      const parsed = parseEndpointInput(testerClipboard);
+      const detected =
+        parsed.baseUrl !== null &&
+        (parsed.apiKeys.length > 0 || isLocalEndpointUrl(parsed.baseUrl));
+      return {
+        detected,
+        host: detected ? extractHost(parsed.baseUrl) : null,
+        keyCount: parsed.apiKeys.length,
+        vendorHint: detected ? parsed.vendorHint : null,
+        protocolHint: detected ? parsed.protocolHint : null,
+      };
+    },
+
+    async testerConsumeClipboard(): Promise<ParsedEndpointInput | null> {
+      if (!testerClipboard) return null;
+      const parsed = parseEndpointInput(testerClipboard);
+      testerClipboard = null;
+      if (!parsed.baseUrl) return null;
+      return parsed;
+    },
+
+    async testerCopyReport(input): Promise<{ ok: true }> {
+      let textToCopy = input.reportMasked;
+      if (
+        input.includeFullKey &&
+        input.reportTemplateWithKeyPlaceholder !== null &&
+        input.auth.kind !== 'none'
+      ) {
+        const secret =
+          input.auth.kind === 'ephemeral'
+            ? input.auth.apiKey
+            : (testerPresetSecrets.get(input.auth.presetId) ?? null);
+        if (secret) {
+          textToCopy = input.reportTemplateWithKeyPlaceholder.replaceAll(
+            API_KEY_PLACEHOLDER,
+            secret,
+          );
+        }
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(textToCopy).catch(() => {});
+      }
+      return { ok: true };
+    },
+
+    async testerPresetsList(): Promise<EndpointPresetSummary[]> {
+      return testerPresets.map((p) => ({ ...p }));
+    },
+
+    async testerPresetsSave(input): Promise<EndpointPresetSummary> {
+      const nowIso = new Date().toISOString();
+      const existing =
+        input.id !== null
+          ? testerPresets.find((p) => p.id === input.id)
+          : undefined;
+      const id = existing?.id ?? `preset-${Date.now()}-${nextTesterRunSeq++}`;
+
+      let keyMasked: string | null = existing?.keyMasked ?? null;
+      let hasKey = existing?.hasKey ?? false;
+
+      if (input.auth.kind === 'ephemeral') {
+        const trimmed = input.auth.apiKey.trim();
+        if (trimmed) {
+          testerPresetSecrets.set(id, trimmed);
+          keyMasked = maskApiKey(trimmed);
+          hasKey = true;
+        } else {
+          testerPresetSecrets.delete(id);
+          keyMasked = null;
+          hasKey = false;
+        }
+      } else if (input.auth.kind === 'none') {
+        testerPresetSecrets.delete(id);
+        keyMasked = null;
+        hasKey = false;
+      } else if (input.auth.kind === 'preset' && existing) {
+        // Keep existing stored secret untouched per CONTRACT.md §3.4.2 rule 3
+        keyMasked = existing.keyMasked;
+        hasKey = existing.hasKey;
+      }
+
+      const saved: EndpointPresetSummary = {
+        id,
+        label: input.label.trim() || extractHost(input.baseUrl) || input.baseUrl,
+        baseUrl: input.baseUrl,
+        rawUrlMode: input.rawUrlMode,
+        protocolHint: input.protocolHint,
+        vendorHint: input.vendorHint,
+        keyMasked,
+        hasKey,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (existing) {
+        testerPresets = testerPresets.map((p) => (p.id === id ? saved : p));
+      } else {
+        testerPresets = [saved, ...testerPresets];
+      }
+      return { ...saved };
+    },
+
+    async testerPresetsDelete(input): Promise<{ ok: true }> {
+      testerPresets = testerPresets.filter((p) => p.id !== input.id);
+      testerPresetSecrets.delete(input.id);
+      return { ok: true };
+    },
+
+    async testerHistoryList(input): Promise<ProbeRunSummary[]> {
+      const limit = input.limit ?? 30;
+      return testerHistory.slice(0, limit).map((h) => ({ ...h }));
+    },
+
+    async testerHistoryDelete(input): Promise<{ ok: true }> {
+      testerHistory = testerHistory.filter((h) => h.id !== input.id);
+      return { ok: true };
     },
 
     async listen<E extends IpcEventName>(

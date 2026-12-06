@@ -4,6 +4,7 @@ import {
   Activity,
   ArrowUpCircle,
   BarChart3,
+  FlaskConical,
   KeyRound,
   Languages,
   Loader2,
@@ -59,6 +60,11 @@ const DashboardScreen = lazy(() =>
 const KeysScreen = lazy(() =>
   import('@/screens/KeysScreen').then((m) => ({ default: m.KeysScreen })),
 );
+const EndpointLabScreen = lazy(() =>
+  import('@/screens/EndpointLabScreen').then((m) => ({
+    default: m.EndpointLabScreen,
+  })),
+);
 const LogsScreen = lazy(() =>
   import('@/screens/LogsScreen').then((m) => ({ default: m.LogsScreen })),
 );
@@ -80,6 +86,7 @@ const NAV_SECTIONS: ReadonlyArray<{
     items: [
       { id: 'dashboard', icon: Activity },
       { id: 'keys', icon: KeyRound },
+      { id: 'lab', icon: FlaskConical },
       { id: 'logs', icon: ScrollText },
       { id: 'usage', icon: BarChart3 },
     ],
@@ -213,15 +220,27 @@ function AppShell() {
     }
   };
 
-  // Global keyboard shortcuts: ⌘K command palette, ⌘1–⌘5 screens, ⌘B sidebar,
-  // ⌘I import, ⌥1–⌥3 provider scope.
+  // Global keyboard shortcuts: ⌘K command palette, ⌘1–⌘6 screens, ⌘B sidebar,
+  // ⌘I import, ⌘T Endpoint Lab, ⌘⇧V Lab + consume clipboard, ⌥1–⌥3 provider scope.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey) {
+        if (e.key.toLowerCase() === 'v' && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          wb.openLabWithAction({ kind: 'consumeClipboard' });
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
         const lower = e.key.toLowerCase();
         if (lower === 'k') {
           e.preventDefault();
           wb.setCommandPaletteOpen((open) => !open);
+          return;
+        }
+        if (lower === 't' && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          wb.navigate('lab');
           return;
         }
         if (lower === 'i' && !isEditableTarget(e.target)) {
@@ -279,7 +298,11 @@ function AppShell() {
     };
 
     register(
-      ipc.listen('ui:navigate', ({ screen, provider }) => {
+      ipc.listen('ui:navigate', ({ screen, provider, action }) => {
+        if (screen === 'lab' && action === 'consumeClipboard') {
+          wb.openLabWithAction({ kind: 'consumeClipboard' });
+          return;
+        }
         if (screen === 'keys') {
           wb.openKeysWithView('all', provider);
           return;
@@ -591,6 +614,7 @@ function AppShell() {
               <div key={wb.screen} className="animate-page-in h-full">
                 {wb.screen === 'dashboard' && <DashboardScreen />}
                 {wb.screen === 'keys' && <KeysScreen />}
+                {wb.screen === 'lab' && <EndpointLabScreen />}
                 {wb.screen === 'logs' && <LogsScreen />}
                 {wb.screen === 'usage' && <UsageScreen />}
                 {wb.screen === 'settings' && <SettingsScreen />}

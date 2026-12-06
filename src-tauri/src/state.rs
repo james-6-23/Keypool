@@ -1,6 +1,7 @@
 //! Managed desktop state: SQLite store, live `ArcSwap<Config>`, in-memory
 //! write-through `InMemoryKeyPool`, shared HTTP clients, and the running proxy.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -10,8 +11,10 @@ use chrono::{DateTime, Duration, Utc};
 use orp_core::keypool::{build_probe_http_client, InMemoryKeyPool};
 use orp_core::proxy::{build_http_client, KeyObserver, ServerHandle};
 use orp_core::store::Store;
+use orp_core::tester::build_tester_http_client;
 use orp_core::types::ServerStatus;
 use orp_core::Config;
+use tokio::sync::watch;
 
 pub struct Shared {
     pub data_dir: PathBuf,
@@ -24,6 +27,11 @@ pub struct Shared {
     pub settings_lock: tokio::sync::Mutex<()>,
     pub proxy_http: reqwest::Client,
     pub probe_http: reqwest::Client,
+    /// Dedicated Endpoint Lab HTTP client (`CONTRACT.md` §3.4.4); never shares
+    /// pooling or redirect settings with `proxy_http` or `probe_http`.
+    pub tester_http: reqwest::Client,
+    /// Active Endpoint Lab probe/chat cancellation handles keyed by `runId`.
+    pub tester_runs: Mutex<HashMap<String, watch::Sender<bool>>>,
     pub server: tokio::sync::Mutex<Option<Running>>,
     pub last_error: Mutex<Option<String>>,
 }
@@ -58,6 +66,18 @@ impl Shared {
         let pool = Arc::new(InMemoryKeyPool::load(store.clone(), key_observer)?);
         let proxy_http = build_http_client()?;
         let probe_http = build_probe_http_client()?;
+        let tester_http = match build_tester_http_client() {
+            Ok(client) => client,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "failed to build dedicated tester HTTP client; falling back to no-redirect client"
+                );
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?
+            }
+        };
         Ok(Self {
             data_dir,
             store,
@@ -66,6 +86,8 @@ impl Shared {
             settings_lock: tokio::sync::Mutex::new(()),
             proxy_http,
             probe_http,
+            tester_http,
+            tester_runs: Mutex::new(HashMap::new()),
             server: tokio::sync::Mutex::new(None),
             last_error: Mutex::new(None),
         })

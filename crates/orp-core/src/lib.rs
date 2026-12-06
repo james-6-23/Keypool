@@ -21,6 +21,7 @@ pub mod provider;
 pub mod proxy;
 pub mod stats;
 pub mod store;
+pub mod tester;
 pub mod types;
 
 pub use config::{Config, Language, DEFAULT_CLAUDE_PROBE_MODEL, DEFAULT_DEEPSEEK_UPSTREAM_BASE};

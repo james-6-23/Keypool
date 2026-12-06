@@ -6,14 +6,17 @@
  * Unused until Phase 8. It must still typecheck and stay in sync with `IpcApi`.
  */
 
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import type {
   ApiKey,
+  BulkImportResult,
+  ChatStreamEvent,
+  DetectedEndpoint,
+  EndpointPresetSummary,
   IpcApi,
   IpcEventMap,
   IpcEventName,
-  BulkImportResult,
   KeysAddBulkArgs,
   KeysCopyBulkArgs,
   KeysDeleteArgs,
@@ -24,8 +27,22 @@ import type {
   LogsListArgs,
   LogsListResult,
   OpenRouterModel,
+  ParsedEndpointInput,
+  ProbeRunSummary,
   ServerStatus,
   Settings,
+  TesterCancelProbeArgs,
+  TesterChatStreamArgs,
+  TesterClipboardPeek,
+  TesterCopyReportArgs,
+  TesterDetectEndpointArgs,
+  TesterHistoryDeleteArgs,
+  TesterHistoryListArgs,
+  TesterParseInputArgs,
+  TesterPresetDeleteArgs,
+  TesterPresetSaveArgs,
+  TesterProbeModelsArgs,
+  TesterProbeModelsResult,
   UnlistenFn,
   UsageSummary,
   UsageSummaryArgs,
@@ -69,9 +86,47 @@ export function createRealIpc(): IpcApi {
       invoke<void>('window_open_main', {
         screen: args?.screen ?? null,
         provider: args?.provider ?? null,
+        action: args?.action ?? null,
       }),
     windowHidePopover: () => invoke<void>('window_hide_popover'),
     appQuit: () => invoke<void>('app_quit'),
+
+    // Endpoint Lab — CONTRACT.md §3.4.2 (all parameterized commands wrap `{ input }`)
+    testerParseInput: (input: TesterParseInputArgs) =>
+      invoke<ParsedEndpointInput>('tester_parse_input', { input }),
+    testerDetectEndpoint: (input: TesterDetectEndpointArgs) =>
+      invoke<DetectedEndpoint>('tester_detect_endpoint', { input }),
+    testerProbeModels: (input: TesterProbeModelsArgs) =>
+      invoke<TesterProbeModelsResult>('tester_probe_models', { input }),
+    testerCancelProbe: (input: TesterCancelProbeArgs) =>
+      invoke<{ cancelled: boolean }>('tester_cancel_probe', { input }),
+    testerChatStream: (
+      input: TesterChatStreamArgs,
+      onEvent: (event: ChatStreamEvent) => void,
+    ) => {
+      const channel = new Channel<ChatStreamEvent>();
+      channel.onmessage = onEvent;
+      return invoke<{ runId: string }>('tester_chat_stream', {
+        input,
+        onEvent: channel,
+      });
+    },
+    testerPeekClipboard: () =>
+      invoke<TesterClipboardPeek>('tester_peek_clipboard'),
+    testerConsumeClipboard: () =>
+      invoke<ParsedEndpointInput | null>('tester_consume_clipboard'),
+    testerCopyReport: (input: TesterCopyReportArgs) =>
+      invoke<{ ok: true }>('tester_copy_report', { input }),
+    testerPresetsList: () =>
+      invoke<EndpointPresetSummary[]>('tester_presets_list'),
+    testerPresetsSave: (input: TesterPresetSaveArgs) =>
+      invoke<EndpointPresetSummary>('tester_presets_save', { input }),
+    testerPresetsDelete: (input: TesterPresetDeleteArgs) =>
+      invoke<{ ok: true }>('tester_presets_delete', { input }),
+    testerHistoryList: (input: TesterHistoryListArgs) =>
+      invoke<ProbeRunSummary[]>('tester_history_list', { input }),
+    testerHistoryDelete: (input: TesterHistoryDeleteArgs) =>
+      invoke<{ ok: true }>('tester_history_delete', { input }),
 
     listen: async <E extends IpcEventName>(
       event: E,

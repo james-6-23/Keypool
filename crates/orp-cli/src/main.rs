@@ -1,7 +1,9 @@
+mod test_cmd;
+
 use std::sync::Arc;
 
 use anyhow::Result;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use orp_core::keypool::{build_probe_http_client, Prober};
 use orp_core::proxy::TracingKeyObserver;
 use orp_core::store::Store;
@@ -10,8 +12,11 @@ use orp_core::{proxy, Config};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "orp", about = "Keypool headless server")]
+#[command(name = "orp", about = "Keypool headless server & Endpoint Lab CLI")]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     #[arg(short, long, env = "ORP_PORT", default_value_t = 3100)]
     port: u16,
 
@@ -51,6 +56,12 @@ struct Args {
     skip_verify: bool,
 }
 
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Detect and probe an AI API endpoint (OpenAI Chat / Responses / Anthropic / Gemini).
+    Test(test_cmd::TestCommandArgs),
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ProviderArg {
     Openrouter,
@@ -82,6 +93,11 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+
+    if let Some(Command::Test(test_args)) = args.command {
+        return test_cmd::run_test_command(test_args).await;
+    }
+
     let store = Store::open(&args.db)?;
     harden_db_permissions(&args.db);
 
