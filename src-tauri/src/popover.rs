@@ -9,7 +9,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, Rect, WebviewWindow};
 
 pub const POPOVER_LABEL: &str = "popover";
-const POPOVER_LOGICAL_WIDTH: f64 = 352.0;
+const POPOVER_LOGICAL_WIDTH: f64 = 360.0;
 const POPOVER_GAP_BELOW_BAR_LOGICAL: f64 = 6.0;
 const POPOVER_EDGE_MARGIN_LOGICAL: f64 = 8.0;
 /// When the popover is open and the user clicks the tray icon itself, macOS
@@ -214,9 +214,9 @@ mod tests {
             width: 28.0,
             height: 24.0,
         };
-        let (x, y) = compute_popover_origin(tray, monitor, 352.0, 6.0, 8.0);
-        // icon center = 1114; 1114 - 176 = 938
-        assert_eq!(x, 938);
+        let (x, y) = compute_popover_origin(tray, monitor, 360.0, 6.0, 8.0);
+        // icon center = 1114; 1114 - 180 = 934
+        assert_eq!(x, 934);
         assert_eq!(y, 30);
     }
 

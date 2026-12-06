@@ -67,25 +67,25 @@ export function PopoverHeader({
     <header className="shrink-0">
       <div className="flex items-center justify-between gap-2 px-3.5 pb-2.5 pt-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <BrandLogo className="h-7 w-7 shrink-0 rounded-[7px]" />
+          <BrandLogo className="h-[30px] w-[30px] shrink-0 rounded-[8px] ring-1 ring-black/[0.08] dark:ring-white/[0.12]" />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-[13.5px] font-semibold tracking-tight text-foreground">
+              <span className="text-[13.5px] font-semibold leading-none tracking-tight text-foreground">
                 Keypool
               </span>
               <span
                 aria-hidden="true"
                 className={cn(
-                  'inline-block h-1.5 w-1.5 rounded-full',
+                  'inline-block h-[7px] w-[7px] rounded-full',
                   lastError
                     ? 'bg-[hsl(var(--status-dead))]'
                     : running
-                      ? 'bg-[hsl(var(--status-active))] shadow-[0_0_8px_hsl(var(--status-active)/0.75)]'
+                      ? 'bg-[hsl(var(--status-active))] shadow-[0_0_8px_hsl(var(--status-active)/0.7)]'
                       : 'bg-muted-foreground/45',
                 )}
               />
               {uptime && (
-                <span className="text-[10.5px] tabular-nums text-muted-foreground">
+                <span className="rounded-full bg-foreground/[0.055] px-1.5 py-[1px] font-mono text-[10px] tabular-nums text-muted-foreground">
                   {uptime}
                 </span>
               )}
@@ -94,34 +94,34 @@ export function PopoverHeader({
               type="button"
               onClick={copyAddress}
               title={t('popover.copyAddress')}
-              className="group -ml-1 mt-0.5 inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              className="group -ml-1 mt-0.5 inline-flex items-center gap-1 rounded-md px-1 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
             >
               <span>{addr}</span>
               {copiedAddr ? (
                 <Check className="h-3 w-3 text-[hsl(var(--status-active))]" />
               ) : (
-                <Copy className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover:opacity-70" />
+                <Copy className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover:opacity-75" />
               )}
             </button>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onToggleTheme}
             aria-label={t('popover.toggleTheme')}
             title={t('popover.toggleTheme')}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.07] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {theme === 'dark' ? (
-              <Sun className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <Sun className="h-3.5 w-3.5" strokeWidth={1.85} />
             ) : (
-              <Moon className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <Moon className="h-3.5 w-3.5" strokeWidth={1.85} />
             )}
           </button>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {toggling && (
               <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
             )}
@@ -132,6 +132,7 @@ export function PopoverHeader({
               aria-label={
                 running ? t('popover.stopProxy') : t('popover.startProxy')
               }
+              className="scale-[0.88] origin-right focus-visible:ring-ring/60"
             />
           </div>
         </div>
@@ -140,7 +141,7 @@ export function PopoverHeader({
       {lastError && (
         <div
           role="alert"
-          className="mx-3 mb-2 flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          className="mx-3 mb-2 flex items-center gap-1.5 rounded-[10px] border border-destructive/25 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">{lastError}</span>

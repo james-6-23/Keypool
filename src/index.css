@@ -596,33 +596,68 @@
     }
   }
 
+  html.popover-window,
+  html.popover-window body,
+  html.popover-window #root {
+    background: transparent !important;
+    overflow: hidden;
+  }
+
   .popover-surface {
-    background: hsl(var(--glass-surface-elevated-bg));
+    background: hsl(222 36% 97% / 0.86);
+    border: 1px solid hsl(224 24% 68% / 0.32);
     box-shadow:
-      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
-      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom));
+      inset 0 1px 0 hsl(0 0% 100% / 0.78),
+      inset 0 -0.5px 0 hsl(226 24% 30% / 0.08);
+  }
+
+  .dark .popover-surface {
+    background: hsl(234 15% 12% / 0.84);
+    border: 1px solid hsl(0 0% 100% / 0.14);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.16),
+      inset 0 -0.5px 0 hsl(0 0% 0% / 0.45);
   }
 
   .vibrancy .popover-surface {
-    background: hsl(var(--background) / 0.56);
+    background: hsl(222 40% 98% / 0.44);
   }
 
   .dark.vibrancy .popover-surface {
-    background: hsl(var(--background) / 0.52);
+    background: hsl(234 16% 10% / 0.48);
   }
 
   .popover-card {
-    background: hsl(var(--glass-surface-bg));
-    border: 1px solid hsl(var(--glass-border));
+    background: hsl(0 0% 100% / 0.68);
+    border: 1px solid hsl(226 24% 58% / 0.16);
     box-shadow:
-      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
-      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom));
+      inset 0 1px 0 hsl(0 0% 100% / 0.88),
+      0 1px 2px hsl(226 26% 24% / 0.035),
+      0 4px 12px -6px hsl(226 30% 24% / 0.08);
+  }
+
+  .dark .popover-card {
+    background: hsl(234 14% 17% / 0.58);
+    border: 1px solid hsl(0 0% 100% / 0.09);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.11),
+      0 2px 8px -4px hsl(0 0% 0% / 0.35);
   }
 
   .popover-action-btn {
-    background: hsl(var(--glass-pill-bg));
-    border: 1px solid hsl(var(--glass-border));
-    box-shadow: inset 0 1px 0.5px hsl(var(--glass-rim-top));
+    background: hsl(0 0% 100% / 0.72);
+    border: 1px solid hsl(226 24% 58% / 0.17);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.9),
+      0 1px 2px hsl(226 26% 24% / 0.04);
+  }
+
+  .dark .popover-action-btn {
+    background: hsl(234 14% 20% / 0.65);
+    border: 1px solid hsl(0 0% 100% / 0.1);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.12),
+      0 1px 3px hsl(0 0% 0% / 0.3);
   }
 
   .popover-preview-stage {
@@ -633,7 +668,6 @@
   }
 
   .popover-preview-frame {
-    border: 1px solid hsl(var(--glass-border-strong));
     box-shadow: var(--shadow-lg);
     -webkit-backdrop-filter: saturate(200%) blur(32px);
     backdrop-filter: saturate(200%) blur(32px);

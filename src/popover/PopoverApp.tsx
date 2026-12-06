@@ -42,15 +42,27 @@ function PopoverContent() {
   const creditTask = useKeyCreditRefreshTask();
   const liveRequests = useLiveFeed();
 
-  // Re-snapshot 24h range + recent logs whenever the popover becomes focused.
+  // Re-snapshot 24h metrics + recent logs whenever the popover becomes focused,
+  // and clear any automatic WebKit first-control focus ring on open.
   useEffect(() => {
-    const onFocus = () => setRefreshTick((n) => n + 1);
+    const clearAutoFocus = () => {
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+      ) {
+        document.activeElement.blur();
+      }
+    };
+    clearAutoFocus();
+    const onFocus = () => {
+      clearAutoFocus();
+      setRefreshTick((n) => n + 1);
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   const usageRange = useMemo(() => {
-    // Re-evaluate window end on each focus refreshTick.
     void refreshTick;
     const now = Date.now();
     return {
@@ -68,7 +80,10 @@ function PopoverContent() {
   const proxyApiKey = settings.data?.proxyApiKey ?? '';
   const claudeProbeModel = settings.data?.claudeProbeModel ?? '';
 
-  const openMain = (screen?: 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings', provider?: KeyProvider) => {
+  const openMain = (
+    screen?: 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings',
+    provider?: KeyProvider,
+  ) => {
     void getIpc().windowOpenMain({
       ...(screen ? { screen } : {}),
       ...(provider ? { provider } : {}),
@@ -111,12 +126,14 @@ function PopoverContent() {
 
   const inTauri = isTauri();
 
+  // Explicitly clip with `rounded-[18px] overflow-hidden` in BOTH Tauri and
+  // browser preview so WebView pixels align 1:1 with macOS `windowEffects.radius = 18`.
   const surface = (
     <div
       className={
         inTauri
-          ? 'popover-surface flex h-screen w-screen flex-col overflow-hidden text-foreground select-none'
-          : 'popover-surface popover-preview-frame flex h-[476px] w-[352px] flex-col overflow-hidden rounded-[14px] text-foreground select-none'
+          ? 'popover-surface flex h-screen w-screen flex-col overflow-hidden rounded-[18px] text-foreground select-none'
+          : 'popover-surface popover-preview-frame flex h-[456px] w-[360px] flex-col overflow-hidden rounded-[18px] text-foreground select-none'
       }
     >
       <PopoverHeader

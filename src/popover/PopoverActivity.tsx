@@ -25,16 +25,24 @@ function formatLatency(ms: number): string {
   return `${Math.round(ms)}ms`;
 }
 
-function shortModelName(model: string | null, endpoint: string): string {
+function formatTargetLabel(
+  model: string | null,
+  endpoint: string,
+  method?: string,
+): string {
   if (model && model.trim() !== '') {
     const slash = model.lastIndexOf('/');
     return slash >= 0 ? model.slice(slash + 1) : model;
   }
-  return endpoint;
+  return method ? `${method} ${endpoint}` : endpoint;
 }
 
 function statusTone(log: RequestLog): 'ok' | 'warn' | 'err' {
-  if (log.errorKind === null && log.clientStatus >= 200 && log.clientStatus < 300) {
+  if (
+    log.errorKind === null &&
+    log.clientStatus >= 200 &&
+    log.clientStatus < 300
+  ) {
     return 'ok';
   }
   if (log.clientStatus >= 400 && log.clientStatus < 500) {
@@ -59,7 +67,7 @@ export function PopoverActivity({
       ? null
       : Math.max(0, (1 - usage.errorRate) * 100);
 
-  // Merge live WebSocket/Tauri events with initial SQLite snapshot, deduplicated by id.
+  // Merge live events with initial SQLite snapshot, deduplicated by id.
   const rows: LiveRequest[] = [];
   const seen = new Set<string>();
   for (const item of liveRequests) {
@@ -78,30 +86,34 @@ export function PopoverActivity({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      {/* 24h compact metric strip */}
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+      {/* 24h compact metric strip with inset dividers */}
       <button
         type="button"
         onClick={onOpenUsage}
-        className="popover-card grid grid-cols-3 divide-x divide-border/50 rounded-xl py-2 text-center transition-colors hover:border-foreground/20 hover:bg-foreground/[0.04]"
+        className="popover-card grid shrink-0 grid-cols-3 rounded-[13px] py-2 text-center outline-none transition-all duration-150 hover:border-foreground/15 hover:bg-white/85 active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring/60 dark:hover:bg-white/[0.11]"
       >
-        <div className="px-2">
-          <div className="text-[10px] text-muted-foreground">
+        <div className="relative px-2">
+          <div className="text-[10.5px] text-muted-foreground">
             {t('popover.requests24h')}
           </div>
-          <div className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="mt-0.5 font-mono text-[14.5px] font-semibold leading-tight tabular-nums text-foreground">
             {formatCompactCount(totalRequests)}
           </div>
+          <span
+            aria-hidden="true"
+            className="absolute right-0 top-1.5 bottom-1.5 w-px bg-border/55"
+          />
         </div>
-        <div className="px-2">
-          <div className="text-[10px] text-muted-foreground">
+        <div className="relative px-2">
+          <div className="text-[10.5px] text-muted-foreground">
             {t('popover.successRate')}
           </div>
           <div
             className={cn(
-              'mt-0.5 font-mono text-[13px] font-semibold tabular-nums',
+              'mt-0.5 font-mono text-[14.5px] font-semibold leading-tight tabular-nums',
               successRate === null
-                ? 'text-muted-foreground'
+                ? 'text-muted-foreground/70'
                 : successRate >= 98
                   ? 'text-[hsl(var(--status-active))]'
                   : successRate >= 90
@@ -111,12 +123,16 @@ export function PopoverActivity({
           >
             {successRate === null ? '—' : `${successRate.toFixed(1)}%`}
           </div>
+          <span
+            aria-hidden="true"
+            className="absolute right-0 top-1.5 bottom-1.5 w-px bg-border/55"
+          />
         </div>
         <div className="px-2">
-          <div className="text-[10px] text-muted-foreground">
+          <div className="text-[10.5px] text-muted-foreground">
             {t('popover.tokens24h')}
           </div>
-          <div className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="mt-0.5 font-mono text-[14.5px] font-semibold leading-tight tabular-nums text-foreground">
             {formatCompactCount(totalTokens)}
           </div>
         </div>
@@ -125,25 +141,25 @@ export function PopoverActivity({
       {/* Mini live request feed */}
       <section
         aria-label={t('popover.recentActivity')}
-        className="popover-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl"
+        className="popover-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-[13px]"
       >
-        <div className="flex items-center justify-between border-b border-border/45 px-3 py-1.5">
+        <div className="flex h-[30px] shrink-0 items-center justify-between border-b border-border/45 px-3">
           <span className="text-[11px] font-medium text-muted-foreground">
             {t('popover.recentActivity')}
           </span>
           <button
             type="button"
             onClick={onOpenLogs}
-            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
+            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-primary/90 outline-none transition-colors hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {t('popover.viewAllLogs')}
             <ChevronRight className="h-3 w-3" />
           </button>
         </div>
 
-        <div className="flex flex-1 flex-col divide-y divide-border/40">
+        <div className="flex flex-1 flex-col divide-y divide-border/35">
           {rows.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center px-3 py-4 text-[11.5px] text-muted-foreground">
+            <div className="flex flex-1 items-center justify-center px-3 text-[11.5px] text-muted-foreground/80">
               {t('popover.noRecentRequests')}
             </div>
           ) : (
@@ -154,7 +170,7 @@ export function PopoverActivity({
                     key={row.id}
                     type="button"
                     onClick={onOpenLogs}
-                    className="flex h-[32px] items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-foreground/[0.04]"
+                    className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-3 text-left outline-none transition-colors hover:bg-foreground/[0.045] focus-visible:bg-foreground/[0.06]"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <span
@@ -162,11 +178,15 @@ export function PopoverActivity({
                         className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary"
                       />
                       <span className="truncate font-mono text-[11.5px] text-foreground">
-                        {shortModelName(row.started.model, row.started.endpoint)}
+                        {formatTargetLabel(
+                          row.started.model,
+                          row.started.endpoint,
+                          row.started.method,
+                        )}
                       </span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-primary">
-                      <span>{t('popover.streaming')}</span>
+                    <span className="shrink-0 rounded-full bg-primary/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary">
+                      {t('popover.streaming')}
                     </span>
                   </button>
                 );
@@ -176,7 +196,9 @@ export function PopoverActivity({
               const tone = statusTone(log);
               const badgeText =
                 log.errorKind !== null && log.origin === 'proxy'
-                  ? log.errorKind
+                  ? t(`logs.outcome.${log.errorKind}`, {
+                      defaultValue: log.errorKind,
+                    })
                   : String(log.clientStatus);
 
               return (
@@ -184,7 +206,7 @@ export function PopoverActivity({
                   key={row.id}
                   type="button"
                   onClick={onOpenLogs}
-                  className="flex h-[32px] items-center justify-between gap-2 px-3 text-left transition-colors hover:bg-foreground/[0.04]"
+                  className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-3 text-left outline-none transition-colors hover:bg-foreground/[0.045] focus-visible:bg-foreground/[0.06]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span
@@ -199,21 +221,21 @@ export function PopoverActivity({
                       )}
                     />
                     <span className="truncate font-mono text-[11.5px] text-foreground/90">
-                      {shortModelName(log.model, log.endpoint)}
+                      {formatTargetLabel(log.model, log.endpoint, log.method)}
                     </span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] tabular-nums">
-                    <span className="text-muted-foreground">
+                  <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                    <span className="text-muted-foreground/85">
                       {formatLatency(log.totalMs || log.latencyMs)}
                     </span>
                     <span
                       className={cn(
-                        'min-w-[2.25rem] text-right font-medium',
+                        'rounded-md px-1.5 py-[1px] font-sans text-[10px] font-medium',
                         tone === 'ok'
-                          ? 'text-[hsl(var(--status-active))]'
+                          ? 'bg-[hsl(var(--status-active)/0.12)] font-mono text-[hsl(var(--status-active))]'
                           : tone === 'warn'
-                            ? 'text-[hsl(var(--status-cooling))]'
-                            : 'text-[hsl(var(--status-dead))]',
+                            ? 'bg-[hsl(var(--status-cooling)/0.13)] text-[hsl(var(--status-cooling))]'
+                            : 'bg-[hsl(var(--status-dead)/0.13)] text-[hsl(var(--status-dead))]',
                       )}
                     >
                       {badgeText}

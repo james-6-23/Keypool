@@ -32,8 +32,8 @@
         "label": "popover",
         "title": "Keypool",
         "url": "index.html?window=popover",
-        "width": 352,
-        "height": 476,
+        "width": 360,
+        "height": 456,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -45,7 +45,7 @@
         "windowEffects": {
           "effects": ["popover"],
           "state": "active",
-          "radius": 14
+          "radius": 18
         }
       }
     ],
