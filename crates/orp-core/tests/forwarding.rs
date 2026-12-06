@@ -88,6 +88,28 @@ async fn client_credentials_never_reach_the_upstream() {
 }
 
 #[tokio::test]
+async fn upstream_is_asked_for_an_uncompressed_body() {
+    // SDKs send `accept-encoding: gzip` by default. If that reached upstream,
+    // a compressed reply would blind the usage tee and every token count would
+    // be null. The proxy asks for identity instead; the body is untouched.
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let proxy = start_proxy(&mock.base, keys()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .header("accept-encoding", "gzip, deflate, br")
+        .body(r#"{"model":"x"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        mock.only_request().header("accept-encoding"),
+        Some("identity")
+    );
+}
+
+#[tokio::test]
 async fn deepseek_routes_use_only_deepseek_keys_and_map_auth_per_protocol() {
     let mock = MockUpstream::start(Behavior::Echo).await;
     let store = Store::open(temp_db()).unwrap();
@@ -850,6 +872,54 @@ async fn client_disconnect_tears_down_the_upstream_request() {
     assert!(
         took < Duration::from_secs(3),
         "teardown took {took:?}, which is suspiciously close to the stream just finishing"
+    );
+}
+
+#[tokio::test]
+async fn a_client_leaving_a_buffered_response_still_produces_a_log() {
+    // Non-streaming: the proxy buffers the whole upstream body before replying.
+    // If the client gives up while that body is still arriving, the handler
+    // future is dropped — and `request:started` must still be paired with a
+    // `RequestLog`, or the UI shows an in-flight row forever.
+    let mock = MockUpstream::start(Behavior::SlowJson {
+        chunks: (0..40)
+            .map(|i| {
+                if i == 0 {
+                    "{\"x\":\"".into()
+                } else {
+                    "a".into()
+                }
+            })
+            .collect(),
+        gap: Duration::from_millis(50),
+    })
+    .await;
+    let (proxy, logs) = start_proxy_observed(&mock.base, keys()).await;
+
+    let result = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await;
+    assert!(result.is_err(), "the client was supposed to time out");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while logs.logs().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(logs.started().len(), 1, "the head had arrived");
+    let log = logs.only();
+    assert_eq!(log.error_kind, Some(ErrorKind::StreamTruncated));
+    assert!(
+        log.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("client disconnected"),
+        "{:?}",
+        log.error
     );
 }
 

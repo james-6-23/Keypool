@@ -7,7 +7,7 @@ import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { useTranslation } from '@/lib/i18n';
 import type { KeyProviderFilter } from '@/lib/keyListView';
-import { useWorkbench } from '@/stores/workbenchStore';
+import { useWorkbench, useWorkbenchSelector } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
 
 const SCOPE_OPTIONS: ReadonlyArray<{
@@ -22,7 +22,8 @@ const SCOPE_OPTIONS: ReadonlyArray<{
 
 export function TopBar() {
   const { t } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('screen', 'providerScope');
+  const labHasSession = useWorkbenchSelector((s) => s.labStatus.hasSession);
   const keys = useKeys();
   const importProgress = useKeyImportProgress();
   const probeTask = useKeyProbeTask();
@@ -150,7 +151,7 @@ export function TopBar() {
                 {t('lab.topbar.history')}
               </span>
             </Button>
-            {wb.labStatus.hasSession && (
+            {labHasSession && (
               <Button
                 type="button"
                 variant="outline"

@@ -11,9 +11,18 @@
 
 use std::time::Duration;
 
-use http::StatusCode;
+use http::{HeaderMap, StatusCode};
 
 use crate::Config;
+
+/// How long a `402` benches a key. Long enough that a depleted key is not
+/// hammered every minute, short enough that a top-up is noticed the same
+/// session. After it elapses §2.3's liveness probe decides.
+pub const COOLDOWN_PAYMENT: Duration = Duration::from_secs(30 * 60);
+
+/// Ceiling on an upstream-supplied `Retry-After`, so one hostile or buggy
+/// header cannot bench a key for a week.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// What a response implies about the key that produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +56,15 @@ pub fn classify(status: StatusCode, config: &Config) -> Disposition {
             key_action: KeyAction::Kill,
             retry: true,
         },
+        // `402` is *not* proof the key is spent. OpenRouter also answers 402
+        // with "requires more credits, or fewer max_tokens" — a property of
+        // this request against this balance. Claude Code sends large
+        // `max_tokens`, so killing here would walk every low-balance key into
+        // `dead` for good, and a later top-up would never bring one back.
+        // A long cooldown keeps the key out of rotation without making the
+        // verdict permanent; another key with more headroom may succeed.
         402 => Disposition {
-            key_action: KeyAction::Kill,
+            key_action: KeyAction::Cool(COOLDOWN_PAYMENT),
             retry: true,
         },
         429 => Disposition {
@@ -79,6 +95,34 @@ pub fn classify(status: StatusCode, config: &Config) -> Disposition {
             retry: false,
         },
     }
+}
+
+/// [`classify`], plus what the response headers add: a `429` carrying
+/// `Retry-After` (delta-seconds or HTTP-date) cools for exactly that long,
+/// clamped to `1s..=1h`, instead of the configured flat duration.
+pub fn classify_response(status: StatusCode, headers: &HeaderMap, config: &Config) -> Disposition {
+    let mut d = classify(status, config);
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        if let Some(wait) = retry_after(headers) {
+            d.key_action = KeyAction::Cool(wait.clamp(Duration::from_secs(1), MAX_RETRY_AFTER));
+        }
+    }
+    d
+}
+
+/// Parse `Retry-After` as delta-seconds or an HTTP-date.
+pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    let delta = when.with_timezone(&chrono::Utc) - chrono::Utc::now();
+    Some(delta.to_std().unwrap_or(Duration::ZERO))
 }
 
 /// §2.2's last row: a timeout or connect failure never produced a status.
@@ -113,15 +157,71 @@ mod tests {
     }
 
     #[test]
-    fn only_401_and_402_kill_a_key() {
-        for code in [401, 402] {
-            assert_eq!(at(code).key_action, KeyAction::Kill, "{code}");
-            assert!(at(code).retry, "{code}");
-        }
+    fn only_401_kills_a_key() {
+        assert_eq!(at(401).key_action, KeyAction::Kill);
+        assert!(at(401).retry);
         // Every other status in the table must leave the key alive.
-        for code in [400, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504, 200] {
+        for code in [
+            400, 402, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504, 200,
+        ] {
             assert_ne!(at(code).key_action, KeyAction::Kill, "{code} killed a key");
         }
+    }
+
+    #[test]
+    fn a_402_cools_for_a_long_time_and_retries_on_another_key() {
+        // THE second regression guard. OpenRouter's 402 can mean "this request
+        // asks for more max_tokens than this balance covers" — killing would
+        // burn every low-balance key permanently on one large request.
+        let d = at(402);
+        assert_eq!(d.key_action, KeyAction::Cool(COOLDOWN_PAYMENT));
+        assert!(d.retry);
+    }
+
+    #[test]
+    fn a_429_honours_retry_after_seconds_and_dates() {
+        let mut h = HeaderMap::new();
+        h.insert(http::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(
+            classify_response(StatusCode::TOO_MANY_REQUESTS, &h, &cfg()).key_action,
+            KeyAction::Cool(Duration::from_secs(7))
+        );
+
+        // Clamped: a zero wait still benches for a second, a huge one for an hour.
+        h.insert(http::header::RETRY_AFTER, "0".parse().unwrap());
+        assert_eq!(
+            classify_response(StatusCode::TOO_MANY_REQUESTS, &h, &cfg()).key_action,
+            KeyAction::Cool(Duration::from_secs(1))
+        );
+        h.insert(http::header::RETRY_AFTER, "999999".parse().unwrap());
+        assert_eq!(
+            classify_response(StatusCode::TOO_MANY_REQUESTS, &h, &cfg()).key_action,
+            KeyAction::Cool(MAX_RETRY_AFTER)
+        );
+
+        let future = chrono::Utc::now() + chrono::Duration::seconds(120);
+        h.insert(
+            http::header::RETRY_AFTER,
+            future.to_rfc2822().parse().unwrap(),
+        );
+        let KeyAction::Cool(wait) =
+            classify_response(StatusCode::TOO_MANY_REQUESTS, &h, &cfg()).key_action
+        else {
+            panic!("429 must cool");
+        };
+        assert!((110..=120).contains(&wait.as_secs()), "{wait:?}");
+
+        // Garbage falls back to the configured duration; other statuses ignore it.
+        h.insert(http::header::RETRY_AFTER, "soon".parse().unwrap());
+        assert_eq!(
+            classify_response(StatusCode::TOO_MANY_REQUESTS, &h, &cfg()).key_action,
+            KeyAction::Cool(Duration::from_secs(cfg().cooldown_rate_limit_secs))
+        );
+        h.insert(http::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(
+            classify_response(StatusCode::SERVICE_UNAVAILABLE, &h, &cfg()).key_action,
+            KeyAction::Cool(Duration::from_secs(cfg().cooldown_server_error_secs))
+        );
     }
 
     #[test]

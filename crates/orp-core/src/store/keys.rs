@@ -481,12 +481,17 @@ impl Store {
             match action {
                 KeyAction::Untouched => return Ok(None),
                 KeyAction::Succeeded => {
+                    // A cooling key whose cooldown is still in the *future*
+                    // cannot have been leased since it cooled — so this success
+                    // belongs to a request leased *before* a concurrent 429/5xx
+                    // benched it. Wiping that fresh cooldown would put a
+                    // rate-limited key straight back into rotation.
                     conn.execute(
                         "UPDATE keys SET consecutive_failures = 0, last_error = NULL, \
                          status = CASE WHEN status = 'cooling' THEN 'active' ELSE status END, \
                          cooldown_until = CASE WHEN status = 'cooling' THEN NULL ELSE cooldown_until END \
-                         WHERE id = ?1",
-                        params![id],
+                         WHERE id = ?1 AND NOT (status = 'cooling' AND cooldown_until > ?2)",
+                        params![id, encode_ts(Utc::now())],
                     )?;
                 }
                 KeyAction::Cool(d) => {
@@ -588,6 +593,24 @@ impl Store {
     }
 
     /// §2.3: a successful probe returns the key to service.
+    /// Background-sweep variant of [`Self::mark_probe_success`]: only revives
+    /// a key that is *still* the cooling-and-due key the sweep picked. If live
+    /// traffic re-cooled it while the probe was in flight, or the user
+    /// disabled or deleted it meanwhile, the probe result is stale and dropped.
+    pub fn mark_probe_success_if_still_due(&self, id: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE keys SET status = 'active', cooldown_until = NULL, \
+                 consecutive_failures = 0, last_error = NULL \
+                 WHERE id = ?1 AND status = 'cooling' \
+                 AND (cooldown_until IS NULL OR cooldown_until <= ?2)",
+                params![id, encode_ts(Utc::now())],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
     pub fn mark_probe_success(&self, id: &str) -> Result<ApiKey> {
         {
             let conn = self.lock();
@@ -764,6 +787,59 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_late_success_does_not_wipe_a_fresh_cooldown() {
+        // Request 1 leased the key, then request 2 got a 429 and cooled it.
+        // Request 1's success arriving afterwards must not undo that.
+        let s = store();
+        let id = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+        s.apply_key_action(&id, KeyAction::Cool(std::time::Duration::from_secs(60)))
+            .unwrap();
+        s.apply_key_action(&id, KeyAction::Succeeded).unwrap();
+        let key = s.key_by_id(&id).unwrap();
+        assert_eq!(key.status, KeyStatus::Cooling);
+        assert!(key.cooldown_until.is_some());
+
+        // Whereas a success on a cooling key whose cooldown has *elapsed*
+        // (i.e. it was legitimately leased again) does restore it.
+        s.apply_key_action(&id, KeyAction::Cool(std::time::Duration::ZERO))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.apply_key_action(&id, KeyAction::Succeeded).unwrap();
+        assert_eq!(s.key_by_id(&id).unwrap().status, KeyStatus::Active);
+    }
+
+    #[test]
+    fn a_sweep_probe_result_is_dropped_if_the_key_changed_meanwhile() {
+        let s = store();
+        let id = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+
+        // Traffic re-cooled the key while its probe was in flight.
+        s.apply_key_action(&id, KeyAction::Cool(std::time::Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!(
+            s.mark_probe_success_if_still_due(&id).unwrap().status,
+            KeyStatus::Cooling
+        );
+
+        // The user disabled it meanwhile: a background probe must not re-enable it.
+        s.keys_set_enabled(&id, false).unwrap();
+        assert_eq!(
+            s.mark_probe_success_if_still_due(&id).unwrap().status,
+            KeyStatus::Disabled
+        );
+
+        // A due cooling key is revived as before.
+        s.keys_set_enabled(&id, true).unwrap();
+        s.apply_key_action(&id, KeyAction::Cool(std::time::Duration::ZERO))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(
+            s.mark_probe_success_if_still_due(&id).unwrap().status,
+            KeyStatus::Active
+        );
     }
 
     #[test]

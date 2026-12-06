@@ -293,6 +293,74 @@ async fn openai_chat_404_auto_fallbacks_to_responses_and_sets_suggested_protocol
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn a_200_stream_carrying_an_error_or_nothing_is_not_a_pass() {
+    // New API / One API relays answer 200 and put the failure inside the
+    // stream with no `type` field. A role-only stream ending in [DONE] is the
+    // other face of the same dead relay. Neither may read as "alive".
+    let base = spawn_mock(Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            match body["model"].as_str().unwrap_or("") {
+                "error-in-stream" => sse_response(vec![
+                    "data: {\"error\":{\"message\":\"no available channel for model\",\"type\":\"new_api_error\"}}\n\n",
+                    "data: [DONE]\n\n",
+                ]),
+                "role-only" => sse_response(vec![
+                    "data: {\"id\":\"1\",\"model\":\"role-only\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+                    "data: [DONE]\n\n",
+                ]),
+                _ => sse_response(vec![
+                    "data: {\"id\":\"1\",\"model\":\"fine\",\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+                    "data: [DONE]\n\n",
+                ]),
+            }
+        }),
+    ))
+    .await;
+
+    let http = build_tester_http_client().unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    let probe = |model: &'static str| {
+        let http = http.clone();
+        let cancel = cancel.clone();
+        let base = base.clone();
+        async move {
+            probe_model(
+                &http,
+                &ProbeModelRequest {
+                    base_url: format!("{base}/v1"),
+                    raw_url_mode: false,
+                    secret: Some(SecretString::new("sk-test1234567890abcdef")),
+                    protocol: ProtocolKind::OpenAiChat,
+                    model_id: model.into(),
+                    profile: ProbeProfile::Identity,
+                    custom_prompt: None,
+                    language: "en".into(),
+                },
+                cancel,
+            )
+            .await
+        }
+    };
+
+    let err = probe("error-in-stream").await;
+    assert_eq!(err.status, ProbeModelStatus::Failed);
+    assert!(
+        err.error_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no available channel"),
+        "{:?}",
+        err.error_detail
+    );
+
+    let empty = probe("role-only").await;
+    assert_eq!(empty.status, ProbeModelStatus::Failed);
+
+    assert_eq!(probe("fine").await.status, ProbeModelStatus::Passed);
+}
+
+#[tokio::test]
 async fn anthropic_messages_sse_probe() {
     let base = spawn_mock(Router::new().route(
         "/v1/messages",
@@ -691,6 +759,49 @@ async fn active_capability_probes_verify_vision_tools_reasoning_and_json_schema(
             o.capability, o.detail
         );
     }
+}
+
+#[tokio::test]
+async fn active_probes_adapt_to_models_that_reject_max_tokens() {
+    // GPT-5 / o-series answer `max_tokens` with a 400 and only ever report
+    // reasoning as a hidden token count. Both used to fail every Deep probe
+    // against api.openai.com.
+    let base = spawn_mock(Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            if body.get("max_tokens").is_some() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": { "message":
+                        "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } })),
+                )
+                    .into_response();
+            }
+            assert!(body.get("max_completion_tokens").is_some());
+            Json(json!({
+                "choices": [{ "message": { "content": "9.9" } }],
+                "usage": { "completion_tokens_details": { "reasoning_tokens": 128 } }
+            }))
+            .into_response()
+        }),
+    ))
+    .await;
+
+    let http = build_tester_http_client().unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    let outcomes = run_active_probes(
+        &http,
+        &format!("{base}/v1"),
+        false,
+        Some(&SecretString::new("sk-activeTest1234567890")),
+        ProtocolKind::OpenAiChat,
+        "o3-strict",
+        &[CapabilityKey::Reasoning],
+        cancel,
+    )
+    .await;
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].passed, "{:?}", outcomes[0].detail);
 }
 
 // ---------------------------------------------------------------------------

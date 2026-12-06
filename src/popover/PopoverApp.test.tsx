@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PopoverApp } from './PopoverApp';
 import { buildClientEnvSnippet } from './PopoverQuickActions';
-import { __setIpcForTests, createMockIpc, type IpcApi } from '@/lib/ipc';
+import { __setIpcForTests, type IpcApi } from '@/lib/ipc';
+import { createMockIpc } from '@/lib/ipc/mock';
 import { setLanguage } from '@/lib/i18n';
 
 function renderPopover() {

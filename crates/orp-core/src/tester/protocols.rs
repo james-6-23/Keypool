@@ -714,6 +714,9 @@ pub async fn detect_endpoint(
         req.raw_url_mode,
         primary,
         req.secret.as_ref(),
+        // Gemini was hinted or inferred from the host/key: the legacy
+        // `?key=` fallback is a reasonable guess here.
+        true,
     )
     .await;
     warnings.extend(primary_outcome.warnings.clone());
@@ -801,7 +804,12 @@ pub async fn detect_endpoint(
                 let base = normalized_base_url.clone();
                 let raw = req.raw_url_mode;
                 let secret = req.secret.clone();
-                async move { fetch_models_for_protocol(&http, &base, raw, p, secret.as_ref()).await }
+                // Speculative: never put the key in a URL query string for a
+                // host we are only guessing speaks Gemini — it would land in
+                // that relay's (or a WAF's) access logs on any 401/403.
+                async move {
+                    fetch_models_for_protocol(&http, &base, raw, p, secret.as_ref(), false).await
+                }
             });
 
             let outcomes = futures::future::join_all(futs).await;
@@ -938,9 +946,17 @@ async fn fetch_models_for_protocol(
     raw_url_mode: bool,
     protocol: ProtocolKind,
     secret: Option<&SecretString>,
+    allow_query_key_fallback: bool,
 ) -> ModelsFetchOutcome {
     if protocol == ProtocolKind::GeminiNative {
-        return fetch_gemini_models(http, base_url, raw_url_mode, secret).await;
+        return fetch_gemini_models(
+            http,
+            base_url,
+            raw_url_mode,
+            secret,
+            allow_query_key_fallback,
+        )
+        .await;
     }
 
     let url = build_models_url(base_url, raw_url_mode, protocol);
@@ -1157,6 +1173,7 @@ async fn fetch_gemini_models(
     base_url: &str,
     raw_url_mode: bool,
     secret: Option<&SecretString>,
+    allow_query_key_fallback: bool,
 ) -> ModelsFetchOutcome {
     let base_models_url = build_models_url(base_url, raw_url_mode, ProtocolKind::GeminiNative);
     let display_url = sanitize_url_for_display(&base_models_url);
@@ -1236,6 +1253,7 @@ async fn fetch_gemini_models(
         let status_code = resp.status().as_u16();
         // Legacy Gemini relay fallback: retry with `?key=` ONLY on 401/403 once.
         if (status_code == 401 || status_code == 403)
+            && allow_query_key_fallback
             && !use_query_key_fallback
             && secret.is_some_and(|s| !s.is_empty())
             && page_token.is_none()
@@ -1903,12 +1921,7 @@ async fn probe_openai_chat_with_retries(
         // Retry 1: 400 complaining about `max_tokens` -> switch to `max_completion_tokens`
         if res.http_status == Some(400)
             && !use_max_completion_tokens
-            && (err_lower.contains("max_completion_tokens")
-                || (err_lower.contains("max_tokens")
-                    && (err_lower.contains("unsupported")
-                        || err_lower.contains("not supported")
-                        || err_lower.contains("use 'max_completion_tokens'")
-                        || err_lower.contains("invalid"))))
+            && rejects_max_tokens(&err_lower)
         {
             use_max_completion_tokens = true;
             attempt += 1;
@@ -2275,7 +2288,10 @@ async fn execute_single_probe(
         String::new()
     };
 
-    if combined_reply.is_empty() && acc.output_tokens.unwrap_or(0) == 0 && !acc.saw_sse_data {
+    // No text, no reasoning, no billed output tokens: the "model" said nothing.
+    // A stream of just a role chunk and `[DONE]` used to pass because *some*
+    // SSE data had arrived; that is exactly what a dead relay looks like.
+    if combined_reply.is_empty() && acc.output_tokens.unwrap_or(0) == 0 {
         return failed_probe_result(
             model_id,
             protocol,
@@ -2375,30 +2391,44 @@ fn compute_tokens_per_sec(
     Some((tps * 10.0).round() / 10.0)
 }
 
+/// An OpenAI-style 400 saying this model wants `max_completion_tokens`
+/// instead of `max_tokens` (o-series, GPT-5). `err_lower` must be lowercase.
+pub(crate) fn rejects_max_tokens(err_lower: &str) -> bool {
+    err_lower.contains("max_completion_tokens")
+        || (err_lower.contains("max_tokens")
+            && (err_lower.contains("unsupported")
+                || err_lower.contains("not supported")
+                || err_lower.contains("invalid")))
+}
+
+/// An OpenAI-style 400 rejecting a non-default `temperature` (reasoning
+/// models only accept the default). `err_lower` must be lowercase.
+pub(crate) fn rejects_temperature(err_lower: &str) -> bool {
+    err_lower.contains("temperature")
+        && (err_lower.contains("unsupported")
+            || err_lower.contains("not supported")
+            || err_lower.contains("only the default")
+            || err_lower.contains("does not support"))
+}
+
 /// Compare requested model ID with upstream's returned model ID, tolerating
-/// provider prefixes (`openai/gpt-4o` vs `gpt-4o`) and dated snapshot suffixes
-/// (`gpt-4o` vs `gpt-4o-2024-08-06`), while flagging real substitutions
-/// (`gpt-6-astra` vs `codex-gpt-5`).
+/// provider prefixes (`openai/gpt-4o` vs `gpt-4o`), separator spelling
+/// (`claude-sonnet-4.5` vs `claude-sonnet-4-5`) and *snapshot* suffixes
+/// (`gpt-4o` vs `gpt-4o-2024-08-06`, `gpt-4` vs `gpt-4-0613`,
+/// `gemini-1.5-pro` vs `gemini-1.5-pro-002`, `-latest`, `-preview-06-05`,
+/// `@20241022`).
+///
+/// Anything else is a different model. In particular a same-family
+/// *downgrade* — `gpt-4o` → `gpt-4o-mini`, `gemini-2.5-flash` →
+/// `gemini-2.5-flash-lite`, `claude-opus-4-1` → `claude-opus-4` — is the most
+/// common substitution a relay makes, so a bare shared prefix is never enough.
 pub(crate) fn is_model_mismatch(requested: &str, returned: &str) -> bool {
     let req = canonical_model_cmp(requested);
     let ret = canonical_model_cmp(returned);
     if req.is_empty() || ret.is_empty() {
         return false;
     }
-    if req == ret {
-        return false;
-    }
-    if let Some(rest) = ret.strip_prefix(&req) {
-        if rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('@') {
-            return false;
-        }
-    }
-    if let Some(rest) = req.strip_prefix(&ret) {
-        if rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('@') {
-            return false;
-        }
-    }
-    true
+    req != ret
 }
 
 fn canonical_model_cmp(id: &str) -> String {
@@ -2406,13 +2436,83 @@ fn canonical_model_cmp(id: &str) -> String {
     let lower = lower.strip_prefix("models/").unwrap_or(&lower);
     let lower = lower.rsplit_once('/').map(|(_, t)| t).unwrap_or(lower);
     let lower = lower.split(':').next().unwrap_or(lower);
-    let mut s = lower.to_string();
-    for suffix in ["-latest", "-preview"] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            s = stripped.to_string();
-        }
+    // Vertex spells snapshots `claude-3-5-sonnet@20241022`.
+    let lower = match lower.split_once('@') {
+        Some((head, tail)) if is_date8(tail) => head,
+        _ => lower,
+    };
+    let normalized: String = lower
+        .chars()
+        .map(|c| if c == '.' || c == '_' { '-' } else { c })
+        .collect();
+    let mut tokens: Vec<&str> = normalized.split('-').filter(|t| !t.is_empty()).collect();
+    strip_snapshot_tokens(&mut tokens);
+    tokens.join("-")
+}
+
+fn all_digits(t: &str) -> bool {
+    !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_date8(t: &str) -> bool {
+    t.len() == 8 && all_digits(t) && t.starts_with("20")
+}
+
+/// `0613`, `1106`, `0125`: a month-day snapshot, not a version number.
+fn is_mmdd(t: &str) -> bool {
+    if t.len() != 4 || !all_digits(t) {
+        return false;
     }
-    s
+    let month: u32 = t[..2].parse().unwrap_or(0);
+    let day: u32 = t[2..].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+/// Pop trailing snapshot markers until none is left. Never pops a plain
+/// version number (`4`, `4o`, `1`), which is what distinguishes
+/// `claude-opus-4-1` from `claude-opus-4`.
+fn strip_snapshot_tokens(tokens: &mut Vec<&str>) {
+    loop {
+        let n = tokens.len();
+        if n < 2 {
+            return;
+        }
+        let last = tokens[n - 1];
+        // `-2024-08-06`
+        if n >= 4
+            && tokens[n - 3].len() == 4
+            && tokens[n - 3].starts_with("20")
+            && all_digits(tokens[n - 3])
+            && tokens[n - 2].len() == 2
+            && all_digits(tokens[n - 2])
+            && last.len() == 2
+            && all_digits(last)
+        {
+            tokens.truncate(n - 3);
+            continue;
+        }
+        // `-preview-06-05` / `-exp-03-25`
+        if n >= 4
+            && matches!(tokens[n - 3], "preview" | "exp")
+            && tokens[n - 2].len() == 2
+            && all_digits(tokens[n - 2])
+            && last.len() == 2
+            && all_digits(last)
+        {
+            tokens.truncate(n - 2);
+            continue;
+        }
+        let snapshot = matches!(last, "latest" | "preview")
+            || is_date8(last)
+            || is_mmdd(last)
+            // Gemini revisions: `-001`, `-002`.
+            || (last.len() == 3 && last.starts_with('0') && all_digits(last));
+        if snapshot {
+            tokens.truncate(n - 1);
+            continue;
+        }
+        return;
+    }
 }
 
 /// Detect severe repetitive looping in model replies (e.g. a broken relay model
@@ -2528,6 +2628,26 @@ impl StreamAccumulator {
                 .and_then(Value::as_str)
                 .unwrap_or("upstream stream returned an error");
             self.stream_error = Some(msg.to_string());
+            return None;
+        }
+        // New API / One API relays commonly answer HTTP 200 and then put the
+        // failure in the stream as `data: {"error":{...}}` with no `type`.
+        // Without this the probe sees "some SSE data, no text" and passes.
+        if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+            let msg = err
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| err.as_str())
+                .unwrap_or("upstream stream returned an error");
+            self.stream_error = Some(msg.to_string());
+            return None;
+        }
+        // Gemini blocks a prompt with 200 + `promptFeedback.blockReason`.
+        if let Some(reason) = val
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+        {
+            self.stream_error = Some(format!("prompt blocked by upstream: {reason}"));
             return None;
         }
 
@@ -2804,68 +2924,87 @@ pub async fn chat_stream<F>(
         return;
     }
     let base = normalize_base_url(&req.base_url, req.raw_url_mode);
-    let payload = build_chat_payload(&req);
+    let mut payload = build_chat_payload(&req);
 
     let url = build_protocol_endpoint_url(&base, req.raw_url_mode, req.protocol, &req.model, true);
-    let rb = apply_protocol_auth(
-        http.post(&url)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream, application/json"),
-        req.protocol,
-        req.secret.as_ref(),
-    )
-    .json(&payload);
+    // At most two parameter adaptations (`max_tokens` → `max_completion_tokens`,
+    // drop `temperature`) for OpenAI reasoning models, mirroring the probe path.
+    let mut adaptations_left = 2u8;
+    let resp =
+        loop {
+            let rb = apply_protocol_auth(
+                http.post(&url)
+                    .header("content-type", "application/json")
+                    .header("accept", "text/event-stream, application/json"),
+                req.protocol,
+                req.secret.as_ref(),
+            )
+            .json(&payload);
 
-    let send_res = tokio::select! {
-        _ = cancel.changed() => {
-            on_event(ChatStreamEvent::Error {
-                error_category: ProbeErrorCategory::Cancelled,
-                message: "chat cancelled".into(),
-                http_status: None,
-            });
-            return;
-        }
-        r = rb.send() => r,
-    };
-
-    let resp = match send_res {
-        Ok(r) => r,
-        Err(e) => {
-            on_event(ChatStreamEvent::Error {
-                error_category: classify_reqwest_error(&e),
-                message: format_reqwest_error(e, req.secret.as_ref()),
-                http_status: None,
-            });
-            return;
-        }
-    };
-
-    let status_code = resp.status().as_u16();
-    let headers = resp.headers().clone();
-
-    if !(200..300).contains(&status_code) {
-        let body =
-            match read_bounded_bytes(resp, MAX_ERROR_BODY_BYTES, false, Some(&mut cancel)).await {
-                Ok(b) => String::from_utf8_lossy(&b).to_string(),
-                Err((cat, msg)) => {
+            let send_res = tokio::select! {
+                _ = cancel.changed() => {
                     on_event(ChatStreamEvent::Error {
-                        error_category: cat,
-                        message: scrub_secret(&msg, req.secret.as_ref()),
-                        http_status: Some(status_code),
+                        error_category: ProbeErrorCategory::Cancelled,
+                        message: "chat cancelled".into(),
+                        http_status: None,
+                    });
+                    return;
+                }
+                r = rb.send() => r,
+            };
+
+            let resp = match send_res {
+                Ok(r) => r,
+                Err(e) => {
+                    on_event(ChatStreamEvent::Error {
+                        error_category: classify_reqwest_error(&e),
+                        message: format_reqwest_error(e, req.secret.as_ref()),
+                        http_status: None,
                     });
                     return;
                 }
             };
-        on_event(ChatStreamEvent::Error {
-            error_category: classify_http_error(status_code, &headers, &body),
-            message: scrub_secret(
-                &extract_concise_error_detail(&body, Some(status_code)),
-                req.secret.as_ref(),
-            ),
-            http_status: Some(status_code),
-        });
-        return;
-    }
+
+            let status_code = resp.status().as_u16();
+            let headers = resp.headers().clone();
+
+            if !(200..300).contains(&status_code) {
+                let body =
+                    match read_bounded_bytes(resp, MAX_ERROR_BODY_BYTES, false, Some(&mut cancel))
+                        .await
+                    {
+                        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+                        Err((cat, msg)) => {
+                            on_event(ChatStreamEvent::Error {
+                                error_category: cat,
+                                message: scrub_secret(&msg, req.secret.as_ref()),
+                                http_status: Some(status_code),
+                            });
+                            return;
+                        }
+                    };
+                if status_code == 400
+                    && req.protocol == ProtocolKind::OpenAiChat
+                    && adaptations_left > 0
+                    && adapt_openai_chat_params(&mut payload, &body.to_ascii_lowercase())
+                {
+                    adaptations_left -= 1;
+                    continue;
+                }
+                on_event(ChatStreamEvent::Error {
+                    error_category: classify_http_error(status_code, &headers, &body),
+                    message: scrub_secret(
+                        &extract_concise_error_detail(&body, Some(status_code)),
+                        req.secret.as_ref(),
+                    ),
+                    http_status: Some(status_code),
+                });
+                return;
+            }
+            break resp;
+        };
+    let status_code = resp.status().as_u16();
+    let headers = resp.headers().clone();
 
     let content_type = headers
         .get("content-type")
@@ -2994,6 +3133,18 @@ pub async fn chat_stream<F>(
         return;
     }
 
+    if acc.text.trim().is_empty()
+        && acc.reasoning.trim().is_empty()
+        && acc.output_tokens.unwrap_or(0) == 0
+    {
+        on_event(ChatStreamEvent::Error {
+            error_category: ProbeErrorCategory::UpstreamError,
+            message: "upstream returned an empty reply".into(),
+            http_status: Some(status_code),
+        });
+        return;
+    }
+
     let total_ms = started.elapsed().as_millis() as u64;
     let tokens_per_sec = compute_tokens_per_sec(acc.output_tokens, acc.ttft_ms, total_ms);
     on_event(ChatStreamEvent::Done {
@@ -3003,6 +3154,28 @@ pub async fn chat_stream<F>(
         tokens_per_sec,
         returned_model: acc.returned_model,
     });
+}
+
+/// Rewrite an OpenAI Chat payload after a 400 that names a parameter the
+/// model refuses. Returns whether anything changed (and so a resend helps).
+fn adapt_openai_chat_params(payload: &mut Value, err_lower: &str) -> bool {
+    let Some(obj) = payload.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if rejects_max_tokens(err_lower) {
+        if let Some(max) = obj.remove("max_tokens") {
+            obj.insert("max_completion_tokens".into(), max);
+            changed = true;
+        }
+    }
+    if rejects_temperature(err_lower) && obj.remove("temperature").is_some() {
+        changed = true;
+    }
+    if err_lower.contains("stream_options") && obj.remove("stream_options").is_some() {
+        changed = true;
+    }
+    changed
 }
 
 fn build_chat_payload(req: &ChatStreamRequest) -> Value {
@@ -3088,11 +3261,17 @@ fn build_chat_payload(req: &ChatStreamRequest) -> Value {
             if !system_parts.is_empty() {
                 body["system"] = json!(system_parts.join("\n"));
             }
-            if let Some(t) = req.temperature {
-                body["temperature"] = json!(t);
-            }
             if req.enable_reasoning {
-                body["thinking"] = json!({ "type": "enabled", "budget_tokens": 1024 });
+                // Anthropic requires `budget_tokens < max_tokens` and rejects
+                // any temperature but the default while thinking. The UI's
+                // defaults (1024 tokens, 0.7) violate both.
+                let budget = 1024u32;
+                if max_tokens <= budget {
+                    body["max_tokens"] = json!(budget + max_tokens.max(1024));
+                }
+                body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+            } else if let Some(t) = req.temperature {
+                body["temperature"] = json!(t);
             }
             body
         }
@@ -3145,8 +3324,47 @@ mod tests {
             "claude-sonnet-4-5",
             "claude-sonnet-4-5-20250929"
         ));
+        assert!(!is_model_mismatch("gpt-4", "gpt-4-0613"));
+        assert!(!is_model_mismatch(
+            "gemini-1.5-pro",
+            "models/gemini-1.5-pro-002"
+        ));
+        assert!(!is_model_mismatch(
+            "claude-3-5-sonnet-20241022",
+            "claude-3-5-sonnet@20241022"
+        ));
+        assert!(!is_model_mismatch(
+            "gemini-2.5-pro",
+            "gemini-2.5-pro-preview-06-05"
+        ));
+        assert!(!is_model_mismatch(
+            "claude-3-7-sonnet-latest",
+            "claude-3-7-sonnet-20250219"
+        ));
+        assert!(!is_model_mismatch("claude-sonnet-4.5", "claude-sonnet-4-5"));
+        assert!(!is_model_mismatch("gpt-4o", "openai/gpt-4o"));
         assert!(is_model_mismatch("gpt-6-astra", "codex-gpt-5"));
         assert!(is_model_mismatch("claude-opus-4", "gpt-4o-mini"));
+    }
+
+    #[test]
+    fn model_mismatch_catches_same_family_downgrades() {
+        // The substitutions relays actually make: same family, cheaper tier.
+        for (requested, returned) in [
+            ("gpt-4o", "gpt-4o-mini"),
+            ("gpt-4o", "gpt-4o-mini-2024-07-18"),
+            ("gemini-2.5-flash", "gemini-2.5-flash-lite"),
+            ("claude-sonnet-4-5", "claude-sonnet-4"),
+            ("claude-opus-4-1", "claude-opus-4"),
+            ("claude-opus-4-1-20250805", "claude-opus-4-20250514"),
+            ("gpt-5", "gpt-5-nano"),
+            ("deepseek-reasoner", "deepseek-chat"),
+        ] {
+            assert!(
+                is_model_mismatch(requested, returned),
+                "{requested} -> {returned} must be flagged"
+            );
+        }
     }
 
     #[test]

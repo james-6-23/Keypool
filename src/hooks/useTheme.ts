@@ -61,6 +61,18 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/**
+ * Apply the stored theme class synchronously, before React's first render.
+ * `index.html` hardcodes `class="dark"` and the production CSP forbids an
+ * inline boot script, so `main.tsx` calls this on module evaluation —
+ * otherwise light-theme users see a dark flash until the lazy App chunk
+ * loads and `useTheme`'s effect runs.
+ */
+export function bootTheme(): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.toggle('dark', currentTheme === 'dark');
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {

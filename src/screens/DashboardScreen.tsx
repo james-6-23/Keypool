@@ -36,6 +36,7 @@ import { useTranslation } from '@/lib/i18n';
 import type { ApiKey, KeyProvider } from '@/lib/ipc';
 import { useLiveFeed } from '@/stores/LiveFeedProvider';
 import { useWorkbench } from '@/stores/workbenchStore';
+import { QueryErrorState } from '@/components/QueryErrorState';
 import { cn, formatClock, formatCompact, formatNumber, formatUptime } from '@/lib/utils';
 
 function buildClientSnippet(
@@ -265,7 +266,7 @@ function PoolCard({
 
 export function DashboardScreen() {
   const { t } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('providerScope');
   const status = useServerStatus();
   const toggleServer = useServerToggle();
   const keys = useKeys();
@@ -346,14 +347,25 @@ export function DashboardScreen() {
     [connectProvider, connectClient, port, proxyApiKey],
   );
 
-  const copyAddress = () => {
-    void navigator.clipboard?.writeText(proxyUrl);
+  const writeClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (!navigator.clipboard) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      toast.error(t('dashboard.copyFailed'));
+      return false;
+    }
+  };
+
+  const copyAddress = async () => {
+    if (!(await writeClipboard(proxyUrl))) return;
     setCopiedAddr(true);
     window.setTimeout(() => setCopiedAddr(false), 1500);
   };
 
-  const copySnippet = () => {
-    void navigator.clipboard?.writeText(snippet);
+  const copySnippet = async () => {
+    if (!(await writeClipboard(snippet))) return;
     setCopiedSnippet(true);
     toast.success(
       t('workbench.command.copiedSnippet', {
@@ -368,9 +380,22 @@ export function DashboardScreen() {
   const totalTok24h = usage24h.data?.totalTokens ?? 0;
   const errRate24h = usage24h.data?.errorRate ?? 0;
 
+  const failedQueries = [status, keys, usage24h].filter((q) => q.isError);
+  const retryFailed = () => {
+    for (const q of failedQueries) void q.refetch();
+  };
+
   return (
     <div className="page-shell">
       <div className="page-inner">
+        {failedQueries.length > 0 && (
+          <QueryErrorState
+            compact
+            error={failedQueries[0]!.error}
+            onRetry={retryFailed}
+            retrying={failedQueries.some((q) => q.isFetching)}
+          />
+        )}
         {/* Hero Server Control + 24h Live KPIs */}
         <section className="panel p-4">
           <div className="flex flex-wrap items-center justify-between gap-4">

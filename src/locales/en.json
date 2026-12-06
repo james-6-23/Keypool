@@ -133,7 +133,8 @@
     "delete": "Delete",
     "refresh": "Refresh",
     "prev": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "retry": "Retry"
   },
   "providers": {
     "openRouter": "OpenRouter",
@@ -733,6 +734,8 @@
     "refreshCredits": "Refresh credits",
     "deleteKey": "Delete key",
     "copyKey": "Copy full key",
+    "showKey": "Show full key",
+    "hideKey": "Hide key",
     "tokensTitle": "{{formatted}} tokens",
     "sort": {
       "default": "Default order",
@@ -798,7 +801,8 @@
       "copied": "Copied to clipboard",
       "copiedSelected": "Copied {{count}} keys, one per line",
       "copyFailed": "Could not copy",
-      "copiedBulk": "Copied {{count}} keys to clipboard"
+      "copiedBulk": "Copied {{count}} keys to clipboard",
+      "revealFailed": "Could not show the key"
     },
     "loading": "Loading keys…",
     "detail": {
@@ -874,7 +878,9 @@
       "toggleTheme": "Toggle light / dark theme",
       "toggleLang": "Switch English / 中文",
       "copyClient": "Copy {{provider}} · {{client}} env vars",
-      "copiedSnippet": "Copied {{provider}} · {{client}} config"
+      "copiedSnippet": "Copied {{provider}} · {{client}} config",
+      "keyCount_one": "{{count}} key",
+      "keyCount_other": "{{count}} keys"
     },
     "confirm": {
       "cancel": "Cancel",
@@ -1031,7 +1037,8 @@
       "unlimitedBalance": "Unlimited",
       "detect": "Detect",
       "detectInitial": "Detect",
-      "pasteNew": "Paste new"
+      "pasteNew": "Paste new",
+      "keyIndex": "Key {{current}}/{{total}}"
     },
     "warnings": {
       "noModels": "No models discovered from /models. Enter model IDs manually below to start probing.",
@@ -1199,7 +1206,15 @@
       "configCopied": "Client config copied",
       "importedToKeypool": "Imported {{count}} key(s) into {{provider}} pool",
       "alreadyInKeypool": "This key is already in your Keypool pool",
-      "autoMatchedProvider": "Auto-matched {{vendor}} from key prefix"
+      "autoMatchedProvider": "Auto-matched {{vendor}} from key prefix",
+      "savedListsFailed": "Could not load saved presets and history"
     }
+  },
+  "errorBoundary": {
+    "title": "Something went wrong",
+    "screenTitle": "This screen hit an unexpected error",
+    "description": "The rest of Keypool is still running. You can reload this view; if it keeps failing, restart the app.",
+    "reloadScreen": "Reload screen",
+    "reloadApp": "Reload app"
   }
 }

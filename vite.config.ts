@@ -10,9 +10,16 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, './src'),
     },
   },
+  // Tauri prints its own output; don't let Vite wipe it.
+  clearScreen: false,
   server: {
     port: 1420,
-    strictPort: false,
+    // tauri.conf devUrl points at 1420 — silently moving ports breaks the app.
+    strictPort: true,
+    watch: {
+      // Rust sources and cargo output churn constantly during `tauri dev`.
+      ignored: ['**/src-tauri/**', '**/target/**'],
+    },
   },
   test: {
     globals: true,

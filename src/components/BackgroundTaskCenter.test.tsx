@@ -8,7 +8,8 @@ import { useKeys } from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider } from '@/hooks/useKeyProbeTask';
 import { setLanguage } from '@/lib/i18n';
-import { __setIpcForTests, createMockIpc } from '@/lib/ipc';
+import { __setIpcForTests } from '@/lib/ipc';
+import { createMockIpc } from '@/lib/ipc/mock';
 import { BackgroundTaskCenter } from './BackgroundTaskCenter';
 
 function CreditRefreshHarness() {

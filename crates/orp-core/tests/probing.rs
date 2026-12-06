@@ -241,7 +241,9 @@ async fn a_sweep_returns_a_recovered_key_to_service() {
             .iter()
             .map(|request| request.path.as_str())
             .collect::<Vec<_>>(),
-        vec!["/v1/models", "/v1/credits", "/v1/messages"]
+        // Liveness hits the authenticated `/v1/credits`, not the public
+        // `/v1/models` catalogue — then the balance refresh, then Claude.
+        vec!["/v1/credits", "/v1/credits", "/v1/messages"]
     );
 
     // §3.3: recovery, the failed credits attempt, and the independent Claude
@@ -413,14 +415,24 @@ async fn a_manual_probe_pipelines_finished_keys_before_all_liveness_checks_end()
     assert_eq!(p.probe(None).await.unwrap().len(), 4);
 
     let requests = mock.requests();
-    let first_post = requests
-        .iter()
-        .position(|request| request.path != "/v1/models")
-        .unwrap();
-    let last_liveness = requests
-        .iter()
-        .rposition(|request| request.path == "/v1/models")
-        .unwrap();
+    // Liveness and the balance refresh share `/v1/credits`, so tell the stages
+    // apart per key: its first request is liveness, its second is credits.
+    let per_key_index = |nth: usize| -> Vec<usize> {
+        raw.lines()
+            .map(|secret| {
+                let authorization = format!("Bearer {secret}");
+                requests
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.header("authorization") == Some(authorization.as_str()))
+                    .nth(nth)
+                    .map(|(i, _)| i)
+                    .unwrap()
+            })
+            .collect()
+    };
+    let first_post = *per_key_index(1).iter().min().unwrap();
+    let last_liveness = *per_key_index(0).iter().max().unwrap();
     assert!(
         first_post < last_liveness,
         "credits/Claude work started only after every liveness request: {:?}",
@@ -439,7 +451,7 @@ async fn a_manual_probe_pipelines_finished_keys_before_all_liveness_checks_end()
             .collect();
         assert_eq!(
             paths,
-            vec!["/v1/models", "/v1/credits", "/v1/messages"],
+            vec!["/v1/credits", "/v1/credits", "/v1/messages"],
             "per-key stage order changed for {secret}"
         );
     }

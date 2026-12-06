@@ -1575,6 +1575,13 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       }
     },
 
+    async keysReveal(args: { id: string }) {
+      await lag();
+      const secret = secrets.get(args.id);
+      if (secret === undefined) throw new Error('That key no longer exists.');
+      return secret;
+    },
+
     async keysCopyBulk(args: { ids: string[] }) {
       await lag();
       if (args.ids.length === 0) return;
@@ -2117,7 +2124,13 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     },
 
     async testerProbeModels(input) {
-      const runId = `mock-probe-${nextTesterRunSeq++}`;
+      const requestedRunId = input.runId?.trim() ?? '';
+      const runId =
+        requestedRunId.length > 0 &&
+        requestedRunId.length <= 64 &&
+        /^[A-Za-z0-9-]+$/.test(requestedRunId)
+          ? requestedRunId
+          : `mock-probe-${nextTesterRunSeq++}`;
       const runState = { cancelled: false };
       activeTesterRuns.set(runId, runState);
 

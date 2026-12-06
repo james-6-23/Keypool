@@ -24,10 +24,7 @@ bytes = "1"
 
 # http server
 axum = "0.8"
-tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
 http = "1"
-http-body-util = "0.1"
 
 # http client (upstream = OpenRouter)
 reqwest = { version = "0.12", default-features = false, features = [
@@ -45,7 +42,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 rusqlite = { version = "0.31", features = ["bundled", "chrono"] }
 
 # concurrency
-dashmap = "6"
 arc-swap = "1"
 
 # errors / logging

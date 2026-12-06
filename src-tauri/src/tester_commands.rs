@@ -49,9 +49,12 @@ where
         .map_err(|e| crate::i18n::core_error(lang, &orp_core::Error::Other(anyhow::anyhow!(e))))?
 }
 
+/// Resolve the credential for a request that will be sent to `target_base_url`.
+/// A saved preset's key is only released for that preset's own host.
 async fn resolve_auth(
     shared: &Arc<Shared>,
     auth: EndpointAuth,
+    target_base_url: &str,
 ) -> Result<Option<SecretString>, String> {
     match auth {
         EndpointAuth::None => Ok(None),
@@ -65,9 +68,10 @@ async fn resolve_auth(
         }
         EndpointAuth::Preset { preset_id } => {
             let s = shared.clone();
+            let target = target_base_url.to_string();
             run_blocking(shared, move || {
                 s.store
-                    .get_endpoint_preset_secret(&preset_id)
+                    .get_endpoint_preset_secret_for(&preset_id, &target)
                     .map_err(|e| ui(&s, e))
             })
             .await
@@ -196,6 +200,11 @@ pub struct TesterProbeModelsInput {
     pub vendor_hint: Option<String>,
     #[serde(default)]
     pub save_history: bool,
+    /// Client-generated run id, so the UI can filter `tester:probe-progress`
+    /// events from the very first one. Ignored unless it is non-empty, at
+    /// most 64 chars, and only `[A-Za-z0-9-]`; a server id is minted instead.
+    #[serde(default)]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -357,7 +366,7 @@ pub async fn tester_detect_endpoint(
     input: TesterDetectEndpointInput,
 ) -> Result<DetectedEndpoint, String> {
     let s = shared.inner().clone();
-    let secret = resolve_auth(&s, input.auth).await?;
+    let secret = resolve_auth(&s, input.auth, &input.base_url).await?;
 
     detect_endpoint(
         &s.tester_http,
@@ -385,11 +394,22 @@ pub async fn tester_probe_models(
         EndpointAuth::Preset { preset_id } => Some(preset_id.clone()),
         _ => None,
     };
-    let secret = resolve_auth(&s, input.auth).await?;
-    let key_masked = secret.as_ref().map(SecretString::masked);
-
-    let run_id = Uuid::new_v4().to_string();
+    let run_id = input
+        .run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // Register before resolving auth, so a cancel sent with the client's
+    // `runId` during that await is not lost.
     let (guard, cancel_rx) = RunCleanupGuard::register(s.clone(), run_id.clone());
+    let secret = resolve_auth(&s, input.auth, &input.base_url).await?;
+    let key_masked = secret.as_ref().map(SecretString::masked);
 
     let results = run_probe_batch(
         &s.tester_http,
@@ -480,7 +500,7 @@ pub async fn tester_chat_stream(
     on_event: Channel<ChatStreamEvent>,
 ) -> Result<TesterChatStreamResult, String> {
     let s = shared.inner().clone();
-    let secret = resolve_auth(&s, input.auth).await?;
+    let secret = resolve_auth(&s, input.auth, &input.base_url).await?;
 
     let run_id = Uuid::new_v4().to_string();
     let (guard, cancel_rx) = RunCleanupGuard::register(s.clone(), run_id.clone());

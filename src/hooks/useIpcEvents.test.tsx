@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
   render,
@@ -8,18 +10,22 @@ import {
 } from '@testing-library/react';
 import {
   __setIpcForTests,
-  createMockIpc,
+  type ApiKey,
   type IpcApi,
   type KeyImportProgress,
   type RequestLog,
   type RequestStarted,
 } from '@/lib/ipc';
+import { createMockIpc } from '@/lib/ipc/mock';
 import { ImportProgressIndicator } from '@/components/ImportProgressIndicator';
 import {
+  createKeyUpdateBatcher,
+  useIpcEventBridge,
   useKeyImportProgress,
   useRecentRequests,
   completedOnly,
 } from './useIpcEvents';
+import { queryKeys } from './useIpc';
 
 /**
  * A hand-driven IPC stub. The seeded mock emits on a timer, which is useless
@@ -303,5 +309,125 @@ describe('useRecentRequests — request:started / request:done pairing', () => {
     act(() => harness.emit('request:started', startedEvent('r1')));
 
     await waitFor(() => expect(result.current).toHaveLength(1));
+  });
+});
+
+describe('key:updated batching and deleted-key tombstones', () => {
+  let harness: ReturnType<typeof makeControllableIpc>;
+
+  beforeEach(() => {
+    harness = makeControllableIpc();
+    __setIpcForTests(harness.ipc);
+  });
+
+  afterEach(() => {
+    __setIpcForTests(null);
+  });
+
+  async function setup() {
+    const seed = (await harness.ipc.keysList()).slice(0, 3);
+    expect(seed.length).toBe(3);
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    qc.setQueryData(queryKeys.keys, seed);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const hook = renderHook(() => useIpcEventBridge(), { wrapper });
+    await waitFor(() => {
+      expect(harness.listenerCount('key:updated')).toBe(1);
+      expect(harness.listenerCount('keys:deleted')).toBe(1);
+    });
+    const cached = () => qc.getQueryData<ApiKey[]>(queryKeys.keys) ?? [];
+    return { seed, qc, cached, hook };
+  }
+
+  it('does not re-append a key when a late key:updated follows keys:deleted', async () => {
+    const { seed, cached } = await setup();
+    const [a, b] = seed as [ApiKey, ApiKey, ApiKey];
+
+    act(() => harness.emit('keys:deleted', { ids: [b.id] }));
+    expect(cached().map((k) => k.id)).not.toContain(b.id);
+
+    // A probe that finished after the delete still reports the key.
+    act(() => {
+      harness.emit('key:updated', { ...b, label: 'zombie' });
+      harness.emit('key:updated', { ...a, label: 'still-here' });
+    });
+
+    await waitFor(() => {
+      expect(cached().find((k) => k.id === a.id)?.label).toBe('still-here');
+    });
+    expect(cached().map((k) => k.id)).not.toContain(b.id);
+    expect(cached()).toHaveLength(2);
+  });
+
+  it('drops queued updates for a key deleted before the batch flushed', async () => {
+    const { seed, cached } = await setup();
+    const c = seed[2]!;
+
+    act(() => {
+      harness.emit('key:updated', { ...c, label: 'queued' });
+      harness.emit('keys:deleted', { ids: [c.id] });
+    });
+    // Let any scheduled frame / fallback timer run.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(cached().map((k) => k.id)).not.toContain(c.id);
+  });
+
+  it('coalesces a burst of key:updated events into one cache write', async () => {
+    const { seed, qc, cached } = await setup();
+    const a = seed[0]!;
+    const spy = vi.spyOn(qc, 'setQueryData');
+
+    act(() => {
+      for (let i = 0; i < 20; i += 1) {
+        harness.emit('key:updated', { ...a, label: `v${i}` });
+      }
+    });
+    await waitFor(() => {
+      expect(cached().find((k) => k.id === a.id)?.label).toBe('v19');
+    });
+    const keyWrites = spy.mock.calls.filter(
+      ([key]) => JSON.stringify(key) === JSON.stringify(queryKeys.keys),
+    );
+    expect(keyWrites).toHaveLength(1);
+  });
+
+  it('still appends genuinely new keys', async () => {
+    const { seed, cached } = await setup();
+    const fresh: ApiKey = { ...seed[0]!, id: 'brand-new-key', label: 'new' };
+    act(() => harness.emit('key:updated', fresh));
+    await waitFor(() => {
+      expect(cached().map((k) => k.id)).toContain('brand-new-key');
+    });
+  });
+});
+
+describe('createKeyUpdateBatcher', () => {
+  it('forgets tombstones after the TTL so a re-created id can appear again', () => {
+    let now = 1_000;
+    let list: ApiKey[] | undefined = [];
+    const batcher = createKeyUpdateBatcher(
+      (updater) => {
+        list = updater(list);
+      },
+      () => now,
+    );
+    const key = { id: 'k', label: 'x' } as ApiKey;
+
+    batcher.deleted(['k']);
+    batcher.update(key);
+    batcher.flush();
+    expect(list).toEqual([]);
+
+    now += 61_000;
+    batcher.update(key);
+    batcher.flush();
+    expect(list!.map((k) => k.id)).toEqual(['k']);
+    batcher.dispose();
   });
 });

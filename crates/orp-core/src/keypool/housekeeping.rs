@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::store::{Store, LOG_MAX_ROWS, LOG_RETENTION_DAYS};
 
-const RETENTION_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
+/// Hourly rather than daily: a busy day could otherwise overshoot the row cap
+/// by a full day's traffic before the next prune.
+const RETENTION_PERIOD: Duration = Duration::from_secs(60 * 60);
 
 /// Periodically enforces the 30-day / 200k-row request log retention policy.
 pub async fn run_log_retention_forever(store: Store) {
@@ -14,11 +16,20 @@ pub async fn run_log_retention_forever(store: Store) {
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        if let Err(e) = store.prune_requests(
-            chrono::Utc::now() - chrono::Duration::days(LOG_RETENTION_DAYS),
-            LOG_MAX_ROWS,
-        ) {
-            tracing::error!(error = %e, "request-log retention prune failed");
+        // Blocking SQLite work belongs off the async workers.
+        let store = store.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            store.prune_requests(
+                chrono::Utc::now() - chrono::Duration::days(LOG_RETENTION_DAYS),
+                LOG_MAX_ROWS,
+            )
+        })
+        .await;
+        match outcome {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!(removed = n, "request-log retention pruned rows"),
+            Ok(Err(e)) => tracing::error!(error = %e, "request-log retention prune failed"),
+            Err(e) => tracing::error!(error = %e, "request-log retention task panicked"),
         }
     }
 }

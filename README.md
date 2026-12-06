@@ -191,7 +191,7 @@ export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 | :--- | :--- |
 | **网络边界** | 强制监听 `127.0.0.1` 回环地址，并支持可选的本地代理访问密钥校验（支持热更新） |
 | **浏览器来源门** | 携带 `Origin` 头的请求仅放行 Keypool WebView 与本地 Vite 开发源，拦截任意第三方网页跨站探测/盗刷（直接返回 `403 originBlocked`，不触发 Key 调度） |
-| **前端最小暴露面** | 生产构建启用严格 CSP（`src-tauri/tauri.production.conf.json`）；明文 Key 仅存于 SQLite 与 Rust 内存，**永不跨 IPC 返回前端**，批量导入校验失败时仅返回行号与错误类型，不回显原始行内容 |
+| **前端最小暴露面** | 生产构建启用严格 CSP（`src-tauri/tauri.production.conf.json`）；**池内**明文 Key 仅存于 SQLite 与 Rust 内存，**永不跨 IPC 返回前端**（Endpoint Lab 为测试第三方接口，会把用户自己粘贴的临时 Key 保留在当前页面会话中；已保存的预设 Key 同样只在 Rust 侧解析），批量导入校验失败时仅返回行号与错误类型，不回显原始行内容 |
 | **凭据与文件权限** | 客户端鉴权头在转发前全部剥离；不跟随上游 3xx 重定向防止凭据泄露；`orp.sqlite` 与 `settings.json` 使用 `0600` 权限，数据目录使用 `0700` 权限 |
 | **日志留存控制** | 启动及每日后台任务自动执行日志保留策略（最多保留 30 天或 20 万行），防止本地磁盘无限增长 |
 

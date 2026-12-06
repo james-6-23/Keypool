@@ -4,7 +4,7 @@
 //! unit-tested without opening a socket and so there is no second copy to
 //! drift when a new route is added.
 
-use http::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use http::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION};
 
 use crate::provider::AuthScheme;
 
@@ -111,11 +111,16 @@ const ALLOWED_ORIGINS: &[&str] = &[
     "tauri://localhost",      // production webview (macOS)
     "http://tauri.localhost", // production webview (Windows/Linux)
     "https://tauri.localhost",
-    "http://localhost:1420", // Vite dev server
-    "http://127.0.0.1:1420",
 ];
 
+/// The Vite dev server. Only a debug build trusts it: 1420 is Tauri's default
+/// dev port, so in a release build it would admit any *other* local dev app.
+const DEV_ORIGINS: &[&str] = &["http://localhost:1420", "http://127.0.0.1:1420"];
+
 pub(crate) fn client_origin_is_allowed(headers: &HeaderMap) -> bool {
+    if !host_is_loopback(headers) {
+        return false;
+    }
     let Some(origin) = headers.get("origin") else {
         // Native clients do not send Origin at all.
         return true;
@@ -123,7 +128,31 @@ pub(crate) fn client_origin_is_allowed(headers: &HeaderMap) -> bool {
     let Ok(origin) = origin.to_str() else {
         return false;
     };
-    ALLOWED_ORIGINS.contains(&origin)
+    ALLOWED_ORIGINS.contains(&origin) || (cfg!(debug_assertions) && DEV_ORIGINS.contains(&origin))
+}
+
+/// DNS-rebinding guard. An attacker page on `evil.example` can re-point its
+/// own hostname at 127.0.0.1; its requests are then *same-origin* (no
+/// `Origin` header on a GET) but still carry `Host: evil.example:3100`. Every
+/// legitimate client addresses the proxy by a loopback name, so anything else
+/// is refused. A request without `Host` (HTTP/1.0 tooling) is allowed — a
+/// browser always sends one.
+fn host_is_loopback(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(http::header::HOST) else {
+        return true;
+    };
+    let Ok(host) = host.to_str() else {
+        return false;
+    };
+    let host = host.trim().to_ascii_lowercase();
+    // Strip the port, minding bracketed IPv6 literals.
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host.rsplit_once(':')
+            .map_or(host.as_str(), |(name, _)| name)
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "::1") || name.ends_with(".localhost")
 }
 
 /// Avoid making a valid credential distinguishable byte-by-byte. This proxy is
@@ -192,6 +221,14 @@ pub fn upstream_request_headers(
         value.set_sensitive(true); // keeps it out of hyper/tracing debug output
         out.insert(name, value);
     }
+
+    // Ask for an uncompressed body. Clients (undici, httpx, curl
+    // --compressed) send `accept-encoding: gzip` by default; if upstream
+    // honours it, the SSE/JSON usage tee sees opaque bytes and every token
+    // count is silently recorded as null. Compression buys nothing on the
+    // loopback leg back to the client, and only the transport encoding is
+    // changed — the request body is still forwarded byte for byte.
+    out.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 
     if policy.send_openrouter_attribution {
         out.entry(REFERER)
@@ -397,6 +434,34 @@ mod tests {
             assert!(
                 !client_origin_is_allowed(&hm(&[("origin", origin)])),
                 "{origin} must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn only_loopback_host_names_are_accepted() {
+        for host in [
+            "127.0.0.1:3100",
+            "localhost:3100",
+            "LOCALHOST",
+            "[::1]:3100",
+            "keypool.localhost:3100",
+        ] {
+            assert!(
+                client_origin_is_allowed(&hm(&[("host", host)])),
+                "{host} should be allowed"
+            );
+        }
+        // DNS rebinding: same-origin, no Origin header, but a foreign Host.
+        for host in [
+            "evil.example:3100",
+            "evil.example",
+            "192.168.1.5:3100",
+            "localhost.evil.example",
+        ] {
+            assert!(
+                !client_origin_is_allowed(&hm(&[("host", host)])),
+                "{host} must be blocked"
             );
         }
     }

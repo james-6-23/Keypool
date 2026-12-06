@@ -10,8 +10,8 @@ use tokio::sync::watch;
 
 use super::protocols::{
     apply_protocol_auth, build_protocol_endpoint_url, extract_concise_error_detail,
-    format_reqwest_error, normalize_base_url, read_bounded_bytes, scrub_secret, validate_http_url,
-    MAX_ERROR_BODY_BYTES,
+    format_reqwest_error, normalize_base_url, read_bounded_bytes, rejects_max_tokens,
+    rejects_temperature, scrub_secret, validate_http_url, MAX_ERROR_BODY_BYTES,
 };
 use super::{ActiveProbeOutcome, CapabilityKey, ProtocolKind, SecretString};
 
@@ -150,7 +150,38 @@ async fn send_active_probe_json(
     cancel: &mut watch::Receiver<bool>,
 ) -> std::result::Result<(u16, Value), String> {
     let url = build_protocol_endpoint_url(base, raw_url_mode, protocol, model_id, false);
-    let first = do_post_json(http, &url, protocol, secret, payload, false, cancel).await?;
+    let mut first = do_post_json(http, &url, protocol, secret, payload, false, cancel).await?;
+
+    // o-series / GPT-5 reject `max_tokens` (and a non-default `temperature`)
+    // with a 400. The main probe already adapts; without the same here every
+    // Deep probe against api.openai.com fails on parameter names alone.
+    if protocol == ProtocolKind::OpenAiChat {
+        let mut adapted = payload.clone();
+        for _ in 0..2 {
+            if first.0 != 400 || *cancel.borrow() {
+                break;
+            }
+            let err_lower = first.1.to_string().to_ascii_lowercase();
+            let Some(obj) = adapted.as_object_mut() else {
+                break;
+            };
+            let mut changed = false;
+            if rejects_max_tokens(&err_lower) {
+                if let Some(max) = obj.remove("max_tokens") {
+                    obj.insert("max_completion_tokens".into(), max);
+                    changed = true;
+                }
+            }
+            if rejects_temperature(&err_lower) && obj.remove("temperature").is_some() {
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+            first = do_post_json(http, &url, protocol, secret, &adapted, false, cancel).await?;
+        }
+    }
+
     if protocol == ProtocolKind::GeminiNative
         && matches!(first.0, 401 | 403)
         && secret.is_some_and(|s| !s.is_empty())
@@ -535,7 +566,12 @@ fn evaluate_active_probe(
         CapabilityKey::Vision => {
             let text = extract_reply_text(protocol, val);
             let lower = text.to_ascii_lowercase();
-            let passed = lower.contains("red") || text.contains('红');
+            // Whole word: `contains("red")` passed refusals like "I can't
+            // see the image you sha*red*" or "rende*red*".
+            let passed = lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == "red")
+                || text.contains('红');
             let detail = if text.trim().is_empty() {
                 Some("empty reply".into())
             } else {
@@ -584,19 +620,31 @@ fn evaluate_active_probe(
             let has_think_tag =
                 text.to_ascii_lowercase().contains("<think>") && text.len() > "<think>".len();
             let has_structured_reasoning = match protocol {
-                ProtocolKind::OpenAiChat => val
-                    .pointer("/choices/0/message/reasoning_content")
-                    .or_else(|| val.pointer("/choices/0/message/reasoning"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty()),
-                ProtocolKind::OpenAiResponses => val
-                    .get("output")
-                    .and_then(Value::as_array)
-                    .is_some_and(|items| {
-                        items
-                            .iter()
-                            .any(|i| i.get("type").and_then(Value::as_str) == Some("reasoning"))
-                    }),
+                // OpenAI never returns the trace itself, only a count of
+                // hidden reasoning tokens — which is just as conclusive.
+                ProtocolKind::OpenAiChat => {
+                    val.pointer("/choices/0/message/reasoning_content")
+                        .or_else(|| val.pointer("/choices/0/message/reasoning"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || val
+                            .pointer("/usage/completion_tokens_details/reasoning_tokens")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|n| n > 0)
+                }
+                ProtocolKind::OpenAiResponses => {
+                    val.get("output")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|i| i.get("type").and_then(Value::as_str) == Some("reasoning"))
+                        })
+                        || val
+                            .pointer("/usage/output_tokens_details/reasoning_tokens")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|n| n > 0)
+                }
                 ProtocolKind::AnthropicMessages => val
                     .get("content")
                     .and_then(Value::as_array)
@@ -645,5 +693,35 @@ fn evaluate_active_probe(
             }
         }
         _ => (false, Some("unsupported active capability probe".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vision_probe_requires_the_word_red_not_a_substring() {
+        let reply = |t: &str| json!({ "choices": [{ "message": { "content": t } }] });
+        let eval = |t: &str| {
+            evaluate_active_probe(ProtocolKind::OpenAiChat, CapabilityKey::Vision, &reply(t)).0
+        };
+        assert!(eval("Red."));
+        assert!(eval("红色"));
+        assert!(!eval("I can't see the image you shared."));
+        assert!(!eval("The image could not be rendered."));
+    }
+
+    #[test]
+    fn openai_hidden_reasoning_tokens_count_as_reasoning() {
+        let val = json!({
+            "choices": [{ "message": { "content": "9.9" } }],
+            "usage": { "completion_tokens_details": { "reasoning_tokens": 64 } }
+        });
+        assert!(evaluate_active_probe(ProtocolKind::OpenAiChat, CapabilityKey::Reasoning, &val).0);
+        let none = json!({ "choices": [{ "message": { "content": "9.9" } }] });
+        assert!(
+            !evaluate_active_probe(ProtocolKind::OpenAiChat, CapabilityKey::Reasoning, &none).0
+        );
     }
 }

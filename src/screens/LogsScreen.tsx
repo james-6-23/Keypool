@@ -24,6 +24,7 @@ import { OutcomeCell } from '@/components/FailureCell';
 import { TableSkeleton } from '@/components/Skeleton';
 import { useKeys, useLogs } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import {
   KNOWN_ENDPOINTS,
   type ErrorKindFilter,
@@ -50,10 +51,13 @@ const ERROR_KIND_OPTIONS: readonly ErrorKindFilter[] = [
 
 export function LogsScreen() {
   const { t } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('logsFilter', 'providerScope');
   const keysQuery = useKeys();
 
   const { logsFilter, setLogsFilter, providerScope } = wb;
+  // The input shows every keystroke; the query (and cursor reset) only sees
+  // the search once typing pauses.
+  const search = useDebouncedValue(logsFilter.search.trim(), 250);
 
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
     undefined,
@@ -72,7 +76,7 @@ export function LogsScreen() {
     logsFilter.onlyErrors,
     logsFilter.keyId,
     logsFilter.model,
-    logsFilter.search,
+    search,
   ]);
 
   const currentBefore = cursorStack[cursorStack.length - 1];
@@ -89,9 +93,18 @@ export function LogsScreen() {
     if (logsFilter.onlyErrors) args.onlyErrors = true;
     if (logsFilter.keyId) args.keyId = logsFilter.keyId;
     if (logsFilter.model) args.model = logsFilter.model;
-    if (logsFilter.search.trim()) args.search = logsFilter.search.trim();
+    if (search) args.search = search;
     return args;
-  }, [currentBefore, providerScope, logsFilter]);
+  }, [
+    currentBefore,
+    providerScope,
+    logsFilter.endpoint,
+    logsFilter.errorKind,
+    logsFilter.onlyErrors,
+    logsFilter.keyId,
+    logsFilter.model,
+    search,
+  ]);
 
   const logsQuery = useLogs(queryArgs, refreshToken);
   const newCount = useNewRequestCount(refreshToken);

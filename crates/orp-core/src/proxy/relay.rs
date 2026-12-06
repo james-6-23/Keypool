@@ -71,6 +71,13 @@ impl Recorder {
         self.last_key = Some(lease.clone());
     }
 
+    /// The response about to be relayed came from an *earlier* attempt (held
+    /// while a later key failed). Attribute the log row to that key, without
+    /// recording a new attempt.
+    pub(crate) fn relaying(&mut self, lease: &KeyLease) {
+        self.last_key = Some(lease.clone());
+    }
+
     /// Proxy-origin failure: upstream never answered (`statusCode: None`,
     /// no preceding `request:started`).
     pub(crate) fn finish_proxy(
@@ -124,7 +131,8 @@ impl Recorder {
         });
 
         let retry_count = self.attempted_key_ids.len().saturating_sub(1) as u32;
-        PendingRequest {
+        PendingRequest(Some(PendingInner {
+            upstream_status_hint: StatusCode::OK.as_u16(),
             observer: state.observer.clone(),
             id: self.id,
             ts: self.ts,
@@ -138,11 +146,37 @@ impl Recorder {
             latency_ms,
             streamed,
             retry_count,
+        }))
+    }
+}
+
+/// A request whose response head has been announced (`request:started`) and
+/// whose `RequestLog` is still owed. Finalized exactly once: explicitly by
+/// [`PendingRequest::finish_upstream`], or — if hyper drops the handler future
+/// because the client went away mid-body — by `Drop`, so the UI never keeps
+/// an orphaned in-flight row and the log table never silently loses a request.
+pub(crate) struct PendingRequest(Option<PendingInner>);
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.take() {
+            let status = StatusCode::from_u16(inner.upstream_status_hint).unwrap_or(StatusCode::OK);
+            inner.finish(
+                status,
+                status,
+                TokenUsage::default(),
+                Some((
+                    ErrorKind::StreamTruncated,
+                    "client disconnected before the response completed".to_string(),
+                )),
+            );
         }
     }
 }
 
-pub(crate) struct PendingRequest {
+struct PendingInner {
+    /// Upstream status as known when the head arrived, for the `Drop` path.
+    upstream_status_hint: u16,
     observer: Arc<dyn RequestObserver>,
     id: String,
     ts: DateTime<Utc>,
@@ -160,6 +194,26 @@ pub(crate) struct PendingRequest {
 
 impl PendingRequest {
     fn finish_upstream(
+        mut self,
+        upstream_status: StatusCode,
+        client_status: StatusCode,
+        usage: TokenUsage,
+        override_error: Option<(ErrorKind, String)>,
+    ) {
+        if let Some(inner) = self.0.take() {
+            inner.finish(upstream_status, client_status, usage, override_error);
+        }
+    }
+
+    fn set_upstream_status(&mut self, status: StatusCode) {
+        if let Some(inner) = self.0.as_mut() {
+            inner.upstream_status_hint = status.as_u16();
+        }
+    }
+}
+
+impl PendingInner {
+    fn finish(
         self,
         upstream_status: StatusCode,
         client_status: StatusCode,
@@ -334,9 +388,10 @@ pub(crate) async fn relay_response(
     streaming: bool,
     format: ApiFormat,
     dialect: ErrorDialect,
-    pending: PendingRequest,
+    mut pending: PendingRequest,
 ) -> Response {
     let status = upstream.status();
+    pending.set_upstream_status(status);
     let compressed = is_compressed(upstream.headers());
     let out_headers = headers::client_response_headers(upstream.headers());
 

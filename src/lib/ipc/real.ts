@@ -3,7 +3,7 @@
  * a command in CONTRACT.md §3.2 — no logic lives here, deliberately. If this
  * file ever grows a conditional, that logic belongs in a hook instead.
  *
- * Unused until Phase 8. It must still typecheck and stay in sync with `IpcApi`.
+ * It must stay in sync with `IpcApi`.
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core';
@@ -64,6 +64,7 @@ export function createRealIpc(): IpcApi {
     keysSetLabel: (args: KeysSetLabelArgs) =>
       invoke<ApiKey>('keys_set_label', args),
     keysCopy: (args: { id: string }) => invoke<void>('keys_copy', args),
+    keysReveal: (args: { id: string }) => invoke<string>('keys_reveal', args),
     keysCopyBulk: (args: KeysCopyBulkArgs) =>
       invoke<void>('keys_copy_bulk', args),
     keysRefreshCredits: (args: KeysRefreshCreditsArgs) =>

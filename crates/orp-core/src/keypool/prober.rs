@@ -27,6 +27,9 @@ use crate::{Config, Error, Result};
 
 const PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How stale an *unused* key's balance may get before the sweep re-checks it.
+const IDLE_CREDITS_REFRESH: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
+
 /// Build a dedicated HTTP client for liveness, credits, and Claude probes with
 /// a bounded 20s total request timeout so a trickling upstream never stalls a
 /// sweep for 2 minutes.
@@ -379,8 +382,12 @@ impl Prober {
         secret: &str,
         provider: KeyProvider,
         base: Duration,
+        automatic: bool,
     ) -> Result<ApiKey> {
         let updated = match self.check(secret, provider).await {
+            // A user-initiated re-check is authoritative; a background sweep
+            // must not overrule state that changed while it was probing.
+            Ok(()) if automatic => self.store.mark_probe_success_if_still_due(id)?,
             Ok(()) => self.store.mark_probe_success(id)?,
             Err(e) => self.store.mark_probe_failure(id, base, &e)?,
         };
@@ -524,7 +531,9 @@ impl Prober {
         let base = Duration::from_secs(cfg.cooldown_server_error_secs.max(1));
         let mut recovered_ids = Vec::new();
         for (id, secret, provider) in &due {
-            let updated = self.probe_liveness(id, secret, *provider, base).await?;
+            let updated = self
+                .probe_liveness(id, secret, *provider, base, true)
+                .await?;
             if updated.status == KeyStatus::Active
                 && provider_spec(updated.provider).supports_claude_probe
             {
@@ -532,11 +541,23 @@ impl Prober {
             }
         }
 
+        // Only keys whose balance can have moved: used since the last
+        // attempt, never attempted, or not attempted for a while (a top-up on
+        // an idle key). Refreshing *every* active key every minute was one
+        // HTTP call + one write + one `key:updated` per key per minute.
+        let now = chrono::Utc::now();
         let active_ids: Vec<String> = self
             .store
             .keys_list()?
             .into_iter()
             .filter(|key| key.status == KeyStatus::Active)
+            .filter(|key| match key.credits_attempted_at {
+                None => true,
+                Some(attempted) => {
+                    key.last_used_at.is_some_and(|used| used > attempted)
+                        || now - attempted >= IDLE_CREDITS_REFRESH
+                }
+            })
             .map(|key| key.id)
             .collect();
         let credits_attempted = active_ids.len();
@@ -604,7 +625,9 @@ impl Prober {
                         .acquire_owned()
                         .await
                         .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
-                    prober.probe_liveness(&id, &secret, provider, base).await?;
+                    prober
+                        .probe_liveness(&id, &secret, provider, base, false)
+                        .await?;
                     drop(permit);
                     Ok::<(String, String, KeyProvider), Error>((id, secret, provider))
                 }

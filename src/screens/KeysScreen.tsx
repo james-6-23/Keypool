@@ -1,4 +1,5 @@
 import {
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { RevealableKeyText } from '@/components/RevealableKeyText';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -212,7 +214,7 @@ interface PendingDelete {
 
 export function KeysScreen() {
   const { t } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('inspectedKeyId', 'keysFilter', 'providerScope');
   const keysQuery = useKeys();
   const settings = useSettings();
   const deleteKeys = useDeleteKeys();
@@ -225,7 +227,9 @@ export function KeysScreen() {
   const { keysFilter, setKeysFilter, providerScope } = wb;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
-  const lastClickedIndexRef = useRef<number | null>(null);
+  // Shift-click range anchor, stored by key id so background data updates
+  // (probe / credit `key:updated` events) don't shift or clear it.
+  const lastClickedIdRef = useRef<string | null>(null);
   const shiftPressedRef = useRef(false);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -327,8 +331,11 @@ export function KeysScreen() {
     };
   }, [providerKeys, probeModel]);
 
+  // The input stays bound to the live value; the (O(n)) filter runs on a
+  // deferred copy so typing never waits on re-filtering a large pool.
+  const deferredSearch = useDeferredValue(keysFilter.search);
   const filteredKeys = useMemo(() => {
-    const q = keysFilter.search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const list = providerKeys.filter((key) => {
       if (q) {
         const matchesText =
@@ -424,7 +431,16 @@ export function KeysScreen() {
           return 0;
       }
     });
-  }, [providerKeys, keysFilter, providerScope, probeModel]);
+  }, [
+    providerKeys,
+    deferredSearch,
+    keysFilter.view,
+    keysFilter.currency,
+    keysFilter.sortKey,
+    keysFilter.sortDir,
+    providerScope,
+    probeModel,
+  ]);
 
   // Prune selection to visible filtered keys so hidden rows are never acted on accidentally.
   const visibleIdSet = useMemo(
@@ -436,8 +452,20 @@ export function KeysScreen() {
     [filteredKeys, selected],
   );
 
+  // The range anchor only becomes meaningless when the list is re-filtered or
+  // re-sorted — not on every data update.
   useEffect(() => {
-    lastClickedIndexRef.current = null;
+    lastClickedIdRef.current = null;
+  }, [
+    keysFilter.search,
+    keysFilter.view,
+    keysFilter.currency,
+    keysFilter.sortKey,
+    keysFilter.sortDir,
+    providerScope,
+  ]);
+
+  useEffect(() => {
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -506,11 +534,14 @@ export function KeysScreen() {
   };
 
   const toggleRow = (id: string, index: number, shiftKey = false) => {
+    const anchorId = lastClickedIdRef.current;
+    const anchorIndex =
+      anchorId === null ? -1 : filteredKeys.findIndex((k) => k.id === anchorId);
     setSelected((prev) => {
       const next = new Set(prev);
-      if (shiftKey && lastClickedIndexRef.current !== null) {
-        const start = Math.min(lastClickedIndexRef.current, index);
-        const end = Math.max(lastClickedIndexRef.current, index);
+      if (shiftKey && anchorIndex !== -1) {
+        const start = Math.min(anchorIndex, index);
+        const end = Math.max(anchorIndex, index);
         const shouldSelect = !prev.has(id);
         for (let i = start; i <= end; i++) {
           const item = filteredKeys[i];
@@ -524,7 +555,7 @@ export function KeysScreen() {
       }
       return next;
     });
-    lastClickedIndexRef.current = index;
+    lastClickedIdRef.current = id;
   };
 
   const requestDeleteOne = (key: ApiKey) => {
@@ -1176,7 +1207,7 @@ export function KeysScreen() {
                                   <DeepSeek.Color size={14} />
                                 )}
                               </span>
-                              <div className="min-w-0 flex-1">
+                              <RevealableKeyText keyId={key.id}>
                                 <div className="flex items-center gap-1.5">
                                   {key.label ? (
                                     <span className="truncate text-[12.5px] font-semibold leading-tight text-foreground">
@@ -1212,7 +1243,7 @@ export function KeysScreen() {
                                     {t(`providers.${key.provider}`)}
                                   </div>
                                 ) : null}
-                              </div>
+                              </RevealableKeyText>
                             </div>
 
                             {/* Status Badge */}

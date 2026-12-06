@@ -184,6 +184,42 @@ const MIGRATIONS: &[&str] = &[
     "#,
 ];
 
+/// Create the database file as 0600 *before* SQLite opens it, so there is no
+/// window in which a fresh database full of secrets is world-readable.
+#[cfg(unix)]
+fn precreate_private(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path);
+}
+
+#[cfg(not(unix))]
+fn precreate_private(_path: &Path) {}
+
+/// 0600 on the database and the WAL/SHM sidecars that exist right now.
+#[cfg(unix)]
+fn harden_db_files(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut targets = vec![path.to_path_buf()];
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        targets.push(sidecar.into());
+    }
+    for target in targets {
+        if target.exists() {
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn harden_db_files(_path: &Path) {}
+
 #[derive(Clone)]
 pub struct Store {
     /// Every write in the system. Serialised by the mutex; see
@@ -206,9 +242,13 @@ impl Store {
                 })?;
             }
         }
+        precreate_private(path.as_ref());
         let write = Connection::open(path.as_ref())?;
         let read = Connection::open(path.as_ref())?;
         let store = Self::from_connections(write, read)?;
+        // The DB holds plaintext keys, and so do its WAL/SHM sidecars (which
+        // SQLite creates with the process umask, typically 0644).
+        harden_db_files(path.as_ref());
         // Enforce retention at every open (app start, CLI, tests). A prune
         // failure must not brick startup: the next open or the prober's
         // daily pass will retry.
@@ -241,6 +281,10 @@ impl Store {
         // connection on the other side of its own mutex, a long aggregate
         // no longer holds the writer's lock for its whole duration.
         write.pragma_update(None, "journal_mode", "WAL")?;
+        // In WAL mode NORMAL is still crash-safe for the database (a power cut
+        // can lose only the last commits, never corrupt). FULL fsyncs on every
+        // commit — i.e. on every proxied request's log row.
+        write.pragma_update(None, "synchronous", "NORMAL")?;
         write.pragma_update(None, "foreign_keys", true)?;
         // Rather than failing instantly on a locked database.
         write.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -469,6 +513,42 @@ impl Store {
         }
     }
 
+    /// [`Self::get_endpoint_preset_secret`], bound to the preset's own host.
+    ///
+    /// The renderer supplies `target_base_url` separately from the preset id;
+    /// without this check any webview code could ask Rust to attach a stored
+    /// key to a request for an arbitrary host. The path may differ (switching
+    /// between `/v1` and raw mode is normal), the host and port may not.
+    pub fn get_endpoint_preset_secret_for(
+        &self,
+        id: &str,
+        target_base_url: &str,
+    ) -> Result<Option<SecretString>> {
+        let stored: Option<String> = self
+            .reader()
+            .query_row(
+                "SELECT base_url FROM endpoint_presets WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(stored) = stored else {
+            return Err(Error::Config(format!("endpoint preset `{id}` not found")));
+        };
+        let host = |url: &str| crate::tester::parser::extract_host(url.trim());
+        match (host(&stored), host(target_base_url)) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+            _ => {
+                return Err(Error::Config(
+                    "the saved preset's key can only be sent to the preset's own host; \
+                     re-enter the key to test a different endpoint"
+                        .into(),
+                ))
+            }
+        }
+        self.get_endpoint_preset_secret(id)
+    }
+
     /// List recent Endpoint Lab probe runs, newest first.
     pub fn list_probe_runs(&self, limit: Option<usize>) -> Result<Vec<ProbeRunSummary>> {
         let lim = limit.unwrap_or(50).clamp(1, 500) as i64;
@@ -661,10 +741,24 @@ fn row_to_probe_run(row: &Row<'_>) -> rusqlite::Result<ProbeRunSummary> {
 fn migrate(conn: &Connection) -> Result<()> {
     let applied: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied as usize) {
-        conn.execute_batch(sql)?;
-        // `pragma_update` will not accept a bound parameter here, and `i` is a
-        // loop index over a const array, so the format is not injectable.
-        conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+        // One transaction per migration, version bump included. Several
+        // migrations are multi-statement; a crash between two `ALTER TABLE`s
+        // used to leave a half-applied schema that the re-run then failed on
+        // ("duplicate column"), so the app could never start again.
+        // `user_version` is transactional in SQLite.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let applied = conn
+            .execute_batch(sql)
+            // `pragma_update` will not accept a bound parameter here, and `i`
+            // is a loop index over a const array, so this is not injectable.
+            .and_then(|()| conn.pragma_update(None, "user_version", (i + 1) as i64));
+        match applied {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
     }
     Ok(())
 }
@@ -688,6 +782,63 @@ pub(crate) fn decode_ts(raw: &str) -> Result<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_and_its_sidecars_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir();
+        let path = dir.join("orp.sqlite");
+        let store = Store::open(&path).unwrap();
+        store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+        drop(store);
+        Store::open(&path).unwrap();
+        for name in ["orp.sqlite", "orp.sqlite-wal", "orp.sqlite-shm"] {
+            let p = dir.join(name);
+            if p.exists() {
+                let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{name} is {mode:o}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_preset_key_is_only_released_for_its_own_host() {
+        let store = Store::open_in_memory().unwrap();
+        let saved = store
+            .save_endpoint_preset(crate::store::SaveEndpointPresetInput {
+                id: None,
+                label: "relay".into(),
+                base_url: "https://relay.example.com/v1".into(),
+                raw_url_mode: false,
+                protocol_hint: None,
+                vendor_hint: None,
+                auth: crate::tester::EndpointAuth::Ephemeral {
+                    api_key: "sk-preset-secret-123456".into(),
+                },
+            })
+            .unwrap();
+        let id = saved.id;
+        assert!(store
+            .get_endpoint_preset_secret_for(&id, "https://relay.example.com")
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get_endpoint_preset_secret_for(&id, "https://RELAY.example.com/v1/chat")
+            .unwrap()
+            .is_some());
+        for foreign in [
+            "https://evil.example/v1",
+            "https://relay.example.com.evil.example/v1",
+            "https://relay.example.com:8443/v1",
+            "not a url",
+        ] {
+            assert!(
+                store.get_endpoint_preset_secret_for(&id, foreign).is_err(),
+                "{foreign} must not receive the preset key"
+            );
+        }
+    }
 
     #[test]
     fn migrations_are_idempotent_across_reopens() {
