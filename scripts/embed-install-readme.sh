@@ -71,8 +71,18 @@ if [[ -z "$VOL_PATH" || ! -d "$VOL_PATH" ]]; then
 fi
 
 cp -f "$README_SRC" "$VOL_PATH/$README_NAME"
-# Ensure the file is visible and not quarantined inside the image we ship.
+# Ensure shipped files carry no stray quarantine/FinderInfo xattrs.
 xattr -cr "$VOL_PATH/$README_NAME" 2>/dev/null || true
+
+APP_IN_DMG="$VOL_PATH/Keypool.app"
+if [[ -d "$APP_IN_DMG" ]]; then
+  xattr -cr "$APP_IN_DMG" 2>/dev/null || true
+  if ! codesign --verify --deep --strict "$APP_IN_DMG" >/dev/null 2>&1; then
+    echo "embed-install-readme: applying ad-hoc bundle signature to Keypool.app"
+    codesign --force --deep --sign - "$APP_IN_DMG"
+  fi
+  codesign --verify --deep --strict "$APP_IN_DMG"
+fi
 sync
 
 # Spotlight / mds on macOS CI runners can briefly hold the volume busy right after copy.

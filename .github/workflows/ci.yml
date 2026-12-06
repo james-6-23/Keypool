@@ -116,6 +116,13 @@ jobs:
           CI: true
         run: pnpm tauri build --target universal-apple-darwin --config src-tauri/tauri.production.conf.json
 
+      - name: Verify Universal binary and bundle signature
+        run: |
+          APP_PATH="target/universal-apple-darwin/release/bundle/macos/Keypool.app"
+          lipo -info "$APP_PATH/Contents/MacOS/keypool-app"
+          codesign -dvv "$APP_PATH" 2>&1
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
       - name: Embed install guide and compute checksum
         id: artifact
         env:
@@ -144,7 +151,7 @@ jobs:
           cat <<'EOF' > /tmp/release-notes.md
           ### 安装提示（macOS Universal：兼容 Apple Silicon 与 Intel）
 
-          安装包内已附带 `安装说明.txt`。由于当前未进行 Apple 公证，如首次打开提示「已损坏」，请在终端执行：
+          安装包已完成 Bundle 级 Ad-hoc 签名并内嵌 `安装说明.txt`。如在默认 Gatekeeper 下首次打开出现拦截提示，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
 
           ```bash
           xattr -cr /Applications/Keypool.app

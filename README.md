@@ -105,7 +105,7 @@ flowchart LR
 
 1. 前往 GitHub **Releases** 页面下载最新版本的 `Keypool-<version>-universal.dmg`（Universal 通用包，同时支持 Apple Silicon 与 Intel Mac，要求 macOS 13.0+）。
 2. 双击挂载后，将 `Keypool.app` 拖入 `Applications`（应用程序）文件夹。
-3. **首次打开放行**：当前安装包尚未做 Apple 公证，通过浏览器/社交软件下载后若系统提示「已损坏，无法打开」，请参考安装包内附带的 `安装说明.txt`，在终端执行：
+3. **首次打开说明**：安装包已完成完整的 Bundle 级 Ad-hoc 签名并通过 `codesign --verify --deep --strict` 校验。由于尚未做 Apple 公证，如在开启默认 Gatekeeper 的 macOS 上首次打开出现拦截提示，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
 
 ```bash
 xattr -cr /Applications/Keypool.app
@@ -256,7 +256,7 @@ pnpm build
 
 ## 当前边界说明
 
-- **签名与公证**：尚未接入 Apple Developer 签名与公证，首次安装需按上文执行 `xattr -cr /Applications/Keypool.app`。
+- **签名与公证**：安装包已采用完整的 Bundle 级 Ad-hoc 签名（通过 `codesign --verify --deep --strict` 校验），尚未接入付费 Apple Developer 证书与公证；在严格 Gatekeeper 策略下首次打开可按上文在系统设置放行或执行 `xattr -cr`。
 - **更新机制**：暂未内置应用内自动更新，新版本请前往 GitHub Releases 获取。
 - **构建架构**：CI 自动发版产出 macOS Universal（Apple Silicon + Intel 通用）安装包，暂未提供 Windows / Linux 安装包。
 
