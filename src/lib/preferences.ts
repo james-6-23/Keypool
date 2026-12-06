@@ -6,6 +6,7 @@ export type DefaultScreenPref = 'dashboard' | 'keys' | 'lab' | 'history';
 export type KeysTableDensity = 'compact' | 'comfortable';
 export type KeyRevealDurationSecs = 5 | 10 | 30 | 60;
 export type DefaultLabProfilePref = Exclude<ProbeProfile, 'custom'>;
+export type HistoryLayoutMode = 'split' | 'cards' | 'table' | 'stacked';
 
 export interface UiPreferences {
   defaultScreen: DefaultScreenPref;
@@ -16,6 +17,8 @@ export interface UiPreferences {
   defaultLabAutoTestTop3: boolean;
   defaultReportFormat: ReportFormat;
   labClipboardPeek: boolean;
+  historyLayout: HistoryLayoutMode;
+  historySplitWidth: number;
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
@@ -27,6 +30,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   defaultLabAutoTestTop3: false,
   defaultReportFormat: 'telegram',
   labClipboardPeek: true,
+  historyLayout: 'split',
+  historySplitWidth: 300,
 };
 
 const STORAGE_KEY = 'keypool:ui-preferences:v1';
@@ -45,6 +50,12 @@ const VALID_LAB_PROFILES = new Set<DefaultLabProfilePref>([
   'deep',
 ]);
 const VALID_REPORT_FORMATS = new Set<ReportFormat>(['telegram', 'markdown']);
+const VALID_HISTORY_LAYOUTS = new Set<HistoryLayoutMode>([
+  'split',
+  'cards',
+  'table',
+  'stacked',
+]);
 
 function normalizePreferences(raw: unknown): UiPreferences {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_UI_PREFERENCES };
@@ -54,6 +65,11 @@ function normalizePreferences(raw: unknown): UiPreferences {
     Number.isFinite(obj.defaultLabConcurrency)
       ? Math.max(1, Math.min(8, Math.round(obj.defaultLabConcurrency)))
       : DEFAULT_UI_PREFERENCES.defaultLabConcurrency;
+  const splitWidth =
+    typeof obj.historySplitWidth === 'number' &&
+    Number.isFinite(obj.historySplitWidth)
+      ? Math.max(240, Math.min(440, Math.round(obj.historySplitWidth)))
+      : DEFAULT_UI_PREFERENCES.historySplitWidth;
 
   return {
     defaultScreen: VALID_SCREENS.has(obj.defaultScreen as DefaultScreenPref)
@@ -88,6 +104,12 @@ function normalizePreferences(raw: unknown): UiPreferences {
       typeof obj.labClipboardPeek === 'boolean'
         ? obj.labClipboardPeek
         : DEFAULT_UI_PREFERENCES.labClipboardPeek,
+    historyLayout: VALID_HISTORY_LAYOUTS.has(
+      obj.historyLayout as HistoryLayoutMode,
+    )
+      ? (obj.historyLayout as HistoryLayoutMode)
+      : DEFAULT_UI_PREFERENCES.historyLayout,
+    historySplitWidth: splitWidth,
   };
 }
 

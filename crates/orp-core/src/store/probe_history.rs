@@ -459,6 +459,10 @@ fn legacy_results_from_summary(summary_json: &str) -> Vec<ProbeModelResult> {
             suggested_protocol: None,
             active_probes: Vec::new(),
             response_headers: BTreeMap::new(),
+            request_url: None,
+            request_headers: BTreeMap::new(),
+            request_body: None,
+            response_body: None,
         })
         .collect()
 }
@@ -553,6 +557,10 @@ mod tests {
                 detail: None,
             }],
             response_headers: BTreeMap::from([("x-request-id".into(), "abc".into())]),
+            request_url: Some("POST https://api.example.com/v1/chat/completions".into()),
+            request_headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
+            request_body: Some(format!("{{\"model\":\"{model}\"}}")),
+            response_body: Some(format!("{{\"id\":\"chatcmpl-1\",\"model\":\"{model}\"}}")),
         }
     }
 

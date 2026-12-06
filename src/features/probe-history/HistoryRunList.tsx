@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   GitCompareArrows,
-  KeyRound,
   Pin,
 } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -38,17 +37,17 @@ export function PassBar({
   return (
     <div
       className={cn(
-        'flex h-1.5 overflow-hidden rounded-full bg-foreground/[0.07]',
+        'flex h-[3px] overflow-hidden rounded-full bg-foreground/[0.08]',
         className,
       )}
       aria-hidden
     >
       <span
-        className="h-full bg-status-active transition-all duration-300"
+        className="h-full bg-status-active/85 transition-all duration-300"
         style={{ width: `${(passed / safeTotal) * 100}%` }}
       />
       <span
-        className="h-full bg-status-dead/80 transition-all duration-300"
+        className="h-full bg-status-dead/75 transition-all duration-300"
         style={{ width: `${(failed / safeTotal) * 100}%` }}
       />
     </div>
@@ -90,21 +89,27 @@ const RunRow = memo(function RunRow({
   return (
     <div
       className={cn(
-        'group relative rounded-xl border transition-all duration-150',
+        'group relative overflow-hidden rounded-xl border transition-all duration-200 ease-apple active:scale-[0.99]',
         selected || compareRole !== null
-          ? 'border-primary/35 bg-primary/[0.075] shadow-soft'
-          : 'border-transparent hover:border-border/50 hover:bg-foreground/[0.03]',
+          ? 'border-primary/30 bg-primary/[0.08] shadow-[inset_0_1px_0_hsl(0_0%_100%/0.08),0_2px_12px_-6px_hsl(var(--primary)/0.35)]'
+          : 'border-transparent hover:border-border/55 hover:bg-foreground/[0.035]',
       )}
     >
-      {/* Left accent rail for active selection */}
-      {selected && !batchMode && (
+      {/* Floating inset pill indicator: sits cleanly inside the rounded geometry
+          with a subtle hover preview and smooth glow on selection. */}
+      {!batchMode && (
         <span
-          className="pointer-events-none absolute bottom-2 left-0 top-2 w-[3px] rounded-r-full bg-primary"
           aria-hidden
+          className={cn(
+            'pointer-events-none absolute left-[5px] top-1/2 w-[2.5px] -translate-y-1/2 rounded-full transition-all duration-200 ease-apple',
+            selected
+              ? 'h-6 scale-y-100 bg-primary/90 opacity-100 shadow-[0_0_8px_hsl(var(--primary)/0.55)]'
+              : 'h-3.5 scale-y-75 bg-foreground/25 opacity-0 group-hover:opacity-70',
+          )}
         />
       )}
 
-      <div className="flex items-start gap-2 px-2.5 py-2">
+      <div className="flex items-start gap-2 py-2 pl-3.5 pr-2.5">
         {batchMode && (
           <div className="pt-0.5">
             <Checkbox
@@ -150,55 +155,62 @@ const RunRow = memo(function RunRow({
                 {compareRole}
               </span>
             )}
-            {run.pinned && (
-              <Pin
-                className="h-3 w-3 shrink-0 fill-primary/80 text-primary"
-                aria-label={t('history.pinned')}
-              />
-            )}
-            <span className="tabular shrink-0 text-[10.5px] text-muted-foreground group-hover:opacity-0">
-              {formatClock(run.createdAt).slice(0, 5)}
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1.5 transition-opacity duration-150',
+                !batchMode &&
+                  (onQuickPin || onQuickCompare) &&
+                  'group-focus-within:opacity-0 group-hover:opacity-0',
+              )}
+            >
+              {run.pinned && (
+                <Pin
+                  className="h-3 w-3 shrink-0 fill-primary/80 text-primary"
+                  aria-label={t('history.pinned')}
+                />
+              )}
+              <span className="tabular font-mono text-[10.5px] text-muted-foreground/85">
+                {formatClock(run.createdAt).slice(0, 5)}
+              </span>
             </span>
           </div>
 
-          {/* Compact meta badges: protocol, profile, masked key, warnings */}
+          {/* Clean typographic subtitle: protocol · profile · masked key (no pill soup) */}
           <div
             className={cn(
-              'mt-1 flex flex-wrap items-center gap-1 text-[10px]',
+              'mt-1 flex items-center gap-1.5 overflow-hidden text-[11px] leading-tight text-muted-foreground',
               !hideHostTitle && 'pl-7',
             )}
           >
-            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-[1px] font-medium text-muted-foreground">
+            <span className="shrink-0 font-medium text-foreground/75">
               {t(protocolShortLabelKey(run.protocol))}
             </span>
             {run.profile && (
-              <span className="rounded-md bg-primary/10 px-1.5 py-[1px] font-medium text-primary">
-                {t(`lab.profile.${run.profile}`)}
-              </span>
+              <>
+                <span className="shrink-0 opacity-35" aria-hidden>
+                  ·
+                </span>
+                <span className="shrink-0 font-medium text-primary/90">
+                  {t(`lab.profile.${run.profile}`)}
+                </span>
+              </>
             )}
             {!hideHostTitle && run.keyMasked && (
-              <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate rounded-md bg-foreground/[0.045] px-1.5 py-[1px] font-mono text-muted-foreground">
-                <KeyRound className="h-2.5 w-2.5 shrink-0 opacity-65" />
-                <span className="truncate">{run.keyMasked}</span>
-              </span>
-            )}
-            {run.modelsMismatch > 0 && (
-              <span className="inline-flex items-center gap-0.5 rounded-md bg-status-cooling/15 px-1.5 py-[1px] font-medium text-status-cooling">
-                <AlertTriangle className="h-2.5 w-2.5" aria-hidden />
-                {t('history.mismatchCount', { count: run.modelsMismatch })}
-              </span>
-            )}
-            {run.cancelled && (
-              <span className="inline-flex items-center gap-0.5 rounded-md bg-foreground/[0.06] px-1.5 py-[1px] text-muted-foreground">
-                <Ban className="h-2.5 w-2.5" aria-hidden />
-                {t('history.cancelled')}
-              </span>
+              <>
+                <span className="shrink-0 opacity-35" aria-hidden>
+                  ·
+                </span>
+                <span className="min-w-0 truncate font-mono text-[10.5px] opacity-75">
+                  {run.keyMasked}
+                </span>
+              </>
             )}
           </div>
 
+          {/* Metric & status footer: hairline pass bar + anomaly badge + counts */}
           <div
             className={cn(
-              'mt-1.5 flex items-center gap-2',
+              'mt-2 flex items-center gap-2',
               !hideHostTitle && 'pl-7',
             )}
           >
@@ -208,33 +220,54 @@ const RunRow = memo(function RunRow({
               total={run.modelsTotal}
               className="flex-1"
             />
-            <span className="tabular shrink-0 text-[10.5px] text-muted-foreground">
-              <span
-                className={cn(
-                  'font-semibold',
-                  run.modelsFailed === 0 && run.modelsPassed > 0
-                    ? 'text-status-active'
-                    : run.modelsPassed === 0 && run.modelsFailed > 0
-                      ? 'text-status-dead'
-                      : 'text-foreground/85',
-                )}
-              >
-                {run.modelsPassed}
-              </span>
-              /{run.modelsTotal}
-              {run.durationMs !== null && (
-                <span className="ml-1 opacity-75">
-                  · {formatDuration(run.durationMs)}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {run.modelsMismatch > 0 && (
+                <span
+                  title={t('history.mismatchCount', {
+                    count: run.modelsMismatch,
+                  })}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-status-cooling/15 px-1.5 py-[1px] font-mono text-[10px] font-semibold text-status-cooling"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" aria-hidden />
+                  <span>{run.modelsMismatch}</span>
                 </span>
               )}
-            </span>
+              {run.cancelled && (
+                <span
+                  title={t('history.cancelled')}
+                  className="inline-flex items-center text-muted-foreground/80"
+                >
+                  <Ban className="h-3 w-3" aria-hidden />
+                </span>
+              )}
+              <span className="tabular font-mono text-[10.5px] text-muted-foreground">
+                <span
+                  className={cn(
+                    'font-semibold',
+                    run.modelsFailed === 0 && run.modelsPassed > 0
+                      ? 'text-status-active'
+                      : run.modelsPassed === 0 && run.modelsFailed > 0
+                        ? 'text-status-dead'
+                        : 'text-foreground/85',
+                  )}
+                >
+                  {run.modelsPassed}
+                </span>
+                /{run.modelsTotal}
+                {run.durationMs !== null && (
+                  <span className="ml-1 opacity-70">
+                    · {formatDuration(run.durationMs)}
+                  </span>
+                )}
+              </span>
+            </div>
           </div>
         </button>
       </div>
 
-      {/* Hover quick actions (hidden in batch mode) */}
+      {/* Hover quick actions (clean swap over right timestamp cluster) */}
       {!batchMode && (onQuickPin || onQuickCompare) && (
-        <div className="pointer-events-none absolute right-2 top-1.5 flex items-center gap-0.5 rounded-lg border border-border/60 bg-background/90 p-0.5 opacity-0 shadow-sm backdrop-blur-md transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+        <div className="pointer-events-none absolute right-2 top-1.5 flex items-center gap-0.5 rounded-lg border border-border/65 bg-background/95 p-0.5 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
           {onQuickPin && (
             <button
               type="button"
@@ -428,12 +461,12 @@ export function HistoryRunList({
     >
       {separatePinned && (
         <section className="space-y-1">
-          <h3 className="sticky top-0 z-[1] flex items-center justify-between rounded-lg bg-background/80 px-2 py-1 text-[10.5px] font-medium tracking-wide text-primary/90 backdrop-blur-md">
+          <h3 className="sticky top-0 z-[1] flex items-center justify-between bg-card/90 px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-primary/90 backdrop-blur-md">
             <span className="inline-flex items-center gap-1">
               <Pin className="h-2.5 w-2.5 fill-current" aria-hidden />
               {t('history.pinnedSection')}
             </span>
-            <span className="tabular text-muted-foreground">
+            <span className="tabular text-muted-foreground/75">
               {t('history.runsCount', { count: pinned.length })}
             </span>
           </h3>
@@ -456,7 +489,7 @@ export function HistoryRunList({
 
       {dayGroups.map((group) => (
         <section key={group.day} className="space-y-1">
-          <h3 className="sticky top-0 z-[1] flex items-center justify-between rounded-lg bg-background/80 px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/80 backdrop-blur-md">
+          <h3 className="sticky top-0 z-[1] flex items-center justify-between bg-card/90 px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-muted-foreground/75 backdrop-blur-md">
             <span>
               {group.kind === 'today'
                 ? t('history.today')
@@ -464,7 +497,7 @@ export function HistoryRunList({
                   ? t('history.yesterday')
                   : dateFormatter.format(new Date(`${group.day}T00:00:00`))}
             </span>
-            <span className="tabular normal-case tracking-normal">
+            <span className="tabular">
               {t('history.runsCount', { count: group.runs.length })}
             </span>
           </h3>

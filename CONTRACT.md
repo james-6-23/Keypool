@@ -841,6 +841,11 @@ export interface ProbeModelResult {
   suggestedProtocol: ProtocolKind | null;
   activeProbes: ActiveProbeOutcome[];
   responseHeaders: Record<string, string>;
+  /** 以下为脱敏后的真实 HTTP 请求与响应抓包（上限 64 KiB，严禁含明文 Key；旧历史记录为可选/空）。 */
+  requestUrl?: string | null;
+  requestHeaders?: Record<string, string>;
+  requestBody?: string | null;
+  responseBody?: string | null;
 }
 
 /** 严禁包含明文 apiKey，仅暴露脱敏值 keyMasked（§3.1）。 */

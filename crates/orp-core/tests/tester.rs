@@ -1528,3 +1528,78 @@ async fn gemini_query_key_fallback_reqwest_error_never_leaks_encoded_or_raw_key(
         outcomes[0].detail.as_deref().unwrap_or(""),
     );
 }
+
+#[tokio::test]
+async fn probe_captures_complete_sanitized_request_and_response_payloads() {
+    let secret_key = "sk-ant-superSecretPlaintextKey998877";
+    let base = spawn_mock(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            let body = json!({
+                "id": "msg_011ChmJKzy1Dq7PTSANc7eSz",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [
+                    {
+                        "type": "thinking",
+                        "thinking": "",
+                        "signature": "CAQSggcKEAgUGAI4AUII"
+                    },
+                    {
+                        "type": "text",
+                        "text": "I am Claude Opus."
+                    }
+                ],
+                "usage": { "input_tokens": 12, "output_tokens": 8 }
+            });
+            (StatusCode::OK, Json(body))
+        }),
+    ))
+    .await;
+
+    let http = build_tester_http_client().unwrap();
+    let (_tx, cancel) = watch::channel(false);
+
+    let res = probe_model(
+        &http,
+        &ProbeModelRequest {
+            base_url: base.clone(),
+            raw_url_mode: false,
+            secret: Some(SecretString::new(secret_key)),
+            protocol: ProtocolKind::AnthropicMessages,
+            model_id: "claude-opus-5-5".into(),
+            profile: ProbeProfile::Identity,
+            custom_prompt: None,
+            language: "en".into(),
+        },
+        cancel,
+    )
+    .await;
+
+    assert_eq!(res.status, ProbeModelStatus::Passed);
+    assert!(
+        res.request_url
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("/v1/messages"),
+        "expected request_url, got {:?}",
+        res.request_url
+    );
+    let x_api_key = res
+        .request_headers
+        .get("x-api-key")
+        .cloned()
+        .unwrap_or_default();
+    assert!(!x_api_key.is_empty());
+    assert!(
+        !x_api_key.contains(secret_key),
+        "request_headers leaked plaintext secret!"
+    );
+    let req_body = res.request_body.as_deref().unwrap_or("");
+    assert!(req_body.contains("\"model\": \"claude-opus-5-5\""));
+    let resp_body = res.response_body.as_deref().unwrap_or("");
+    assert!(resp_body.contains("msg_011ChmJKzy1Dq7PTSANc7eSz"));
+    assert!(resp_body.contains("CAQSggcKEAgUGAI4AUII"));
+    assert!(!resp_body.contains(secret_key));
+}

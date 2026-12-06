@@ -34,6 +34,7 @@ import { buildClientSnippet } from '@/lib/tester/clientSnippets';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { CapabilityIcon } from './CapabilityIcon';
+import { HttpExchangeViewer } from './HttpExchangeViewer';
 import {
   capabilityLabelKey,
   errorCategoryLabelKey,
@@ -381,7 +382,7 @@ export function ModelInspectorDrawer({
       {modelId !== null && (
         <SheetContent
           closeLabel={t('common.close')}
-          className="w-[400px] sm:w-[420px]"
+          className="w-[480px] sm:w-[560px]"
         >
           {/* Drawer Header */}
           <div className="border-b border-border/60 px-4 pb-3 pt-4">
@@ -742,31 +743,13 @@ export function ModelInspectorDrawer({
                     </section>
                   )}
 
-                  {/* Response headers */}
-                  {Object.keys(probeResult.responseHeaders).length > 0 && (
-                    <section>
-                      <h3 className="mb-1.5 px-1 text-[11px] font-medium text-muted-foreground">
-                        {t('lab.drawer.responseHeaders')}
-                      </h3>
-                      <div className="surface-card overflow-hidden rounded-xl divide-y divide-border/50">
-                        {Object.entries(probeResult.responseHeaders).map(
-                          ([k, v]) => (
-                            <div
-                              key={k}
-                              className="flex items-start justify-between gap-3 px-3 py-1.5 font-mono text-[11px]"
-                            >
-                              <span className="shrink-0 text-muted-foreground">
-                                {k}
-                              </span>
-                              <span className="min-w-0 break-all text-right">
-                                {v}
-                              </span>
-                            </div>
-                          ),
-                        )}
-                      </div>
-                    </section>
-                  )}
+                  {/* Full HTTP Request & Response Exchange (JSON / Raw SSE / Headers) */}
+                  <section>
+                    <h3 className="mb-1.5 px-1 text-[11px] font-medium text-muted-foreground">
+                      {t('lab.exchange.title')}
+                    </h3>
+                    <HttpExchangeViewer result={probeResult} />
+                  </section>
                 </>
               )}
             </div>

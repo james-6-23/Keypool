@@ -629,6 +629,11 @@ export interface ProbeModelResult {
   suggestedProtocol: ProtocolKind | null;
   activeProbes: ActiveProbeOutcome[];
   responseHeaders: Record<string, string>;
+  /** Sanitized real HTTP request/response exchange (bounded to 64 KiB, secrets redacted). */
+  requestUrl?: string | null;
+  requestHeaders?: Record<string, string>;
+  requestBody?: string | null;
+  responseBody?: string | null;
 }
 
 /** Never includes plaintext apiKey; only exposes masked keyMasked (§3.1). */

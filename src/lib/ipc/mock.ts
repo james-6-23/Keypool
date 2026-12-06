@@ -1010,28 +1010,150 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   const seedResult = (
     modelId: string,
     overrides: Partial<ProbeModelResult> = {},
-  ): ProbeModelResult => ({
-    modelId,
-    protocol: 'openaiChat',
-    status: 'passed',
-    ttftMs: 420,
-    totalMs: 1_380,
-    outputTokens: 28,
-    inputTokens: 21,
-    tokensPerSec: 29.8,
-    replyPreview: `I am ${modelId}.`,
-    fullReply: `I am ${modelId}, a large language model.`,
-    returnedModel: modelId,
-    modelMismatch: false,
-    repetitionWarning: false,
-    httpStatus: 200,
-    errorCategory: null,
-    errorDetail: null,
-    suggestedProtocol: null,
-    activeProbes: [],
-    responseHeaders: { 'content-type': 'text/event-stream' },
-    ...overrides,
-  });
+  ): ProbeModelResult => {
+    const protocol = overrides.protocol ?? 'openaiChat';
+    const returned = overrides.returnedModel ?? modelId;
+    const reply = overrides.fullReply ?? `I am ${modelId}, a large language model.`;
+    const isAnthropic = protocol === 'anthropicMessages';
+    const defaultReqUrl = isAnthropic
+      ? 'POST https://api.anthropic.com/v1/messages'
+      : 'POST https://jojocode.com/v1/chat/completions';
+    const defaultReqHeaders: Record<string, string> = isAnthropic
+      ? {
+          'content-type': 'application/json',
+          accept: 'text/event-stream, application/json',
+          'anthropic-version': '2023-06-01',
+          'x-api-key': 'sk-ant-...9012',
+        }
+      : {
+          'content-type': 'application/json',
+          accept: 'text/event-stream, application/json',
+          authorization: 'Bearer sk-z8kGc...hmlc',
+        };
+    const defaultReqBody = JSON.stringify(
+      isAnthropic
+        ? {
+            model: modelId,
+            max_tokens: 256,
+            stream: true,
+            messages: [
+              { role: 'user', content: 'Briefly state which model you are.' },
+            ],
+          }
+        : {
+            model: modelId,
+            messages: [
+              { role: 'user', content: 'Briefly state which model you are.' },
+            ],
+            stream: true,
+            max_tokens: 256,
+            stream_options: { include_usage: true },
+          },
+      null,
+      2,
+    );
+    const defaultRespBody = isAnthropic
+      ? [
+          `event: message_start`,
+          `data: ${JSON.stringify({
+            type: 'message_start',
+            message: {
+              id: 'msg_011ChmJKzy1Dq7PTSANc7eSz',
+              type: 'message',
+              role: 'assistant',
+              model: returned,
+              content: [],
+              stop_reason: null,
+              usage: { input_tokens: 21, output_tokens: 0 },
+            },
+          })}`,
+          '',
+          `event: content_block_start`,
+          `data: ${JSON.stringify({
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'thinking', thinking: '', signature: '' },
+          })}`,
+          '',
+          `event: content_block_delta`,
+          `data: ${JSON.stringify({
+            type: 'content_block_delta',
+            index: 0,
+            delta: {
+              type: 'signature_delta',
+              signature:
+                'CAQSggcKEAgUGAI4AUIIdGhpbmtpbmcSDOrf+4lZ+jPLpLrKKxoMb7eF1Qv6H+mFoNAMIjAbqjNrh9Ui0zaG5jc9YUYnyPbiLc8Vi0Sy9vKW',
+            },
+          })}`,
+          '',
+          `event: content_block_start`,
+          `data: ${JSON.stringify({
+            type: 'content_block_start',
+            index: 1,
+            content_block: { type: 'text', text: '' },
+          })}`,
+          '',
+          `event: content_block_delta`,
+          `data: ${JSON.stringify({
+            type: 'content_block_delta',
+            index: 1,
+            delta: { type: 'text_delta', text: reply },
+          })}`,
+          '',
+          `event: message_delta`,
+          `data: ${JSON.stringify({
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 28 },
+          })}`,
+          '',
+          `event: message_stop`,
+          `data: {"type":"message_stop"}`,
+        ].join('\n')
+      : [
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-mock-01',
+            object: 'chat.completion.chunk',
+            model: returned,
+            choices: [{ index: 0, delta: { role: 'assistant', content: reply }, finish_reason: null }],
+          })}`,
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-mock-01',
+            object: 'chat.completion.chunk',
+            model: returned,
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 21, completion_tokens: 28, total_tokens: 49 },
+          })}`,
+          'data: [DONE]',
+        ].join('\n\n');
+
+    return {
+      modelId,
+      protocol,
+      status: 'passed',
+      ttftMs: 420,
+      totalMs: 1_380,
+      outputTokens: 28,
+      inputTokens: 21,
+      tokensPerSec: 29.8,
+      replyPreview: `I am ${modelId}.`,
+      fullReply: reply,
+      returnedModel: returned,
+      modelMismatch: false,
+      repetitionWarning: false,
+      httpStatus: 200,
+      errorCategory: null,
+      errorDetail: null,
+      suggestedProtocol: null,
+      activeProbes: [],
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestUrl: defaultReqUrl,
+      requestHeaders: defaultReqHeaders,
+      requestBody: defaultReqBody,
+      responseBody: defaultRespBody,
+      ...overrides,
+    };
+  };
   const testerHistoryDetails = new Map<
     string,
     { results: ProbeModelResult[]; balance: BalanceSnapshot | null }
@@ -1073,6 +1195,19 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         httpStatus: 403,
         errorCategory: 'permissionOrQuota',
         errorDetail: 'model codex-auto-review is not available for this group',
+        responseHeaders: { 'content-type': 'application/json' },
+        responseBody: JSON.stringify(
+          {
+            error: {
+              message:
+                'model codex-auto-review is not available for this group',
+              type: 'permission_error',
+              code: 'model_not_allowed',
+            },
+          },
+          null,
+          2,
+        ),
       }),
     ],
   });
@@ -2371,6 +2506,34 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
               suggestedProtocol: 'openaiResponses',
               activeProbes: [],
               responseHeaders: { 'content-type': 'application/json' },
+              requestUrl: `POST ${input.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`,
+              requestHeaders: {
+                'content-type': 'application/json',
+                accept: 'text/event-stream, application/json',
+                authorization: 'Bearer sk-mock...1234',
+              },
+              requestBody: JSON.stringify(
+                {
+                  model: modelId,
+                  messages: [{ role: 'user', content: 'Identify yourself.' }],
+                  stream: true,
+                  max_tokens: 128,
+                },
+                null,
+                2,
+              ),
+              responseBody: JSON.stringify(
+                {
+                  error: {
+                    message:
+                      'This model is only supported in v1/responses and not in v1/chat/completions.',
+                    type: 'invalid_request_error',
+                    code: 'unsupported_endpoint',
+                  },
+                },
+                null,
+                2,
+              ),
             };
           } else {
             const isSpoofed = modelId === 'gpt-6-astra';
@@ -2440,6 +2603,82 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
                 'content-type': 'text/event-stream',
                 'x-request-id': `req_${runId}_${i}`,
               },
+              requestUrl:
+                input.protocol === 'anthropicMessages'
+                  ? `POST ${input.baseUrl.replace(/\/+$/, '')}/v1/messages`
+                  : input.protocol === 'openaiResponses'
+                    ? `POST ${input.baseUrl.replace(/\/+$/, '')}/v1/responses`
+                    : `POST ${input.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`,
+              requestHeaders:
+                input.protocol === 'anthropicMessages'
+                  ? {
+                      'content-type': 'application/json',
+                      accept: 'text/event-stream, application/json',
+                      'anthropic-version': '2023-06-01',
+                      'x-api-key': 'sk-ant-...1234',
+                    }
+                  : {
+                      'content-type': 'application/json',
+                      accept: 'text/event-stream, application/json',
+                      authorization: 'Bearer sk-mock...1234',
+                    },
+              requestBody: JSON.stringify(
+                input.protocol === 'anthropicMessages'
+                  ? {
+                      model: modelId,
+                      max_tokens: 128,
+                      stream: true,
+                      messages: [
+                        { role: 'user', content: input.customPrompt || 'Identify yourself.' },
+                      ],
+                    }
+                  : {
+                      model: modelId,
+                      messages: [
+                        { role: 'user', content: input.customPrompt || 'Identify yourself.' },
+                      ],
+                      stream: true,
+                      max_tokens: 128,
+                    },
+                null,
+                2,
+              ),
+              responseBody:
+                input.protocol === 'anthropicMessages'
+                  ? JSON.stringify(
+                      {
+                        id: `msg_${runId}_${i}`,
+                        type: 'message',
+                        role: 'assistant',
+                        model: returnedModel,
+                        content: [{ type: 'text', text: replyText }],
+                        stop_reason: 'end_turn',
+                        usage: { input_tokens: 16, output_tokens: 34 },
+                      },
+                      null,
+                      2,
+                    )
+                  : JSON.stringify(
+                      {
+                        id: `chatcmpl_${runId}_${i}`,
+                        object: 'chat.completion',
+                        model: returnedModel,
+                        choices: [
+                          {
+                            index: 0,
+                            message: { role: 'assistant', content: replyText },
+                            finish_reason: 'stop',
+                          },
+                        ],
+                        usage: {
+                          prompt_tokens: 16,
+                          completion_tokens: 34,
+                          total_tokens: 50,
+                        },
+                      },
+                      null,
+                      2,
+                    ),
             };
           }
 

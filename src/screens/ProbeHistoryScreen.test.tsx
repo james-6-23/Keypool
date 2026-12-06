@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { __setIpcForTests } from '@/lib/ipc';
 import { createMockIpc } from '@/lib/ipc/mock';
 import { setLanguage } from '@/lib/i18n';
+import { getUiPreferences, resetUiPreferences } from '@/lib/preferences';
 import {
   WorkbenchProvider,
   createWorkbenchStore,
@@ -30,6 +31,7 @@ function renderScreen(store: WorkbenchStore) {
 describe('ProbeHistoryScreen', () => {
   beforeEach(async () => {
     setLanguage('en');
+    resetUiPreferences();
     const ipc = createMockIpc({ latency: 0, liveEvents: false, keyCount: 2 });
     await ipc.settingsUpdate({ language: 'en' });
     __setIpcForTests(ipc);
@@ -37,6 +39,7 @@ describe('ProbeHistoryScreen', () => {
 
   afterEach(() => {
     __setIpcForTests(null);
+    resetUiPreferences();
   });
 
   it('lists runs and shows the newest run in full', async () => {
@@ -134,5 +137,47 @@ describe('ProbeHistoryScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Select$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^All$/i }));
     expect(screen.getByText('3 selected')).toBeInTheDocument();
+  });
+
+  it('switches across Split, Cards (with detail drawer), Table, and Stacked layouts and persists choice', async () => {
+    renderScreen(createWorkbenchStore({ screen: 'history' }));
+    await screen.findByText('Run parameters');
+
+    // Collapse & expand sidebar in Split mode
+    fireEvent.click(
+      screen.getByRole('button', { name: /Collapse sidebar/i }),
+    );
+    expect(
+      screen.queryByRole('listbox', { name: 'Verification runs' }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Expand sidebar/i }));
+    expect(
+      await screen.findByRole('listbox', { name: 'Verification runs' }),
+    ).toBeInTheDocument();
+
+    // Switch to Cards layout -> clicking a card opens the slide-over detail drawer
+    fireEvent.click(screen.getByRole('button', { name: /^Cards$/i }));
+    expect(getUiPreferences().historyLayout).toBe('cards');
+    const cardsList = await screen.findByRole('listbox', {
+      name: 'Verification runs',
+    });
+    const cards = within(cardsList).getAllByRole('option');
+    expect(cards).toHaveLength(3);
+    fireEvent.click(cards[0]!);
+    expect(
+      await screen.findByRole('dialog', {
+        name: /Verification run detail drawer/i,
+      }),
+    ).toBeInTheDocument();
+
+    // Switch to Table layout
+    fireEvent.click(screen.getByRole('button', { name: /^Table$/i }));
+    expect(getUiPreferences().historyLayout).toBe('table');
+    expect(screen.getByText('Protocol / Profile')).toBeInTheDocument();
+
+    // Switch to Stacked layout (table on top + detail below)
+    fireEvent.click(screen.getByRole('button', { name: /^Stacked$/i }));
+    expect(getUiPreferences().historyLayout).toBe('stacked');
+    expect(await screen.findByText('Run parameters')).toBeInTheDocument();
   });
 });

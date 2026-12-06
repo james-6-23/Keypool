@@ -2011,6 +2011,13 @@ async fn execute_single_probe(
         }
     }
 
+    let sanitized_request_url = format!("POST {}", scrub_secret(&url, secret));
+    let sanitized_request_headers =
+        collect_sanitized_request_headers(protocol, secret, gemini_query_key_fallback);
+    let sanitized_request_body = serde_json::to_string_pretty(&payload)
+        .ok()
+        .map(|s| scrub_secret(&s, secret));
+
     let rb = if gemini_query_key_fallback && protocol == ProtocolKind::GeminiNative {
         http.post(&url)
             .header("content-type", "application/json")
@@ -2062,15 +2069,21 @@ async fn execute_single_probe(
         Err(e) => {
             let cat = classify_reqwest_error(&e);
             let msg = format_reqwest_error(e, secret);
-            return failed_probe_result(
-                model_id,
-                protocol,
-                started,
+            return attach_exchange(
+                failed_probe_result(
+                    model_id,
+                    protocol,
+                    started,
+                    None,
+                    cat,
+                    msg,
+                    None,
+                    BTreeMap::new(),
+                ),
+                sanitized_request_url,
+                sanitized_request_headers,
+                sanitized_request_body,
                 None,
-                cat,
-                msg,
-                None,
-                BTreeMap::new(),
             );
         }
     };
@@ -2084,15 +2097,21 @@ async fn execute_single_probe(
             match read_bounded_bytes(resp, MAX_ERROR_BODY_BYTES, false, Some(cancel)).await {
                 Ok(b) => b,
                 Err((cat, msg)) => {
-                    return failed_probe_result(
-                        model_id,
-                        protocol,
-                        started,
-                        Some(status_code),
-                        cat,
-                        scrub_secret(&msg, secret),
+                    return attach_exchange(
+                        failed_probe_result(
+                            model_id,
+                            protocol,
+                            started,
+                            Some(status_code),
+                            cat,
+                            scrub_secret(&msg, secret),
+                            None,
+                            sanitized_headers,
+                        ),
+                        sanitized_request_url,
+                        sanitized_request_headers,
+                        sanitized_request_body,
                         None,
-                        sanitized_headers,
                     );
                 }
             };
@@ -2102,15 +2121,23 @@ async fn execute_single_probe(
             &extract_concise_error_detail(&body_text, Some(status_code)),
             secret,
         );
-        return failed_probe_result(
-            model_id,
-            protocol,
-            started,
-            Some(status_code),
-            cat,
-            detail,
-            None,
-            sanitized_headers,
+        let sanitized_response_body =
+            (!body_text.trim().is_empty()).then(|| scrub_secret(&body_text, secret));
+        return attach_exchange(
+            failed_probe_result(
+                model_id,
+                protocol,
+                started,
+                Some(status_code),
+                cat,
+                detail,
+                None,
+                sanitized_headers,
+            ),
+            sanitized_request_url,
+            sanitized_request_headers,
+            sanitized_request_body,
+            sanitized_response_body,
         );
     }
 
@@ -2215,19 +2242,28 @@ async fn execute_single_probe(
         }
     }
 
+    let sanitized_response_body =
+        (!raw_buf.is_empty()).then(|| scrub_secret(&String::from_utf8_lossy(&raw_buf), secret));
+
     // If no SSE events were parsed, try parsing as buffered JSON (some relays ignore stream:true)
     if !acc.saw_sse_data {
         let raw_text = String::from_utf8_lossy(&raw_buf);
         if looks_like_html(Some(&content_type), &raw_text) {
-            return failed_probe_result(
-                model_id,
-                protocol,
-                started,
-                Some(status_code),
-                ProbeErrorCategory::NonJsonHtml,
-                "HTTP 200 returned HTML instead of API response".into(),
-                None,
-                sanitized_headers,
+            return attach_exchange(
+                failed_probe_result(
+                    model_id,
+                    protocol,
+                    started,
+                    Some(status_code),
+                    ProbeErrorCategory::NonJsonHtml,
+                    "HTTP 200 returned HTML instead of API response".into(),
+                    None,
+                    sanitized_headers,
+                ),
+                sanitized_request_url,
+                sanitized_request_headers,
+                sanitized_request_body,
+                sanitized_response_body,
             );
         }
         if let Ok(val) = serde_json::from_str::<Value>(raw_text.trim()) {
@@ -2239,43 +2275,61 @@ async fn execute_single_probe(
                         secret,
                     );
                     let cat = classify_http_error(400, &headers, &raw_text);
-                    return failed_probe_result(
-                        model_id,
-                        protocol,
-                        started,
-                        Some(status_code),
-                        cat,
-                        detail,
-                        None,
-                        sanitized_headers,
+                    return attach_exchange(
+                        failed_probe_result(
+                            model_id,
+                            protocol,
+                            started,
+                            Some(status_code),
+                            cat,
+                            detail,
+                            None,
+                            sanitized_headers,
+                        ),
+                        sanitized_request_url,
+                        sanitized_request_headers,
+                        sanitized_request_body,
+                        sanitized_response_body,
                     );
                 }
             }
             acc.feed_buffered_json(&val);
         } else if !is_sse_header {
-            return failed_probe_result(
-                model_id,
-                protocol,
-                started,
-                Some(status_code),
-                ProbeErrorCategory::NonJsonHtml,
-                "HTTP 200 returned non-JSON body".into(),
-                None,
-                sanitized_headers,
+            return attach_exchange(
+                failed_probe_result(
+                    model_id,
+                    protocol,
+                    started,
+                    Some(status_code),
+                    ProbeErrorCategory::NonJsonHtml,
+                    "HTTP 200 returned non-JSON body".into(),
+                    None,
+                    sanitized_headers,
+                ),
+                sanitized_request_url,
+                sanitized_request_headers,
+                sanitized_request_body,
+                sanitized_response_body,
             );
         }
     }
 
     if let Some(stream_err) = acc.stream_error.take() {
-        return failed_probe_result(
-            model_id,
-            protocol,
-            started,
-            Some(status_code),
-            ProbeErrorCategory::UpstreamError,
-            scrub_secret(&stream_err, secret),
-            None,
-            sanitized_headers,
+        return attach_exchange(
+            failed_probe_result(
+                model_id,
+                protocol,
+                started,
+                Some(status_code),
+                ProbeErrorCategory::UpstreamError,
+                scrub_secret(&stream_err, secret),
+                None,
+                sanitized_headers,
+            ),
+            sanitized_request_url,
+            sanitized_request_headers,
+            sanitized_request_body,
+            sanitized_response_body,
         );
     }
 
@@ -2292,15 +2346,21 @@ async fn execute_single_probe(
     // A stream of just a role chunk and `[DONE]` used to pass because *some*
     // SSE data had arrived; that is exactly what a dead relay looks like.
     if combined_reply.is_empty() && acc.output_tokens.unwrap_or(0) == 0 {
-        return failed_probe_result(
-            model_id,
-            protocol,
-            started,
-            Some(status_code),
-            ProbeErrorCategory::UpstreamError,
-            "upstream returned empty response body".into(),
-            None,
-            sanitized_headers,
+        return attach_exchange(
+            failed_probe_result(
+                model_id,
+                protocol,
+                started,
+                Some(status_code),
+                ProbeErrorCategory::UpstreamError,
+                "upstream returned empty response body".into(),
+                None,
+                sanitized_headers,
+            ),
+            sanitized_request_url,
+            sanitized_request_headers,
+            sanitized_request_body,
+            sanitized_response_body,
         );
     }
 
@@ -2340,7 +2400,60 @@ async fn execute_single_probe(
         suggested_protocol: None,
         active_probes: Vec::new(),
         response_headers: sanitized_headers,
+        request_url: Some(sanitized_request_url),
+        request_headers: sanitized_request_headers,
+        request_body: sanitized_request_body,
+        response_body: sanitized_response_body,
     }
+}
+
+fn collect_sanitized_request_headers(
+    protocol: ProtocolKind,
+    secret: Option<&SecretString>,
+    gemini_query_key_fallback: bool,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    out.insert("content-type".into(), "application/json".into());
+    out.insert(
+        "accept".into(),
+        "text/event-stream, application/json".into(),
+    );
+    out.insert("accept-encoding".into(), "identity".into());
+    out.insert("cache-control".into(), "no-store".into());
+    if protocol == ProtocolKind::AnthropicMessages {
+        out.insert("anthropic-version".into(), ANTHROPIC_VERSION.into());
+    }
+    if !(gemini_query_key_fallback && protocol == ProtocolKind::GeminiNative) {
+        if let Some(s) = secret.filter(|s| !s.is_empty()) {
+            let masked = super::mask_api_key(s.expose());
+            match protocol {
+                ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses => {
+                    out.insert("authorization".into(), format!("Bearer {masked}"));
+                }
+                ProtocolKind::AnthropicMessages => {
+                    out.insert("x-api-key".into(), masked);
+                }
+                ProtocolKind::GeminiNative => {
+                    out.insert("x-goog-api-key".into(), masked);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn attach_exchange(
+    mut res: ProbeModelResult,
+    request_url: String,
+    request_headers: BTreeMap<String, String>,
+    request_body: Option<String>,
+    response_body: Option<String>,
+) -> ProbeModelResult {
+    res.request_url = Some(request_url);
+    res.request_headers = request_headers;
+    res.request_body = request_body;
+    res.response_body = response_body;
+    res
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2374,6 +2487,10 @@ fn failed_probe_result(
         suggested_protocol,
         active_probes: Vec::new(),
         response_headers,
+        request_url: None,
+        request_headers: BTreeMap::new(),
+        request_body: None,
+        response_body: None,
     }
 }
 

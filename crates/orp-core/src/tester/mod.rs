@@ -395,6 +395,14 @@ pub struct ProbeModelResult {
     pub suggested_protocol: Option<ProtocolKind>,
     pub active_probes: Vec<ActiveProbeOutcome>,
     pub response_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub request_url: Option<String>,
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub request_body: Option<String>,
+    #[serde(default)]
+    pub response_body: Option<String>,
 }
 
 /// Never carries plaintext `api_key`, only `key_masked` (`CONTRACT.md` §3.1).

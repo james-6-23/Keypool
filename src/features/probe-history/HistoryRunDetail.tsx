@@ -66,6 +66,7 @@ import {
 } from '@/lib/tester/clientSnippets';
 import { cn, formatDateTime } from '@/lib/utils';
 import { CapabilityIcon } from '@/features/endpoint-lab/CapabilityIcon';
+import { HttpExchangeViewer } from '@/features/endpoint-lab/HttpExchangeViewer';
 import { VendorIcon } from '@/features/endpoint-lab/ProviderBrandIcon';
 import {
   capabilityLabelKey,
@@ -188,7 +189,6 @@ function ResultRow({
   const { t } = useTranslation();
   const [copiedId, setCopiedId] = useState(false);
   const passed = result.status === 'passed';
-  const headers = Object.entries(result.responseHeaders);
   const body = result.fullReply ?? result.replyPreview ?? null;
   const ttftValue = result.ttftMs ?? result.totalMs;
   const speedBarPct =
@@ -290,8 +290,8 @@ function ResultRow({
           )}
 
           {/* Latency + Relative TTFT Speed Bar */}
-          <div className="tabular hidden w-[10.5rem] shrink-0 text-right font-mono text-[10.5px] text-muted-foreground lg:block">
-            <div className="flex items-center justify-end gap-1.5">
+          <div className="tabular hidden w-[11.5rem] shrink-0 text-right font-mono text-[10.5px] text-muted-foreground lg:block">
+            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
               <span className="text-foreground/85">
                 {formatLatencyMs(result.ttftMs)}
               </span>
@@ -301,12 +301,12 @@ function ResultRow({
             </div>
             <div className="mt-1 flex items-center justify-end gap-2">
               {passed && speedBarPct > 0 && (
-                <span className="h-1 w-14 overflow-hidden rounded-full bg-foreground/[0.08]">
+                <span className="h-[3px] w-14 shrink-0 overflow-hidden rounded-full bg-foreground/[0.08]">
                   <span
                     className={cn(
                       'block h-full rounded-full',
                       speedBarPct <= 45
-                        ? 'bg-status-active'
+                        ? 'bg-status-active/85'
                         : speedBarPct <= 75
                           ? 'bg-primary/80'
                           : 'bg-status-cooling',
@@ -315,7 +315,7 @@ function ResultRow({
                   />
                 </span>
               )}
-              <span className="w-[4.25rem] text-right text-[10px]">
+              <span className="min-w-[4.75rem] whitespace-nowrap text-right text-[10px]">
                 {result.tokensPerSec !== null
                   ? `${result.tokensPerSec.toFixed(1)} tok/s`
                   : '—'}
@@ -487,24 +487,13 @@ function ResultRow({
             </section>
           )}
 
-          {headers.length > 0 && (
-            <details className="group">
-              <summary className="cursor-pointer select-none text-[11px] font-medium text-muted-foreground hover:text-foreground">
-                {t('lab.drawer.responseHeaders')} ({headers.length})
-              </summary>
-              <dl className="mt-1.5 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/50 bg-background/60">
-                {headers.map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex items-start justify-between gap-3 px-2.5 py-1 font-mono text-[11px]"
-                  >
-                    <dt className="shrink-0 text-muted-foreground">{k}</dt>
-                    <dd className="min-w-0 break-all text-right">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </details>
-          )}
+          {/* Full HTTP Request & Response Exchange (JSON / Raw SSE / Headers) */}
+          <section className="space-y-1.5">
+            <h4 className="text-[11px] font-medium text-muted-foreground">
+              {t('lab.exchange.title')}
+            </h4>
+            <HttpExchangeViewer result={result} compact onCopy={onCopy} />
+          </section>
         </div>
       )}
     </li>
@@ -906,9 +895,9 @@ export function HistoryRunDetail({
         </div>
       )}
 
-      {/* Compact Single-Row Liquid Glass KPI Summary Strip */}
-      <section className="rounded-2xl border border-border/55 bg-background/45 px-4 py-2.5 shadow-soft">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      {/* Unified Liquid Glass Hero Summary Card (KPI + Meta + Collapsible Run Parameters) */}
+      <section className="overflow-hidden rounded-2xl border border-border/55 bg-background/45 shadow-soft">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5">
           <div className="flex items-baseline gap-2">
             <span className="text-[11px] text-muted-foreground">
               {t('history.detail.passRate')}
@@ -927,7 +916,7 @@ export function HistoryRunDetail({
             </span>
           </div>
 
-          <div className="h-4 w-px bg-border/60" aria-hidden />
+          <div className="h-3.5 w-px bg-border/60" aria-hidden />
 
           <div className="flex items-baseline gap-1.5 text-[12px]">
             <span className="text-[11px] text-muted-foreground">
@@ -940,7 +929,7 @@ export function HistoryRunDetail({
 
           {run.modelsMismatch > 0 && (
             <>
-              <div className="h-4 w-px bg-border/60" aria-hidden />
+              <div className="h-3.5 w-px bg-border/60" aria-hidden />
               <div className="flex items-baseline gap-1.5 text-[12px]">
                 <span className="text-[11px] text-muted-foreground">
                   {t('history.detail.mismatches')}
@@ -952,29 +941,29 @@ export function HistoryRunDetail({
             </>
           )}
 
-          <div className="h-4 w-px bg-border/60" aria-hidden />
+          <div className="h-3.5 w-px bg-border/60" aria-hidden />
 
           <div className="flex items-baseline gap-1.5 text-[12px]">
             <span className="text-[11px] text-muted-foreground">
               {t('history.detail.avgTtft')}
             </span>
-            <span className="tabular font-mono font-semibold text-foreground">
+            <span className="tabular whitespace-nowrap font-mono font-semibold text-foreground">
               {formatLatencyMs(avgTtft)}
             </span>
           </div>
 
-          <div className="h-4 w-px bg-border/60" aria-hidden />
+          <div className="h-3.5 w-px bg-border/60" aria-hidden />
 
           <div className="flex items-baseline gap-1.5 text-[12px]">
             <span className="text-[11px] text-muted-foreground">
               {t('history.detail.avgTps')}
             </span>
-            <span className="tabular font-mono font-semibold text-foreground">
+            <span className="tabular whitespace-nowrap font-mono font-semibold text-foreground">
               {avgTps === null ? '—' : `${avgTps.toFixed(1)} tok/s`}
             </span>
           </div>
 
-          <div className="min-w-[80px] flex-1">
+          <div className="min-w-[72px] flex-1">
             <PassBar
               passed={run.modelsPassed}
               failed={run.modelsFailed}
@@ -982,50 +971,50 @@ export function HistoryRunDetail({
             />
           </div>
         </div>
-      </section>
 
-      {/* Compact 1-Row Meta Pill Strip + Collapsible Full Run Parameters */}
-      <section className="overflow-hidden rounded-xl border border-border/55 bg-card/50">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2 text-[11px]">
-          <span className="inline-flex items-center rounded-md bg-foreground/[0.06] px-2 py-0.5 font-medium text-foreground/85">
-            {t(protocolShortLabelKey(run.protocol))}
-            {run.rawUrlMode ? ' · #' : ''}
-          </span>
-
-          {run.profile && (
-            <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary">
-              {t(`lab.profile.${run.profile}`)}
+        {/* Integrated Single-Row Meta Sub-bar with Pinned Right Toggle */}
+        <div className="flex items-center justify-between gap-2 border-t border-border/45 bg-foreground/[0.015] px-4 py-1.5 text-[11px]">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center rounded-md bg-foreground/[0.06] px-2 py-[2px] font-medium text-foreground/85">
+              {t(protocolShortLabelKey(run.protocol))}
+              {run.rawUrlMode ? ' · #' : ''}
             </span>
-          )}
 
-          <span className="inline-flex items-center gap-1 rounded-md bg-foreground/[0.045] px-2 py-0.5 font-mono text-muted-foreground">
-            <KeyRound className="h-3 w-3 opacity-65" aria-hidden />
-            {run.keyMasked ?? t('history.detail.noKey')}
-          </span>
-
-          {balance && (
-            <span className="tabular inline-flex items-center gap-1 rounded-md bg-status-active/10 px-2 py-0.5 font-medium text-status-active">
-              <Coins className="h-3 w-3 shrink-0" aria-hidden />
-              {formatBalanceSummary(balance, t)}
-            </span>
-          )}
-
-          <span className="tabular inline-flex items-center gap-1 text-muted-foreground">
-            <Clock className="h-3 w-3 opacity-70" aria-hidden />
-            {formatDuration(run.durationMs)}
-            {run.cancelled && (
-              <span className="ml-1 inline-flex items-center gap-0.5 text-status-cooling">
-                <Ban className="h-3 w-3" aria-hidden />
-                {t('history.cancelled')}
+            {run.profile && (
+              <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-[2px] font-medium text-primary">
+                {t(`lab.profile.${run.profile}`)}
               </span>
             )}
-          </span>
+
+            <span className="inline-flex items-center gap-1 rounded-md bg-foreground/[0.045] px-2 py-[2px] font-mono text-muted-foreground">
+              <KeyRound className="h-3 w-3 opacity-65" aria-hidden />
+              {run.keyMasked ?? t('history.detail.noKey')}
+            </span>
+
+            {balance && (
+              <span className="tabular inline-flex items-center gap-1 rounded-md bg-status-active/10 px-2 py-[2px] font-medium text-status-active">
+                <Coins className="h-3 w-3 shrink-0" aria-hidden />
+                {formatBalanceSummary(balance, t)}
+              </span>
+            )}
+
+            <span className="tabular inline-flex items-center gap-1 text-muted-foreground">
+              <Clock className="h-3 w-3 opacity-70" aria-hidden />
+              {formatDuration(run.durationMs)}
+              {run.cancelled && (
+                <span className="ml-1 inline-flex items-center gap-0.5 text-status-cooling">
+                  <Ban className="h-3 w-3" aria-hidden />
+                  {t('history.cancelled')}
+                </span>
+              )}
+            </span>
+          </div>
 
           <button
             type="button"
             aria-expanded={paramsExpanded}
             onClick={() => setParamsExpanded((v) => !v)}
-            className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
           >
             <SlidersHorizontal className="h-3 w-3" aria-hidden />
             <span>{t('history.detail.paramsTitle')}</span>

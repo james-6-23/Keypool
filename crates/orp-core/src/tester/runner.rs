@@ -335,5 +335,9 @@ fn cancelled_result(model_id: &str, protocol: ProtocolKind) -> ProbeModelResult 
         suggested_protocol: None,
         active_probes: Vec::new(),
         response_headers: BTreeMap::new(),
+        request_url: None,
+        request_headers: BTreeMap::new(),
+        request_body: None,
+        response_body: None,
     }
 }
