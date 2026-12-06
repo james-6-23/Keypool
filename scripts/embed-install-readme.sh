@@ -4,7 +4,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DMG_DIR="$ROOT/target/release/bundle/dmg"
+UNIVERSAL_DMG_DIR="$ROOT/target/universal-apple-darwin/release/bundle/dmg"
+DEFAULT_DMG_DIR="$ROOT/target/release/bundle/dmg"
 README_SRC="$ROOT/packaging/安装说明.txt"
 README_NAME="安装说明.txt"
 
@@ -17,8 +18,12 @@ fi
 if [[ -n "${1:-}" ]]; then
   SRC_DMG="$1"
 else
-  if [[ ! -d "$DMG_DIR" ]]; then
-    echo "embed-install-readme: no dmg dir at $DMG_DIR (skip)" >&2
+  if [[ -d "$UNIVERSAL_DMG_DIR" ]] && ls "$UNIVERSAL_DMG_DIR"/*.dmg >/dev/null 2>&1; then
+    DMG_DIR="$UNIVERSAL_DMG_DIR"
+  elif [[ -d "$DEFAULT_DMG_DIR" ]]; then
+    DMG_DIR="$DEFAULT_DMG_DIR"
+  else
+    echo "embed-install-readme: no dmg dir under target/ (skip)" >&2
     exit 0
   fi
   SRC_DMG="$(ls -t "$DMG_DIR"/*.dmg 2>/dev/null | head -n 1 || true)"
@@ -50,8 +55,8 @@ echo "embed-install-readme: patching $(basename "$SRC_DMG")"
 # Read-write clone (UDIF read/write).
 hdiutil convert "$SRC_DMG" -format UDRW -o "$RW_DMG" -quiet
 
-# Leave room for the readme (Tauri dmgs are often packed tight).
-hdiutil resize -size 80m "$RW_DMG" >/dev/null
+# Leave room for the readme (universal binaries are larger than single-arch).
+hdiutil resize -size 120m "$RW_DMG" >/dev/null
 
 # Attach without auto-opening Finder.
 attach_out="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"

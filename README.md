@@ -1,187 +1,267 @@
 # Keypool
 
-一个跑在 macOS 上的 **OpenRouter + DeepSeek 双 Key 池路由器**。把
-`sk-or-v1-...` 或 DeepSeek `sk-...` Key 导入各自的池，本地起一个
-`127.0.0.1:3100`，轮询用 Key、失败自动跳过、限流自动冷却、到期自动探活恢复。
-两个池按明确的 URL 前缀隔离，不会根据模型名猜供应商，也不会跨池借 Key。
+<p align="center">
+  <strong>面向 macOS 的 OpenRouter &amp; DeepSeek 双池隔离本地 API Key 路由器</strong><br/>
+  自动轮询 · 故障转移 · 限流冷却与探活恢复 · 零改写流式透传 · 实时 Token 与额度观测
+</p>
 
-Keypool 会定时刷新余额。OpenRouter 保存 USD 的总额、已用和余额；DeepSeek 官方接口
-只提供当前可用余额，因此界面如实保留总额/已用为空，并显示接口返回的币种。
-DeepSeek 批量导入后会立即校验余额；本批中明确返回 HTTP 401 的无效 Key 会自动剔除，
-Toast 显示剔除数量。限流、网络错误和其他刷新失败仍保留，供稍后重试。
-密钥页会汇总整个 Provider 池的非负余额：OpenRouter 保持 USD；DeepSeek 按固定
-`1 USD = 7.20 CNY` 把 USD 换算后与 CNY 相加，并使用人民币符号显示。
-勾选多个 Key 后可以批量复制，按当前表格顺序每行写入一个完整 Key；明文由
-Rust 后端直接写入系统剪贴板，不返回前端。
-OpenRouter Key 还会独立显示所选 Claude 模型是否可用；DeepSeek 直连 Key 不执行这项
-付费探测。Claude 请求只进入检测通过且余额大于 $5 的 OpenRouter Key，并优先调度
-余额最高者；余额相同才按 LRU 轮转。
-
-同时服务 OpenAI 与 Anthropic 两种客户端，**不做协议转换**：
-
-| Key 池 | 客户端 | 代理路径 |
-|---|---|---|
-| OpenRouter | OpenAI 格式工具 | `POST /v1/chat/completions` |
-| OpenRouter | OpenAI Responses / OpenResponses 格式工具 | `POST /v1/responses` |
-| OpenRouter | Claude Code | `POST /v1/messages` |
-| OpenRouter | 模型列表 | `GET /v1/models` |
-| DeepSeek | OpenAI 格式工具 | `POST /deepseek/v1/chat/completions` |
-| DeepSeek | OpenAI Responses 格式工具 | `POST /deepseek/v1/responses` |
-| DeepSeek | Claude Code / Anthropic 格式 | `POST /deepseek/v1/messages` |
-| DeepSeek | 模型列表 | `GET /deepseek/v1/models` |
-
-技术栈：**Tauri 2 + React + TypeScript + Rust (axum)**，模型品牌图标使用
-**LobeHub Icons**。
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/macOS-13.0%2B%20(Universal)-000000?logo=apple&logoColor=white" />
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2.x-24C8D8?logo=tauri&logoColor=white" />
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.88%2B-DEA584?logo=rust&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-18%20%2B%20TypeScript-61DAFB?logo=react&logoColor=black" />
+  <img alt="License" src="https://img.shields.io/badge/License-MIT-green" />
+</p>
 
 ---
 
-## 状态
+## 简介
 
-Phase 0–8 完成，并已加入 Provider 隔离的 DeepSeek Key 池。
+**Keypool** 是一个同时提供 **macOS 原生桌面工作台** 与 **无头 CLI 服务（`orp-cli`）** 的本地 LLM API Key 池代理路由器。
 
-已验证（对着真实 OpenRouter，不是 mock）：原有 OpenRouter Chat Completions、Messages、
-Models 三条路由、SSE 真流式、鉴权头剥离与注入、LRU 轮询、状态码判定、冷却与探活恢复、
-SQLite 持久化、路由未命中落日志、桌面壳自动拉起代理。
-
-`/v1/responses` 已按 OpenRouter 官方 Beta 文档实现，并通过本地模拟上游验证非流式转发、
-SSE 真流式、鉴权注入和日志；本次未使用真实 Key 发起可能计费的线上调用。
-
-DeepSeek 四条路由、池隔离、Bearer / `x-api-key` 注入、探活及余额解析已用本地模拟上游
-做集成测试。其中 `/deepseek/v1/responses` 会透明映射到官方 `/responses`，当前仅支持
-`deepseek-v4-flash`；仓库不含真实 DeepSeek 凭据，因此未声称做过真实账号调用。
-
-未做，按既有裁决推迟：
-
-- **`streamTruncated` 检测**（Phase 10）——需要把日志时机从「响应头」挪到「流结束」，
-  这和 token 统计是同一次重构，做两遍是最差的选项
-- **token / 成本统计**（Phase 10）——`prompt_tokens` / `completion_tokens` 列存在但为
-  NULL，所以 Usage 界面的请求数和错误率是真的，token 数诚实地为 0
-- 自动更新、公证签名
-
-安全与健壮性收尾（已完成）：
-
-- 浏览器来源门（非白名单 `Origin` → 403）与生产构建严格 CSP
-- `orp.sqlite` / 数据目录权限加固（0600 / 0700）
-- 请求日志保留策略（30 天 / 20 万行，启动与每日清理）
-- `logs_list` / `usage_summary` 走独立只读连接，不再阻塞代理写路径
-- 优雅停机 30 秒超时兜底；`launchAtLogin` 已接入 macOS LaunchAgent；GitHub Actions CI
-
-完整阶段表和前后端接口契约见 `CONTRACT.md`。**改接口先改那份文件。**
+它在本机回环地址（默认 `127.0.0.1:3100`）提供统一的 OpenAI 与 Anthropic 代理入口，将你导入的多组 **OpenRouter（`sk-or-v1-...`）** 与 **DeepSeek（`sk-...`）** Key 纳入独立管理的资源池，自动完成请求调度、异常重试、限流冷却、后台探活恢复、额度刷新以及流式 Token 统计——同时坚持**零协议转换、零请求体改写、明文 Key 永不出后端**的工程原则。
 
 ---
 
-## 跑起来
+## 核心特性
 
-### 桌面 app
+### 1. 严格隔离的双 Provider 池与透明转发
+- **路径显式隔离**：`/v1/*` 严格路由至 OpenRouter 池，`/deepseek/v1/*` 严格路由至 DeepSeek 池；绝不根据模型名猜测上游，绝不跨池借用 Key。
+- **双协议零改写透传**：同时服务 OpenAI（Chat Completions / Responses）与 Anthropic（Messages / Claude Code）客户端，原样转发请求体与 SSE 流式事件，不修改任何语义字段。
 
-```bash
-pnpm install
-pnpm app          # tauri dev：热重载前端 + Rust
-pnpm app:build    # 产出 .app / .dmg（根目录会多一份 Keypool_*.dmg）
+### 2. 智能调度、容灾重试与自动探活
+- **高并发内存调度**：采用写穿透内存 Key 池（`InMemoryKeyPool`）与 LRU 轮询，结合独立只读连接服务日志查询，避免统计读取阻塞代理写路径。
+- **状态机自愈**：自动识别上游错误并按策略处理——临时故障/限流自动跳过重试并进入指数退避冷却，到期自动探活回池；余额耗尽或吊销（401 / 402）精准标记为不可用。
+- **Claude 专属优选策略**：支持对 OpenRouter Key 独立探测指定 Claude 模型可用性（DeepSeek 直连池跳过该付费探测）；Claude 请求仅分发给探测通过且余额大于 $5 的 OpenRouter Key，按余额降序优先调度，余额相同时再按 LRU 轮转。
+
+### 3. 全链路流式观测与 Token 统计
+- **零额外任务流式旁路**：通过 `UsageTeeStream` 在透传上游原始字节的同时增量解析未压缩 SSE 帧，实时提取 OpenAI Chat、OpenAI/DeepSeek Responses 与 Anthropic Messages 的 `prompt_tokens` / `completion_tokens`。
+- **完整生命周期日志**：区分首字/响应头延迟（`latencyMs`）与端到端总耗时（`totalMs`），精准捕获上游断流（`streamTruncated`）与客户端取消状态，连同路由配置错误（`404`/`405` `notRouted`）一并记录便于排障。
+
+### 4. 额度聚合与批量 Key 治理
+- **如实呈现多币种余额**：定时刷新各池余额——OpenRouter 保留 USD 总额/已用/剩余；DeepSeek 保留接口返回的可用余额与币种，并在密钥页按固定汇率 `1 USD = 7.20 CNY` 汇总池内非负总余额。
+- **导入即校验与自动清洗**：批量导入后实时推送任务进度，自动剔除明确返回 `HTTP 401` 的无效 Key（保留限流/网络波动导致的失败以待重试）。
+- **安全批量复制**：支持按表格当前顺序勾选复制多个 Key，明文由 Rust 后端直接写入系统剪贴板，全程不经过前端 IPC。
+
+### 5. 原生 macOS 桌面工作台
+- **现代化交互界面**：毛玻璃视觉风格、全局命令面板（Command Palette）、LobeHub 模型品牌图标、中/英双语与深浅色主题无缝切换。
+- **面向后台服务的生命周期**：关闭窗口默认隐藏至菜单栏托盘而不中断在途请求；从托盘退出时执行最长 30 秒的优雅停机，确保已计费请求完整收尾；支持 macOS 开机自启（LaunchAgent）。
+
+---
+
+## 代理路由一览
+
+默认监听 `http://127.0.0.1:3100`，所有模型路径共用统一的鉴权、来源校验与头信息清洗管道：
+
+| Provider 池 | 适用客户端 / 协议 | 本地路径 | 转发目标 |
+| :--- | :--- | :--- | :--- |
+| **OpenRouter** | OpenAI Chat Completions | `POST /v1/chat/completions` | `https://openrouter.ai/api/v1/chat/completions` |
+| **OpenRouter** | OpenAI Responses（Beta 无状态透传） | `POST /v1/responses` | `https://openrouter.ai/api/v1/responses` |
+| **OpenRouter** | Claude Code / Anthropic Messages | `POST /v1/messages` | `https://openrouter.ai/api/v1/messages` |
+| **OpenRouter** | 模型目录 | `GET /v1/models` | `https://openrouter.ai/api/v1/models` |
+| **DeepSeek** | OpenAI Chat Completions | `POST /deepseek/v1/chat/completions` | `https://api.deepseek.com/chat/completions` |
+| **DeepSeek** | DeepSeek Responses（无状态透传） | `POST /deepseek/v1/responses` | `https://api.deepseek.com/responses` |
+| **DeepSeek** | Claude Code / Anthropic Messages | `POST /deepseek/v1/messages` | `https://api.deepseek.com/anthropic/v1/messages` |
+| **DeepSeek** | 模型目录 | `GET /deepseek/v1/models` | `https://api.deepseek.com/models` |
+| **系统自检** | 健康检查（始终免鉴权） | `GET /health` | 本地响应（各池可用状态与版本号） |
+
+---
+
+## 架构概览
+
+```mermaid
+flowchart LR
+    Client["客户端<br/>Claude Code / OpenAI SDK / curl"] -->|HTTP / SSE| Proxy
+
+    subgraph Core["orp-core (Rust / axum, 零 Tauri 依赖)"]
+        Proxy["入口网关<br/>代理鉴权 + Origin 门 + 头清洗"] --> Router["显式前缀路由<br/>/v1/* vs /deepseek/v1/*"]
+        Router --> Pool["InMemoryKeyPool<br/>LRU / 余额优选 / 冷却状态机"]
+        Pool --> Relay["上游转发与重试<br/>UsageTeeStream 增量统计"]
+        Prober["后台 Prober & Housekeeping<br/>探活 / 余额刷新 / 日志清理"] --> Store["SQLite (0600)<br/>Key 池 & 请求日志"]
+        Relay --> Store
+    end
+
+    Relay -->|Bearer / x-api-key| Upstream["OpenRouter / DeepSeek API"]
+    Core <-->|Tauri IPC & Events<br/>无明文 Key| UI["src-tauri + React 桌面工作台"]
+    Core <--> CLI["orp-cli 无头服务端"]
 ```
 
-当前未做 Apple 公证。通过 QQ / 微信 / 浏览器下载的 dmg 在打开时可能被
-Gatekeeper 报「已损坏」。`pnpm app:build` 会在 dmg 里附带
-`安装说明.txt`（源文件在 `packaging/安装说明.txt`），核心是：
+### 目录结构
+
+| 路径 | 职责说明 |
+| :--- | :--- |
+| `crates/orp-core` | 核心代理引擎（`proxy/`、`keypool/`、`stats/`、`store/`、`provider.rs`），**零 Tauri 依赖**，可独立编译测试 |
+| `crates/orp-cli` | 无头命令行入口，支持批量导入 Key 与纯 CLI 启动代理服务 |
+| `src-tauri` | Tauri 2 macOS 桌面壳，负责系统托盘、IPC 命令封装、事件桥接、本地设置与多语言错误文案 |
+| `src` | React 18 + TypeScript + Tailwind 前端工作台（内置 Mock IPC，可在纯浏览器中完整开发与压测） |
+| `scripts` | DMG 打包辅助脚本（内嵌安装说明、产物复制与 SemVer 自动版本计算） |
+| `CONTRACT.md` | 前后端 HTTP / IPC / 事件冻结契约文档（**修改接口前必须先更新此文档**） |
+
+---
+
+## 快速开始
+
+### 方式一：安装 macOS 桌面端（推荐）
+
+1. 前往 GitHub **Releases** 页面下载最新版本的 `Keypool-<version>-universal.dmg`（Universal 通用包，同时支持 Apple Silicon 与 Intel Mac，要求 macOS 13.0+）。
+2. 双击挂载后，将 `Keypool.app` 拖入 `Applications`（应用程序）文件夹。
+3. **首次打开放行**：当前安装包尚未做 Apple 公证，通过浏览器/社交软件下载后若系统提示「已损坏，无法打开」，请参考安装包内附带的 `安装说明.txt`，在终端执行：
 
 ```bash
 xattr -cr /Applications/Keypool.app
 ```
 
-首次启动会在 `~/Library/Application Support/com.kyx.keypool/` 建
-`orp.sqlite`（key 池 + 请求日志）和 `settings.json`。
+> 应用数据默认保存在 `~/Library/Application Support/com.kyx.keypool/`（含 `orp.sqlite` 与 `settings.json`）。关闭主窗口仅隐藏至托盘，如需彻底退出请点击菜单栏图标选择退出。
 
-关窗口不退出，只是隐藏——这是个代理，不该因为有人整理桌面就掐断正在传输的请求。
-退出在托盘菜单里，而且会先优雅停机，让在途请求跑完（那些 token 你已经付过钱了）。
+### 方式二：无头模式运行（`orp-cli`）
 
-### 无头模式（不需要 GUI）
-
-**这条路径是这个项目能被造出来的原因**，不是附属品：`orp-core` 零 Tauri 依赖，
-所以整个代理可以用 `cargo run` + `curl` 在几秒内验证一次改动。
+无需 GUI 即可在终端或本地后台直接运行完整代理服务：
 
 ```bash
+# 导入 OpenRouter Key（默认导入后自动校验余额与可用性，可加 --skip-verify 跳过）
 cargo run -p orp-cli -- --db ~/orp.sqlite --import-keys ~/openrouter-keys.txt
-cargo run -p orp-cli -- --db ~/orp.sqlite --provider deepseek \
-  --import-keys ~/deepseek-keys.txt
-cargo run -p orp-cli -- --db ~/orp.sqlite                           # 起服务
-curl -s localhost:3100/health | jq
+
+# 导入 DeepSeek Key
+cargo run -p orp-cli -- --db ~/orp.sqlite --provider deepseek --import-keys ~/deepseek-keys.txt
+
+# 启动本地代理服务
+cargo run -p orp-cli -- --db ~/orp.sqlite
+
+# 健康检查
+curl -s http://127.0.0.1:3100/health | jq
 ```
 
-环境变量：`ORP_PORT`、`ORP_UPSTREAM_BASE`、`ORP_DEEPSEEK_UPSTREAM_BASE`、`ORP_DB`、
-`ORP_LOG`（如 `ORP_LOG=debug`）。
+支持通过 CLI 参数或环境变量配置：
 
-### 接客户端
+| 环境变量 | CLI 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `ORP_PORT` | `-p, --port` | `3100` | 本地监听端口（固定绑定 `127.0.0.1`） |
+| `ORP_PROXY_API_KEY` | `--proxy-api-key` | 空（免鉴权） | 可选的本地代理访问密钥 |
+| `ORP_DB` | `--db` | `data/orp.sqlite` | SQLite 数据库路径 |
+| `ORP_UPSTREAM_BASE` | `--upstream-base` | `https://openrouter.ai/api` | OpenRouter 上游地址 |
+| `ORP_DEEPSEEK_UPSTREAM_BASE` | `--deepseek-upstream-base` | `https://api.deepseek.com` | DeepSeek 上游地址 |
+| `ORP_LOG` | — | `info` | 日志级别过滤（如 `ORP_LOG=debug`） |
+
+---
+
+## 客户端接入配置
+
+在桌面端「设置」页可一键生成 `sk-kp-...` 格式的**代理访问密钥**（配置后热生效，无需重启）。若未配置密钥，本机默认免鉴权，客户端要求必填时可传入任意占位值（如 `dummy`）。启用鉴权后，模型接口兼容 `Authorization: Bearer`、`x-api-key` 和 `api-key` 三种请求头。
 
 ```bash
-export KEYPOOL_PROXY_API_KEY="设置页中保存的代理访问密钥"
+export KEYPOOL_PROXY_API_KEY="sk-kp-your-local-proxy-key"
 
-# OpenRouter · Claude Code
+# ── OpenRouter 池 ─────────────────────────────────────────────
+# Claude Code（注意 base URL 不带 /v1，Claude Code 会自动拼接 /v1/messages）
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100"
 export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
-export ANTHROPIC_API_KEY=""           # 必须显式设空，否则会去连 Anthropic 官方
+export ANTHROPIC_API_KEY=""          # 必须显式置空，避免直连 Anthropic 官方
 
-# OpenRouter · OpenAI 格式工具
+# OpenAI 兼容工具 / SDK
 export OPENAI_BASE_URL="http://127.0.0.1:3100/v1"
 export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 
-# DeepSeek · Claude Code
+# ── DeepSeek 池 ───────────────────────────────────────────────
+# Claude Code / Anthropic 兼容工具
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/deepseek"
 export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
 export ANTHROPIC_API_KEY=""
 
-# DeepSeek · OpenAI 格式工具
+# OpenAI 兼容工具 / SDK
 export OPENAI_BASE_URL="http://127.0.0.1:3100/deepseek/v1"
 export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 ```
 
-代理访问密钥在「设置」中配置，“安全生成”会创建 `sk-kp-...` 格式的密钥。留空时
-保持免鉴权；客户端若强制要求填写，可使用 `dummy`。配置密钥后，模型接口支持
-`Authorization: Bearer`、`x-api-key` 和 `api-key` 三种常见传法，错误密钥会收到
-`401`。
-
-> 配错 base URL 是这个代理最常见的用户错误（`/api` 和 `/api/v1` 容易混）。
-> 配错的结果是一串 404/405，而**这些请求会照常落进日志**——所以界面显示的是
-> 「有流量，全被打回」，不是「没有流量」。这两个结论把人引向相反的排查方向。
+> **排错提示**：配置错误 Base URL（例如多写或漏写 `/v1`）是最常见的接入问题。这类请求会返回 `404`/`405` 并如实写入 Keypool 请求日志（标记为 `notRouted`），帮助你一眼区分「请求根本未到达代理」与「路径拼接错误」。
 
 ---
 
-## 开发
+## 安全设计
+
+| 维度 | 实现机制 |
+| :--- | :--- |
+| **网络边界** | 强制监听 `127.0.0.1` 回环地址，并支持可选的本地代理访问密钥校验（支持热更新） |
+| **浏览器来源门** | 携带 `Origin` 头的请求仅放行 Keypool WebView 与本地 Vite 开发源，拦截任意第三方网页跨站探测/盗刷（直接返回 `403 originBlocked`，不触发 Key 调度） |
+| **前端最小暴露面** | 生产构建启用严格 CSP（`src-tauri/tauri.production.conf.json`）；明文 Key 仅存于 SQLite 与 Rust 内存，**永不跨 IPC 返回前端**，批量导入校验失败时仅返回行号与错误类型，不回显原始行内容 |
+| **凭据与文件权限** | 客户端鉴权头在转发前全部剥离；不跟随上游 3xx 重定向防止凭据泄露；`orp.sqlite` 与 `settings.json` 使用 `0600` 权限，数据目录使用 `0700` 权限 |
+| **日志留存控制** | 启动及每日后台任务自动执行日志保留策略（最多保留 30 天或 20 万行），防止本地磁盘无限增长 |
+
+---
+
+## 本地开发与验证
+
+### 环境要求
+
+- **Node.js**：24+（满足 Vitest 5 与类型定义要求）
+- **pnpm**：12+
+- **Rust**：1.88+（仓库已通过 `rust-toolchain.toml` 固定 `stable` 与 `rustfmt` / `clippy`）
+- **macOS**：13.0+（仅编译/打包桌面端 `src-tauri` 时需要）
+
+### 常用命令
 
 ```bash
-cargo test --workspace
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-pnpm test
-pnpm typecheck && pnpm build
+# 安装前端依赖
+pnpm install
+
+# 启动 Tauri 桌面开发模式（前端热重载 + Rust 自动重编）
+pnpm app
+
+# 构建生产版 macOS .app 与 .dmg（自动嵌入安装说明并复制到项目根目录）
+pnpm app:build
 ```
 
-前端在浏览器里也能完整开发，不需要 Tauri：`src/lib/ipc/` 下 `index.ts` 按
-`window.__TAURI_INTERNALS__` 是否存在，自动在 `real.ts` 和 `mock.ts` 之间选。
+前端也支持脱离 Tauri 在浏览器中独立开发与压测（`src/lib/ipc/index.ts` 会自动切换至 Mock IPC）：
 
 ```bash
 pnpm dev
-open "http://localhost:1420/?keys=500&logs=2000"   # 500 key 的虚拟化压力
-open "http://localhost:1420/?streamMs=6000"        # 预览 Phase 10 的进行中状态
-open "http://localhost:1420/?misrouted=1"          # base URL 配错的场景
+open "http://localhost:1420/?keys=500&logs=2000"   # 500 Key + 2000 日志虚拟列表压测
+open "http://localhost:1420/?streamMs=6000"        # 预览流式进行中状态
+open "http://localhost:1420/?misrouted=1"          # 预览 Base URL 配错排障场景
+```
+
+### 完整校验套件（与 CI 对齐）
+
+```bash
+# Rust
+cargo fmt --all --check
+cargo clippy -p orp-core -p orp-cli --all-targets -- -D warnings
+cargo test -p orp-core -p orp-cli
+
+# Web
+pnpm typecheck
+pnpm test
+pnpm build
 ```
 
 ---
 
-## 安全
+## CI 与自动发版
 
-- 只监听 `127.0.0.1`，并支持设置可选的代理访问密钥。密钥为空时地址本身仍是安全边界；
-  即使配置了密钥，也不要在没有额外网络边界控制的情况下改成 `0.0.0.0`。
-- **浏览器来源门**：回环地址挡不住浏览器——任意网页都能 `fetch` 本机地址而不触发
-  CORS 预检。因此带 `Origin` 头的请求只放行 Keypool 自己的 WebView 和 Vite 开发
-  服务器，其余一律 `403`（`errorKind: 'originBlocked'`），在动用任何 key 之前拒绝。
-  原生客户端（curl、Claude Code、各 SDK）不发 `Origin`，不受影响。
-- 生产构建带严格 CSP（`script-src 'self'` 等，见 `src-tauri/tauri.production.conf.json`），
-  由 `pnpm app:build` 通过 `tauri build --config` 合并。
-- `settings.json` 含代理访问密钥时在 macOS/Unix 上以 `0600` 权限保存；
-  `orp.sqlite`（含明文 key）同样 `0600`，数据目录 `0700`。
-- 请求日志有保留策略：超过 30 天或超过 20 万行的记录会在启动时与每日后台任务中清理。
-- 不跟随重定向：跟随会把注入的 `Authorization` 发到一个我们没选择的主机。
-- key 明文只存在于 SQLite 和内存中，**永不跨 IPC 边界**，前端只拿得到 `keyMasked`。
-  批量导入的失败行只回传**行号和原因，绝不回传行内容**——一个「差一点就对」的行
-  往往是被截断的真 key。
-- `.gitignore` 已屏蔽 `.env` / `*.key` / `keys.txt` / `*.sqlite`。
+仓库通过 `.github/workflows/ci.yml` 实现持续集成与 macOS `.dmg` 自动发布：
+
+1. **质量门禁**：每次 `push` 到 `main` 或发起 Pull Request，均会并行运行 Rust（`fmt` + `clippy` + `test`）与 Web（`typecheck` + `test` + `build`）。
+2. **自动构建与发布**：当 `main` 分支全部检查通过后，自动在 `macos-latest` 上编译生产版 macOS Universal（`aarch64` + `x86_64`）通用 `.dmg`（`Keypool-<version>-universal.dmg`），内嵌 `packaging/安装说明.txt`，生成 `SHA256SUMS.txt` 并发布至 GitHub Releases。
+3. **版本号自动迭代规则**（由 `scripts/next-version.mjs` 基于 Git Tag 与提交历史计算，不回写 `main` 避免分支分叉）：
+
+| 触发条件 | 版本递进规则 | 示例 |
+| :--- | :--- | :--- |
+| 仓库尚无 `vX.Y.Z` Tag（首次发布） | 取当前配置初始版本 | `v0.1.0` |
+| 距上次 Tag 包含 `BREAKING CHANGE:` 或 `type!:` | 主版本号 +1（Major） | `v0.2.3` → `v1.0.0` |
+| 距上次 Tag 包含 `feat:` 或 `feat(...):` | 次版本号 +1（Minor） | `v0.1.2` → `v0.2.0` |
+| 其余提交（`fix:` / `chore:` / `refactor:` / `docs:` 等） | 修订号 +1（Patch） | `v0.1.0` → `v0.1.1` |
+| 提交信息包含 `[skip release]` | 仅执行 CI 检查，跳过本次发版 | — |
+| Actions 页面手动 **Run workflow** | 可手动指定 `auto` / `patch` / `minor` / `major` 或自定义版本号 | 任意 `X.Y.Z` |
+
+---
+
+## 当前边界说明
+
+- **签名与公证**：尚未接入 Apple Developer 签名与公证，首次安装需按上文执行 `xattr -cr /Applications/Keypool.app`。
+- **更新机制**：暂未内置应用内自动更新，新版本请前往 GitHub Releases 获取。
+- **构建架构**：CI 自动发版产出 macOS Universal（Apple Silicon + Intel 通用）安装包，暂未提供 Windows / Linux 安装包。
+
+---
+
+## License
+
+[MIT](./package.json)

@@ -30,7 +30,7 @@ Keypool 安装说明
 
 也可以先对 dmg 本身执行（挂载前）：
 
-  xattr -cr ~/Downloads/Keypool_0.1.0_aarch64.dmg
+  xattr -cr ~/Downloads/Keypool-<版本号>-universal.dmg
 
 三、备选方法（不用终端）
 ------------------------
@@ -43,7 +43,7 @@ Keypool 安装说明
 
 四、系统要求
 ------------
-macOS 13.0 或更高版本（Apple Silicon / Intel 对应各自的安装包）。
+macOS 13.0 或更高版本（Universal 通用安装包，同时支持 Apple Silicon 与 Intel Mac）。
 
 五、第一次打开之后
 ------------------
