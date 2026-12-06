@@ -218,12 +218,9 @@ fn tray_menu(app: &tauri::AppHandle, lang: Language) -> tauri::Result<Menu<tauri
     )
 }
 
-/// Re-labels the existing tray after `settings_update` changes the language.
-pub fn relabel_tray(app: &tauri::AppHandle, lang: Language) {
-    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(app, lang)) {
-        let _ = tray.set_menu(Some(menu));
-    }
-}
+/// The native fallback context menu is built on demand during right-click using
+/// the latest language, so no persistent `NSMenu` stays attached to `NSStatusItem`.
+pub fn relabel_tray(_app: &tauri::AppHandle, _lang: Language) {}
 
 /// Sets the macOS Dock visibility without touching the tray icon.
 ///
@@ -268,6 +265,11 @@ fn is_primary_tray_click(button: MouseButton, button_state: MouseButtonState) ->
     button == MouseButton::Left && button_state == MouseButtonState::Down
 }
 
+/// Secondary right-click press opens the native fallback management menu on demand.
+fn is_secondary_tray_click(button: MouseButton, button_state: MouseButtonState) -> bool {
+    button == MouseButton::Right && button_state == MouseButtonState::Down
+}
+
 /// macOS only asks us to restore a window when its normal activation found no
 /// visible Keypool windows. A visible window already receives system focus.
 fn should_restore_main_window(has_visible_windows: bool) -> bool {
@@ -281,20 +283,22 @@ fn menu_bar_icon() -> tauri::Result<Image<'static>> {
     Image::from_bytes(include_bytes!("../icons/tray-keypool@2x.png"))
 }
 
-fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
+fn build_tray(app: &tauri::AppHandle, _lang: Language) -> tauri::Result<()> {
     // Keep `app.trayIcon` absent from tauri.conf.json. Tauri instantiates a
     // configured tray before setup, while this builder owns the interaction
     // callbacks; declaring both would leave an inert duplicate in the menu bar.
-    let menu = tray_menu(app, lang)?;
+    //
+    // Do NOT attach `.menu(&menu)` persistently to the status item: on macOS
+    // (especially macOS 26 Tahoe's status bar), a non-nil `NSStatusItem.menu`
+    // hijacks left clicks at the AppKit level and shows the NSMenu instead of
+    // our custom popover. We instead attach and pop the native menu transiently
+    // on right-click, then clear it back to `None` immediately after dismissal.
     let icon = menu_bar_icon()?;
 
     TrayIconBuilder::with_id("main")
         .icon(icon)
         .icon_as_template(true)
         .tooltip("Keypool")
-        .menu(&menu)
-        // Left click toggles the Menu Bar Popover directly below the tray
-        // icon; right click opens the native fallback management menu.
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -306,6 +310,21 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
             {
                 if is_primary_tray_click(button, button_state) {
                     popover::toggle_popover(tray.app_handle(), rect);
+                } else if is_secondary_tray_click(button, button_state) {
+                    let app = tray.app_handle().clone();
+                    popover::hide_popover(&app);
+                    // Dispatch off the main thread so `set_menu` / `with_inner_tray_icon`
+                    // (which each hop onto the main thread synchronously) never deadlock.
+                    tauri::async_runtime::spawn(async move {
+                        let lang = app.state::<Arc<Shared>>().inner().settings().language;
+                        if let (Some(tray), Ok(menu)) =
+                            (app.tray_by_id("main"), tray_menu(&app, lang))
+                        {
+                            let _ = tray.set_menu(Some(menu));
+                            let _ = tray.with_inner_tray_icon(|inner| inner.show_menu());
+                            let _ = tray.set_menu(None::<Menu<tauri::Wry>>);
+                        }
+                    });
                 }
             }
         })
@@ -375,7 +394,8 @@ fn hide_main_window(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        dock_should_be_visible, is_primary_tray_click, menu_bar_icon, should_restore_main_window,
+        dock_should_be_visible, is_primary_tray_click, is_secondary_tray_click, menu_bar_icon,
+        should_restore_main_window,
     };
     use tauri::tray::{MouseButton, MouseButtonState};
 
@@ -424,6 +444,14 @@ mod tests {
         ));
         assert!(!is_primary_tray_click(
             MouseButton::Right,
+            MouseButtonState::Down,
+        ));
+        assert!(is_secondary_tray_click(
+            MouseButton::Right,
+            MouseButtonState::Down,
+        ));
+        assert!(!is_secondary_tray_click(
+            MouseButton::Left,
             MouseButtonState::Down,
         ));
     }
