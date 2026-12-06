@@ -67,5 +67,13 @@
       "signingIdentity": "-",
       "hardenedRuntime": false
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUyOTI4NTk5NTA3RkIzQ0EKUldUS3MzOVFtWVdTVWtuSi8xZVZ1d0hldDQzOTNUeCtpQ0hKOGExRnpjMnI5UFdGeG0vMzF6ZWoK",
+      "endpoints": [
+        "https://github.com/james-6-23/Keypool/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

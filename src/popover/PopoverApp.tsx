@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useKeyProbeTask';
 import { useLanguageSync } from '@/hooks/useLanguageSync';
 import { useTheme } from '@/hooks/useTheme';
+import { useSharedAvailableUpdateVersion } from '@/hooks/useUpdater';
 import { getIpc, isTauri, type KeyProvider } from '@/lib/ipc';
 import { LiveFeedProvider, useLiveFeed } from '@/stores/LiveFeedProvider';
 import { PopoverActivity } from './PopoverActivity';
@@ -41,6 +42,7 @@ function PopoverContent() {
   const probeTask = useKeyProbeTask();
   const creditTask = useKeyCreditRefreshTask();
   const liveRequests = useLiveFeed();
+  const availableUpdateVersion = useSharedAvailableUpdateVersion();
 
   // Re-snapshot 24h metrics + recent logs whenever the popover becomes focused,
   // and clear any automatic WebKit first-control focus ring on open.
@@ -143,6 +145,8 @@ function PopoverContent() {
         onToggleServer={(next) => serverToggle.mutate(next)}
         theme={theme}
         onToggleTheme={toggleTheme}
+        availableUpdateVersion={availableUpdateVersion}
+        onOpenUpdate={() => openMain('settings')}
       />
 
       <main className="flex min-h-0 flex-1 flex-col gap-2.5 px-3 pb-2.5">

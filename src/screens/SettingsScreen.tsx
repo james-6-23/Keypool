@@ -3,11 +3,13 @@ import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  ArrowUpCircle,
   Check,
   Copy,
   Eye,
   EyeOff,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
@@ -30,6 +32,7 @@ import {
   useSettings,
   useUpdateSettings,
 } from '@/hooks/useIpc';
+import { useOptionalUpdater } from '@/hooks/useUpdater';
 import { LANGUAGES, setLanguage, useTranslation } from '@/lib/i18n';
 import {
   CLAUDE_MODEL_ID_RE,
@@ -138,8 +141,9 @@ export function SettingsScreen() {
 }
 
 function SettingsForm({ initial }: { initial: Settings }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const wb = useWorkbench();
+  const updater = useOptionalUpdater();
   const updateSettings = useUpdateSettings();
   const catalogue = useOpenRouterModels();
   const [section, setSection] = useState<SettingsSection>('connection');
@@ -641,6 +645,92 @@ function SettingsForm({ initial }: { initial: Settings }) {
                   )}
                 />
               </div>
+
+              {updater && (
+                <>
+                  <div className="flex items-center justify-between gap-4 p-4">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[13px] font-medium">
+                        <span>{t('updater.settingsTitle')}</span>
+                        <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 font-mono text-[11px] font-normal text-muted-foreground">
+                          v{updater.currentVersion}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                        {updater.available
+                          ? t('updater.settingsAvailable', {
+                              version: updater.available.version,
+                            })
+                          : updater.lastCheckedAt
+                            ? t('updater.settingsLastChecked', {
+                                time: new Date(
+                                  updater.lastCheckedAt,
+                                ).toLocaleTimeString(i18n.language, {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }),
+                              })
+                            : t('updater.settingsHelp')}
+                      </p>
+                    </div>
+                    {updater.available ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => updater.setDialogOpen(true)}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />
+                        <span>
+                          {t('updater.viewUpdate', {
+                            version: updater.available.version,
+                          })}
+                        </span>
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={updater.status === 'checking'}
+                        onClick={() =>
+                          void updater.checkForUpdates({ silent: false })
+                        }
+                        className="shrink-0 gap-1.5"
+                      >
+                        {updater.status === 'checking' ? (
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin"
+                            aria-hidden
+                          />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                        )}
+                        <span>
+                          {updater.status === 'checking'
+                            ? t('updater.checking')
+                            : t('updater.checkNow')}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 p-4">
+                    <div>
+                      <div className="text-[13px] font-medium">
+                        {t('updater.autoCheckLabel')}
+                      </div>
+                      <p className="text-[11.5px] text-muted-foreground">
+                        {t('updater.autoCheckHelp')}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={updater.autoCheck}
+                      onCheckedChange={updater.setAutoCheck}
+                    />
+                  </div>
+                </>
+              )}
             </section>
         </div>
       </div>

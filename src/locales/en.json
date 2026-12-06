@@ -946,5 +946,30 @@
     "openMain": "Open Keypool",
     "openSettings": "Settings",
     "quit": "Quit"
+  },
+  "updater": {
+    "dialogTitle": "Update Available",
+    "changelogLabel": "What's New",
+    "noChangelog": "General stability and performance improvements.",
+    "downloading": "Downloading update…",
+    "installing": "Verifying signature & installing…",
+    "gracefulRestartHint": "Keypool will gracefully drain in-flight proxy requests before restarting.",
+    "installAndRelaunch": "Update & Relaunch",
+    "retryUpdate": "Retry download",
+    "skipVersion": "Skip this version",
+    "later": "Later",
+    "availableBadge": "v{{version}} available",
+    "settingsTitle": "Application updates",
+    "settingsHelp": "Automatically checks signed releases from GitHub Releases.",
+    "settingsAvailable": "Version v{{version}} is ready to review and install.",
+    "settingsLastChecked": "Up to date · Last checked at {{time}}",
+    "checkNow": "Check for updates",
+    "checking": "Checking…",
+    "viewUpdate": "Update to v{{version}}",
+    "autoCheckLabel": "Check for updates automatically",
+    "autoCheckHelp": "Silently checks on launch and periodically in the background.",
+    "upToDateToast": "Keypool v{{version}} is up to date",
+    "checkFailed": "Could not check for updates",
+    "installFailed": "Update failed"
   }
 }

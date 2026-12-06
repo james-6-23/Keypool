@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Toaster } from 'sonner';
 import {
   Activity,
+  ArrowUpCircle,
   BarChart3,
   KeyRound,
   Languages,
@@ -22,6 +23,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/BrandLogo';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { UpdateDialog } from '@/components/UpdateDialog';
 import { TopBar } from '@/components/layout/TopBar';
 import { CommandPalette } from '@/features/command-palette/CommandPalette';
 import { BulkImportDialog } from '@/screens/BulkImportDialog';
@@ -39,6 +41,7 @@ import {
 } from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
+import { UpdaterProvider, useUpdater } from '@/hooks/useUpdater';
 import { getIpc, isTauri } from '@/lib/ipc';
 import type { Language } from '@/lib/ipc/types';
 import { LiveFeedProvider } from '@/stores/LiveFeedProvider';
@@ -169,7 +172,9 @@ export function App() {
       <LiveFeedProvider>
         <KeyProbeTaskProvider>
           <KeyCreditRefreshTaskProvider>
-            <AppShell />
+            <UpdaterProvider>
+              <AppShell />
+            </UpdaterProvider>
           </KeyCreditRefreshTaskProvider>
         </KeyProbeTaskProvider>
       </LiveFeedProvider>
@@ -192,6 +197,7 @@ function AppShell() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const probeTask = useKeyProbeTask();
+  const updater = useUpdater();
   const lang = currentLanguage(i18n.language);
 
   useIpcEventBridge();
@@ -449,8 +455,35 @@ function AppShell() {
             ))}
           </nav>
 
-          {/* Compact interactive footer: live proxy status pill + language + theme */}
+          {/* Compact interactive footer: update badge + live proxy status pill + language + theme */}
           <div className="space-y-2 border-t border-border/40 p-2.5">
+            {updater.available && (
+              <SidebarTooltip
+                collapsed={sidebarCollapsed}
+                label={t('updater.availableBadge', {
+                  version: updater.available.version,
+                })}
+              >
+                <button
+                  type="button"
+                  onClick={() => updater.setDialogOpen(true)}
+                  className={cn(
+                    'flex h-8 w-full items-center gap-2 rounded-xl border border-primary/25 bg-primary/10 px-2.5 text-[11.5px] font-medium text-primary transition-all duration-150 hover:bg-primary/15 active:scale-[0.985]',
+                    sidebarCollapsed && 'justify-center px-0',
+                  )}
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  {!sidebarCollapsed && (
+                    <span className="truncate">
+                      {t('updater.availableBadge', {
+                        version: updater.available.version,
+                      })}
+                    </span>
+                  )}
+                </button>
+              </SidebarTooltip>
+            )}
+
             <SidebarTooltip
               collapsed={sidebarCollapsed}
               label={proxyStatusLabel}
@@ -557,6 +590,7 @@ function AppShell() {
 
         {/* Global overlays */}
         <CommandPalette />
+        <UpdateDialog />
         <BulkImportDialog
           open={wb.importDialogOpen}
           onOpenChange={(open) => {

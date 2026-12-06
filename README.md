@@ -257,7 +257,7 @@ pnpm build
 ## 当前边界说明
 
 - **签名与公证**：安装包已采用完整的 Bundle 级 Ad-hoc 签名（通过 `codesign --verify --deep --strict` 校验），尚未接入付费 Apple Developer 证书与公证；在严格 Gatekeeper 策略下首次打开可按上文在系统设置放行或执行 `xattr -cr`。
-- **更新机制**：暂未内置应用内自动更新，新版本请前往 GitHub Releases 获取。
+- **更新机制**：已内置基于 Tauri Updater（Ed25519 离线签名）的应用内检查更新、Changelog 预览与一键热替换重启（设置页、`⌘K` 或菜单栏徽章触发）。
 - **构建架构**：CI 自动发版产出 macOS Universal（Apple Silicon + Intel 通用）安装包，暂未提供 Windows / Linux 安装包。
 
 ---

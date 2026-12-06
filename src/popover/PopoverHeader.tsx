@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   Copy,
   Loader2,
@@ -21,6 +22,8 @@ interface PopoverHeaderProps {
   onToggleServer: (nextRunning: boolean) => void;
   theme: Theme;
   onToggleTheme: () => void;
+  availableUpdateVersion?: string | null;
+  onOpenUpdate?: () => void;
 }
 
 function formatUptime(secs: number): string {
@@ -42,6 +45,8 @@ export function PopoverHeader({
   onToggleServer,
   theme,
   onToggleTheme,
+  availableUpdateVersion,
+  onOpenUpdate,
 }: PopoverHeaderProps) {
   const { t } = useTranslation();
   const [copiedAddr, setCopiedAddr] = useState(false);
@@ -88,6 +93,19 @@ export function PopoverHeader({
                 <span className="rounded-full bg-foreground/[0.055] px-1.5 py-[1px] font-mono text-[10px] tabular-nums text-muted-foreground">
                   {uptime}
                 </span>
+              )}
+              {availableUpdateVersion && onOpenUpdate && (
+                <button
+                  type="button"
+                  onClick={onOpenUpdate}
+                  title={t('updater.availableBadge', {
+                    version: availableUpdateVersion,
+                  })}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-primary/14 px-1.5 py-[1px] font-mono text-[10px] font-semibold text-primary outline-none transition-colors hover:bg-primary/22 focus-visible:ring-2 focus-visible:ring-ring/60"
+                >
+                  <ArrowUpCircle className="h-2.5 w-2.5" />
+                  <span>v{availableUpdateVersion}</span>
+                </button>
               )}
             </div>
             <button

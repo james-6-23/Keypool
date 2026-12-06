@@ -16,6 +16,7 @@
     "log:default",
     "autostart:default",
     "opener:default",
-    "process:default"
+    "process:default",
+    "updater:default"
   ]
 }

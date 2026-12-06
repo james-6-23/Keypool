@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { DeepSeek, OpenRouter } from '@lobehub/icons';
 import {
   Activity,
+  ArrowUpCircle,
   BarChart3,
   Copy,
   KeyRound,
@@ -32,6 +33,7 @@ import {
 } from '@/hooks/useIpc';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
+import { useOptionalUpdater } from '@/hooks/useUpdater';
 import { useTheme } from '@/hooks/useTheme';
 import { setLanguage, useTranslation } from '@/lib/i18n';
 import { useWorkbench, type ScreenId } from '@/stores/workbenchStore';
@@ -82,6 +84,7 @@ export function CommandPalette() {
   const updateSettings = useUpdateSettings();
   const probeTask = useKeyProbeTask();
   const creditTask = useKeyCreditRefreshTask();
+  const updater = useOptionalUpdater();
   const [theme, toggleTheme] = useTheme();
 
   const [query, setQuery] = useState('');
@@ -210,6 +213,29 @@ export function CommandPalette() {
           close();
         },
       },
+      ...(updater
+        ? [
+            {
+              id: 'act:check-updates',
+              group: 'actions' as const,
+              label: updater.available
+                ? t('updater.viewUpdate', {
+                    version: updater.available.version,
+                  })
+                : t('updater.checkNow'),
+              keywords: 'update upgrade version changelog 检查 更新 升级 版本',
+              icon: <ArrowUpCircle className="h-3.5 w-3.5 text-primary" />,
+              run: () => {
+                close();
+                if (updater.available) {
+                  updater.setDialogOpen(true);
+                } else {
+                  void updater.checkForUpdates({ silent: false });
+                }
+              },
+            },
+          ]
+        : []),
       {
         id: 'act:theme',
         group: 'actions',
