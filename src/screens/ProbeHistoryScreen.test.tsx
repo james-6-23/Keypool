@@ -107,15 +107,20 @@ describe('ProbeHistoryScreen', () => {
     });
     expect(within(list).getAllByRole('option')).toHaveLength(3);
 
+    // Wait for the auto-selected run detail to finish loading so the detail
+    // header actions are mounted before clicking its Compare button.
+    await screen.findByText('Run parameters');
+
     // Switch to By Host grouping
     fireEvent.click(screen.getByRole('tab', { name: /By Host/ }));
     expect(within(list).getAllByRole('option')).toHaveLength(3);
 
-    // Enter Compare mode from detail header and pick a second run
-    const compareButtons = await screen.findAllByRole('button', {
-      name: /^Compare$/i,
-    });
-    fireEvent.click(compareButtons[compareButtons.length - 1]!);
+    // Enter Compare mode from detail header (exclude row quick-compare buttons)
+    const detailCompareButton = screen
+      .getAllByRole('button', { name: /^Compare$/i })
+      .find((btn) => !list.contains(btn));
+    expect(detailCompareButton).toBeDefined();
+    fireEvent.click(detailCompareButton!);
     expect(
       await screen.findByText(/Pick another run to compare/i),
     ).toBeInTheDocument();
