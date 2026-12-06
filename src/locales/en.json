@@ -1321,6 +1321,8 @@
       "parsedJson": "Pretty JSON",
       "rawSse": "Raw SSE ({{count}})",
       "toggleWrap": "Toggle word wrap",
+      "expandHeight": "Expand viewer height",
+      "collapseHeight": "Restore default height",
       "requestHeaders": "Request headers (redacted)",
       "responseHeaders": "Response headers",
       "noResponseBody": "No response body captured (legacy run or failed before response).",

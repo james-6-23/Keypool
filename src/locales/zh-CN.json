@@ -1318,6 +1318,8 @@
       "parsedJson": "格式化 JSON",
       "rawSse": "原始流 ({{count}})",
       "toggleWrap": "切换自动换行",
+      "expandHeight": "展开更高视图",
+      "collapseHeight": "恢复默认高度",
       "requestHeaders": "请求头（已脱敏）",
       "responseHeaders": "响应头",
       "noResponseBody": "本次记录未捕获响应体（旧版本历史或连接前中断）。",

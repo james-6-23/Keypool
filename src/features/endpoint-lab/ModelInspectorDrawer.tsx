@@ -596,7 +596,10 @@ export function ModelInspectorDrawer({
             </div>
           ) : (
             /* Inspect Tab */
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-4 text-[12px]">
+            <div
+              style={{ overflowAnchor: 'none' }}
+              className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-4 text-[12px]"
+            >
               {!probeResult ? (
                 <div className="py-10 text-center text-muted-foreground">
                   {t('lab.drawer.inspectEmpty')}

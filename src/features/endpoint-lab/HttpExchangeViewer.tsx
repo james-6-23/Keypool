@@ -1,4 +1,12 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -6,6 +14,8 @@ import {
   Code2,
   Copy,
   ListTree,
+  Maximize2,
+  Minimize2,
   WrapText,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -77,6 +87,27 @@ function formatByteSize(text: string): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const style = window.getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      node.scrollHeight > node.clientHeight
+    ) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/** Prevents WKWebView / Chromium mouse-focus scroll-into-view jumps on toolbar buttons. */
+const preventMouseFocusJump = (e: ReactMouseEvent<HTMLButtonElement>) => {
+  e.preventDefault();
+};
+
 export function HttpExchangeViewer({
   result,
   compact = false,
@@ -90,7 +121,62 @@ export function HttpExchangeViewer({
   const [tab, setTab] = useState<ExchangeTab>('response');
   const [responseView, setResponseView] = useState<'parsed' | 'raw'>('parsed');
   const [wrap, setWrap] = useState(true);
+  const [tall, setTall] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollRestoreRef = useRef<{
+    parent: HTMLElement;
+    scrollTop: number;
+  } | null>(null);
+
+  const snapshotOuterScroll = useCallback(() => {
+    const parent = findScrollParent(rootRef.current);
+    if (parent) {
+      pendingScrollRestoreRef.current = {
+        parent,
+        scrollTop: parent.scrollTop,
+      };
+    }
+  }, []);
+
+  const switchTab = useCallback(
+    (next: ExchangeTab) => {
+      snapshotOuterScroll();
+      setTab(next);
+    },
+    [snapshotOuterScroll],
+  );
+
+  const switchResponseView = useCallback(
+    (next: 'parsed' | 'raw') => {
+      snapshotOuterScroll();
+      setResponseView(next);
+    },
+    [snapshotOuterScroll],
+  );
+
+  // Restore outer scroll position synchronously after DOM replacement (and
+  // guard one animation frame for WKWebView async scroll clamping) while
+  // resetting the inner code viewport to line 1 on tab/view switches.
+  useLayoutEffect(() => {
+    if (bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+    const saved = pendingScrollRestoreRef.current;
+    if (!saved) return;
+    pendingScrollRestoreRef.current = null;
+    if (saved.parent.scrollTop !== saved.scrollTop) {
+      saved.parent.scrollTop = saved.scrollTop;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      if (saved.parent.scrollTop !== saved.scrollTop) {
+        saved.parent.scrollTop = saved.scrollTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [tab, responseView, wrap]);
 
   const formattedResponse = useMemo(
     () =>
@@ -164,8 +250,18 @@ export function HttpExchangeViewer({
             2,
           );
 
+  const bodyHeightClass = tall
+    ? 'h-[36rem]'
+    : compact
+      ? 'h-[22rem]'
+      : 'h-[26rem]';
+
   return (
-    <div className="overflow-hidden rounded-xl border border-border/55 bg-background/60 dark:bg-white/[0.02]">
+    <div
+      ref={rootRef}
+      style={{ overflowAnchor: 'none' }}
+      className="overflow-hidden rounded-xl border border-border/55 bg-background/60 dark:bg-white/[0.02]"
+    >
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-foreground/[0.02] px-2.5 py-1.5">
         <div className="flex items-center gap-1" role="tablist">
@@ -173,7 +269,8 @@ export function HttpExchangeViewer({
             type="button"
             role="tab"
             aria-selected={tab === 'response'}
-            onClick={() => setTab('response')}
+            onMouseDown={preventMouseFocusJump}
+            onClick={() => switchTab('response')}
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors',
               tab === 'response'
@@ -201,7 +298,8 @@ export function HttpExchangeViewer({
             type="button"
             role="tab"
             aria-selected={tab === 'request'}
-            onClick={() => setTab('request')}
+            onMouseDown={preventMouseFocusJump}
+            onClick={() => switchTab('request')}
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors',
               tab === 'request'
@@ -217,7 +315,8 @@ export function HttpExchangeViewer({
             type="button"
             role="tab"
             aria-selected={tab === 'headers'}
-            onClick={() => setTab('headers')}
+            onMouseDown={preventMouseFocusJump}
+            onClick={() => switchTab('headers')}
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors',
               tab === 'headers'
@@ -233,7 +332,7 @@ export function HttpExchangeViewer({
           </button>
         </div>
 
-        {/* Right Controls: Parsed/Raw SSE toggle + Byte Size + Wrap + Copy */}
+        {/* Right Controls: Parsed/Raw SSE toggle + Byte Size + Wrap + Height + Copy */}
         <div className="flex items-center gap-1">
           {tab === 'response' &&
             formattedResponse?.isSseStream &&
@@ -241,7 +340,8 @@ export function HttpExchangeViewer({
               <div className="flex items-center rounded-lg border border-border/50 bg-background/70 p-0.5 text-[10px]">
                 <button
                   type="button"
-                  onClick={() => setResponseView('parsed')}
+                  onMouseDown={preventMouseFocusJump}
+                  onClick={() => switchResponseView('parsed')}
                   className={cn(
                     'rounded-md px-1.5 py-0.5 font-medium transition-colors',
                     responseView === 'parsed'
@@ -253,7 +353,8 @@ export function HttpExchangeViewer({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setResponseView('raw')}
+                  onMouseDown={preventMouseFocusJump}
+                  onClick={() => switchResponseView('raw')}
                   className={cn(
                     'rounded-md px-1.5 py-0.5 font-medium transition-colors',
                     responseView === 'raw'
@@ -277,7 +378,11 @@ export function HttpExchangeViewer({
           {tab !== 'headers' && (
             <button
               type="button"
-              onClick={() => setWrap((w) => !w)}
+              onMouseDown={preventMouseFocusJump}
+              onClick={() => {
+                snapshotOuterScroll();
+                setWrap((w) => !w);
+              }}
               aria-pressed={wrap}
               title={t('lab.exchange.toggleWrap')}
               aria-label={t('lab.exchange.toggleWrap')}
@@ -292,9 +397,39 @@ export function HttpExchangeViewer({
             </button>
           )}
 
+          <button
+            type="button"
+            onMouseDown={preventMouseFocusJump}
+            onClick={() => setTall((v) => !v)}
+            aria-pressed={tall}
+            title={
+              tall
+                ? t('lab.exchange.collapseHeight')
+                : t('lab.exchange.expandHeight')
+            }
+            aria-label={
+              tall
+                ? t('lab.exchange.collapseHeight')
+                : t('lab.exchange.expandHeight')
+            }
+            className={cn(
+              'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
+              tall
+                ? 'bg-foreground/[0.08] text-foreground'
+                : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+            )}
+          >
+            {tall ? (
+              <Minimize2 className="h-3 w-3" />
+            ) : (
+              <Maximize2 className="h-3 w-3" />
+            )}
+          </button>
+
           {activeCopyPayload && (
             <button
               type="button"
+              onMouseDown={preventMouseFocusJump}
               onClick={() =>
                 doCopy(
                   activeCopyPayload,
@@ -319,136 +454,139 @@ export function HttpExchangeViewer({
         </div>
       </div>
 
-      {/* Request URL strip (shown on Request tab) */}
-      {tab === 'request' && result.requestUrl && (
-        <div className="flex items-center justify-between gap-2 border-b border-border/40 bg-foreground/[0.015] px-3 py-1.5 font-mono text-[11px]">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Code2 className="h-3 w-3 shrink-0 text-primary/80" aria-hidden />
-            <span className="truncate text-foreground/90">
-              {result.requestUrl}
-            </span>
+      {/* Fixed-height Content Viewport: keeps total card height identical across
+          Response / Raw SSE / Request / Headers so outer scroll never jumps. */}
+      <div className={cn('flex flex-col overflow-hidden', bodyHeightClass)}>
+        {tab === 'request' && result.requestUrl && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/40 bg-foreground/[0.015] px-3 py-1.5 font-mono text-[11px]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Code2
+                className="h-3 w-3 shrink-0 text-primary/80"
+                aria-hidden
+              />
+              <span className="truncate text-foreground/90">
+                {result.requestUrl}
+              </span>
+            </div>
+            <button
+              type="button"
+              onMouseDown={preventMouseFocusJump}
+              onClick={() =>
+                doCopy(result.requestUrl!, 'url', t('lab.exchange.copiedUrl'))
+              }
+              className="shrink-0 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+            >
+              {copiedKey === 'url' ? (
+                <Check className="h-3 w-3 text-status-active" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              doCopy(result.requestUrl!, 'url', t('lab.exchange.copiedUrl'))
-            }
-            className="shrink-0 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-          >
-            {copiedKey === 'url' ? (
-              <Check className="h-3 w-3 text-status-active" />
-            ) : (
-              <Copy className="h-3 w-3" />
-            )}
-          </button>
-        </div>
-      )}
+        )}
 
-      {/* Content Area */}
-      {tab === 'response' ? (
-        activeResponseText ? (
-          <div
-            className={cn(
-              'overflow-auto bg-background/50 p-3 dark:bg-black/25',
-              compact ? 'max-h-[22rem]' : 'max-h-[28rem]',
-            )}
-          >
-            <pre
-              className={cn(
-                'select-text font-mono text-[11.5px] leading-[1.6] text-foreground/90',
-                wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
-              )}
+        {tab === 'response' ? (
+          activeResponseText ? (
+            <div
+              ref={bodyScrollRef}
+              style={{ overflowAnchor: 'none' }}
+              className="min-h-0 flex-1 overflow-auto bg-background/50 p-3 dark:bg-black/25"
             >
-              {activeResponseIsJson
-                ? highlightJson(activeResponseText)
-                : activeResponseText}
-            </pre>
-          </div>
-        ) : (
-          <div className="px-3 py-6 text-center text-[11.5px] text-muted-foreground">
-            {t('lab.exchange.noResponseBody')}
-          </div>
-        )
-      ) : tab === 'request' ? (
-        formattedRequest ? (
-          <div
-            className={cn(
-              'overflow-auto bg-background/50 p-3 dark:bg-black/25',
-              compact ? 'max-h-[20rem]' : 'max-h-[26rem]',
-            )}
-          >
-            <pre
-              className={cn(
-                'select-text font-mono text-[11.5px] leading-[1.6] text-foreground/90',
-                wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
-              )}
+              <pre
+                className={cn(
+                  'select-text font-mono text-[11.5px] leading-[1.6] text-foreground/90',
+                  wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
+                )}
+              >
+                {activeResponseIsJson
+                  ? highlightJson(activeResponseText)
+                  : activeResponseText}
+              </pre>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center px-3 text-center text-[11.5px] text-muted-foreground">
+              {t('lab.exchange.noResponseBody')}
+            </div>
+          )
+        ) : tab === 'request' ? (
+          formattedRequest ? (
+            <div
+              ref={bodyScrollRef}
+              style={{ overflowAnchor: 'none' }}
+              className="min-h-0 flex-1 overflow-auto bg-background/50 p-3 dark:bg-black/25"
             >
-              {highlightJson(formattedRequest)}
-            </pre>
-          </div>
+              <pre
+                className={cn(
+                  'select-text font-mono text-[11.5px] leading-[1.6] text-foreground/90',
+                  wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
+                )}
+              >
+                {highlightJson(formattedRequest)}
+              </pre>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center px-3 text-center text-[11.5px] text-muted-foreground">
+              {t('lab.exchange.noRequestBody')}
+            </div>
+          )
         ) : (
-          <div className="px-3 py-6 text-center text-[11.5px] text-muted-foreground">
-            {t('lab.exchange.noRequestBody')}
+          <div
+            ref={bodyScrollRef}
+            style={{ overflowAnchor: 'none' }}
+            className="min-h-0 flex-1 divide-y divide-border/45 overflow-auto text-[11px]"
+          >
+            {reqHeaders.length > 0 && (
+              <div className="p-3">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {t('lab.exchange.requestHeaders')}
+                </div>
+                <div className="space-y-1 font-mono">
+                  {reqHeaders.map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <span className="shrink-0 text-sky-700 dark:text-sky-300">
+                        {k}
+                      </span>
+                      <span className="min-w-0 break-all text-right text-foreground/85">
+                        {v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {respHeaders.length > 0 && (
+              <div className="p-3">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {t('lab.exchange.responseHeaders')}
+                </div>
+                <div className="space-y-1 font-mono">
+                  {respHeaders.map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <span className="shrink-0 text-emerald-700 dark:text-emerald-300">
+                        {k}
+                      </span>
+                      <span className="min-w-0 break-all text-right text-foreground/85">
+                        {v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!hasHeaders && (
+              <div className="flex h-full items-center justify-center px-3 text-center text-muted-foreground">
+                {t('lab.exchange.noHeaders')}
+              </div>
+            )}
           </div>
-        )
-      ) : (
-        <div
-          className={cn(
-            'divide-y divide-border/45 overflow-auto text-[11px]',
-            compact ? 'max-h-[20rem]' : 'max-h-[26rem]',
-          )}
-        >
-          {reqHeaders.length > 0 && (
-            <div className="p-3">
-              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t('lab.exchange.requestHeaders')}
-              </div>
-              <div className="space-y-1 font-mono">
-                {reqHeaders.map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex items-start justify-between gap-3"
-                  >
-                    <span className="shrink-0 text-sky-700 dark:text-sky-300">
-                      {k}
-                    </span>
-                    <span className="min-w-0 break-all text-right text-foreground/85">
-                      {v}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {respHeaders.length > 0 && (
-            <div className="p-3">
-              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t('lab.exchange.responseHeaders')}
-              </div>
-              <div className="space-y-1 font-mono">
-                {respHeaders.map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex items-start justify-between gap-3"
-                  >
-                    <span className="shrink-0 text-emerald-700 dark:text-emerald-300">
-                      {k}
-                    </span>
-                    <span className="min-w-0 break-all text-right text-foreground/85">
-                      {v}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {!hasHeaders && (
-            <div className="px-3 py-6 text-center text-muted-foreground">
-              {t('lab.exchange.noHeaders')}
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

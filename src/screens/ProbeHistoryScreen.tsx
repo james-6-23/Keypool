@@ -1293,6 +1293,7 @@ export function ProbeHistoryScreen() {
 
             {/* Right Detail or Compare Workspace */}
             <section
+              style={{ overflowAnchor: 'none' }}
               className="min-w-0 flex-1 overflow-y-auto px-5"
               aria-live="polite"
             >
@@ -1351,6 +1352,7 @@ export function ProbeHistoryScreen() {
             </div>
 
             <section
+              style={{ overflowAnchor: 'none' }}
               className="min-h-0 flex-1 overflow-y-auto px-5"
               aria-live="polite"
             >
@@ -1443,7 +1445,10 @@ export function ProbeHistoryScreen() {
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto px-5">
+                  <div
+                    style={{ overflowAnchor: 'none' }}
+                    className="min-h-0 flex-1 overflow-y-auto px-5"
+                  >
                     {renderDetailBody()}
                   </div>
                 </aside>
