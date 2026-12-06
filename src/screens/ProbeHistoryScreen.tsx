@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CheckSquare,
+  Clock,
+  ClipboardCopy,
   FlaskConical,
+  GitCompareArrows,
+  Globe,
   History,
   ListChecks,
   MoreHorizontal,
@@ -32,17 +37,21 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState, ErrorState, LoadingState } from '@/components/EmptyState';
 import { Skeleton } from '@/components/Skeleton';
 import {
+  copyTextViaBackend,
   useClearProbeHistory,
   useDeleteProbeRun,
+  useInvalidateProbeHistory,
   useProbeHistory,
   useProbeRunDetail,
   useSetProbeRunPinned,
 } from '@/hooks/useIpc';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { getIpc } from '@/lib/ipc';
 import type {
   Language,
   ProbeHistoryOutcome,
   ProbeHistoryQuery,
+  ProbeRunSummary,
   ProtocolKind,
 } from '@/lib/ipc/types';
 import { useTranslation } from '@/lib/i18n';
@@ -52,13 +61,16 @@ import {
   protocolShortLabelKey,
 } from '@/features/endpoint-lab/types';
 import {
+  buildBatchMarkdownSummary,
   HISTORY_TIME_RANGES,
   historyRangeSince,
   passRate,
+  type HistoryGroupMode,
   type HistoryTimeRange,
 } from '@/features/probe-history/historyFormat';
-import { HistoryRunList } from '@/features/probe-history/HistoryRunList';
+import { HistoryCompareView } from '@/features/probe-history/HistoryCompareView';
 import { HistoryRunDetail } from '@/features/probe-history/HistoryRunDetail';
+import { HistoryRunList } from '@/features/probe-history/HistoryRunList';
 import { useWorkbench } from '@/stores/workbenchStore';
 
 const PAGE_SIZE = 50;
@@ -78,56 +90,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function StatTile({
-  icon,
-  label,
-  value,
-  hint,
-  tone,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  hint?: string;
-  tone?: 'good' | 'warn';
-}) {
-  return (
-    <div className="surface-card flex min-w-0 items-center gap-3 rounded-2xl px-4 py-3">
-      <span
-        className={cn(
-          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card text-muted-foreground',
-          tone === 'good' && 'text-status-active',
-          tone === 'warn' && 'text-status-cooling',
-        )}
-        aria-hidden
-      >
-        {icon}
-      </span>
-      <div className="min-w-0">
-        <div className="truncate text-[11px] text-muted-foreground">
-          {label}
-        </div>
-        <div className="flex items-baseline gap-1.5">
-          <span
-            className={cn(
-              'tabular text-[18px] font-semibold tracking-tight',
-              tone === 'good' && 'text-status-active',
-              tone === 'warn' && 'text-status-cooling',
-            )}
-          >
-            {value}
-          </span>
-          {hint && (
-            <span className="truncate text-[11px] text-muted-foreground">
-              {hint}
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function ProbeHistoryScreen() {
   const { t, i18n } = useTranslation();
   const wb = useWorkbench('historyFocusRunId');
@@ -139,11 +101,30 @@ export function ProbeHistoryScreen() {
   const [outcome, setOutcome] = useState<ProbeHistoryOutcome>('all');
   const [protocol, setProtocol] = useState<ProtocolKind | 'all'>('all');
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [groupMode, setGroupMode] = useState<HistoryGroupMode>('timeline');
   const [pages, setPages] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // Compare mode state (Baseline A vs Target B)
+  const [compareBaseId, setCompareBaseId] = useState<string | null>(null);
+  const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
+
+  // Batch selection mode state
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [expandAllSignal, setExpandAllSignal] = useState(0);
+  const [copyReportSignal, setCopyReportSignal] = useState(0);
   const [clearTarget, setClearTarget] = useState<
     'unpinned' | 'everything' | null
   >(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtersActive =
     search !== '' ||
@@ -162,6 +143,8 @@ export function ProbeHistoryScreen() {
     setOutcome('all');
     setProtocol('all');
     setPinnedOnly(false);
+    setCompareBaseId(null);
+    setCompareTargetId(null);
     setSelectedId(focus);
   }, [wb]);
 
@@ -169,8 +152,6 @@ export function ProbeHistoryScreen() {
     setPages(1);
   }, [search, range, outcome, protocol, pinnedOnly]);
 
-  // `since` is recomputed only when the range changes, so the query key stays
-  // stable between renders.
   const since = useMemo(() => historyRangeSince(range), [range]);
   const query = useMemo<ProbeHistoryQuery>(
     () => ({
@@ -197,19 +178,120 @@ export function ProbeHistoryScreen() {
     }
   }, [items, selectedId, historyQuery.isPlaceholderData]);
 
-  const detailQuery = useProbeRunDetail(selectedId);
+  const activePrimaryId = compareBaseId ?? selectedId;
+  const detailQuery = useProbeRunDetail(activePrimaryId);
+  const compareTargetQuery = useProbeRunDetail(compareTargetId);
+
   const pinMutation = useSetProbeRunPinned();
   const deleteMutation = useDeleteProbeRun();
   const clearMutation = useClearProbeHistory();
+  const invalidateHistory = useInvalidateProbeHistory();
 
-  const select = useCallback((id: string) => setSelectedId(id), []);
+  const exitCompare = useCallback(() => {
+    setCompareBaseId(null);
+    setCompareTargetId(null);
+  }, []);
 
-  // ↑/↓ (or k/j) walk the list without leaving the keyboard.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) {
+  const handleSelectRun = useCallback(
+    (id: string) => {
+      if (compareBaseId !== null) {
+        if (id === compareBaseId) {
+          exitCompare();
+          return;
+        }
+        setCompareTargetId(id);
         return;
       }
+      setSelectedId(id);
+    },
+    [compareBaseId, exitCompare],
+  );
+
+  const handleQuickCompare = useCallback(
+    (id: string) => {
+      if (compareBaseId === null) {
+        setCompareBaseId(id);
+        // Auto-pick a sensible second run if we already have another selected run
+        if (selectedId && selectedId !== id) {
+          setCompareTargetId(selectedId);
+        } else {
+          setCompareTargetId(null);
+        }
+        setBatchMode(false);
+        return;
+      }
+      if (compareBaseId === id) {
+        exitCompare();
+        return;
+      }
+      setCompareTargetId(id);
+    },
+    [compareBaseId, exitCompare, selectedId],
+  );
+
+  const handleToggleBatchId = useCallback((id: string) => {
+    setBatchSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handlePinRun = useCallback(
+    (run: ProbeRunSummary) => {
+      pinMutation.mutate(
+        { id: run.id, pinned: !run.pinned },
+        {
+          onSuccess: () =>
+            toast.success(
+              run.pinned
+                ? t('history.toast.unpinned')
+                : t('history.toast.pinned'),
+            ),
+          onError: (err) => toast.error(err.message),
+        },
+      );
+    },
+    [pinMutation, t],
+  );
+
+  // Keyboard navigation & efficiency shortcuts: ↑/↓ (j/k), /, p, e, c, Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') {
+        if (compareBaseId !== null) {
+          exitCompare();
+        } else if (batchMode) {
+          setBatchMode(false);
+          setBatchSelectedIds(new Set());
+        }
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (e.key === 'p' && detailQuery.data?.run && !compareBaseId) {
+        e.preventDefault();
+        handlePinRun(detailQuery.data.run);
+        return;
+      }
+      if (e.key === 'e' && detailQuery.data && !compareBaseId) {
+        e.preventDefault();
+        setExpandAllSignal((n) => n + 1);
+        return;
+      }
+      if (e.key === 'c' && detailQuery.data && !compareBaseId) {
+        e.preventDefault();
+        setCopyReportSignal((n) => n + 1);
+        return;
+      }
+
       const down = e.key === 'ArrowDown' || e.key === 'j';
       const up = e.key === 'ArrowUp' || e.key === 'k';
       if (!down && !up) return;
@@ -226,7 +308,15 @@ export function ProbeHistoryScreen() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [items, selectedId]);
+  }, [
+    items,
+    selectedId,
+    compareBaseId,
+    batchMode,
+    detailQuery.data,
+    exitCompare,
+    handlePinRun,
+  ]);
 
   const resetFilters = () => {
     setSearchInput('');
@@ -236,31 +326,43 @@ export function ProbeHistoryScreen() {
     setPinnedOnly(false);
   };
 
-  const handleRetest = () => {
+  const handleRetest = (subsetModels?: string[]) => {
     const detail = detailQuery.data;
     if (!detail) return;
+    const models =
+      subsetModels && subsetModels.length > 0
+        ? subsetModels
+        : detail.results.map((r) => r.modelId);
     wb.openLabWithAction({
       kind: 'loadHistoryRun',
       run: detail.run,
-      models: detail.results.map((r) => r.modelId),
+      models,
     });
   };
 
-  const handleTogglePinned = () => {
+  const handleSaveAsPreset = async () => {
     const run = detailQuery.data?.run;
     if (!run) return;
-    pinMutation.mutate(
-      { id: run.id, pinned: !run.pinned },
-      {
-        onSuccess: () =>
-          toast.success(
-            run.pinned
-              ? t('history.toast.unpinned')
-              : t('history.toast.pinned'),
-          ),
-        onError: (err) => toast.error(err.message),
-      },
-    );
+    setSavingPreset(true);
+    try {
+      const label = run.vendorHint
+        ? `${run.vendorHint} · ${run.host}`
+        : run.host;
+      await getIpc().testerPresetsSave({
+        id: null,
+        label,
+        baseUrl: run.baseUrl,
+        rawUrlMode: run.rawUrlMode,
+        protocolHint: run.protocol,
+        vendorHint: run.vendorHint,
+        auth: { kind: 'none' },
+      });
+      toast.success(t('history.toast.presetSavedFromHistory', { label }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPreset(false);
+    }
   };
 
   const handleDelete = () => {
@@ -271,10 +373,48 @@ export function ProbeHistoryScreen() {
     deleteMutation.mutate(id, {
       onSuccess: () => {
         setSelectedId(neighbour?.id ?? null);
+        if (compareBaseId === id || compareTargetId === id) {
+          exitCompare();
+        }
         toast.success(t('history.toast.deleted'));
       },
       onError: (err) => toast.error(err.message),
     });
+  };
+
+  const handleBatchExport = async () => {
+    const chosen = items.filter((r) => batchSelectedIds.has(r.id));
+    if (chosen.length === 0) return;
+    try {
+      await copyTextViaBackend(buildBatchMarkdownSummary(chosen, language));
+      toast.success(
+        t('history.toast.batchExported', { count: chosen.length }),
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    const ids = [...batchSelectedIds];
+    if (ids.length === 0) return;
+    setBatchDeleting(true);
+    try {
+      const ipc = getIpc();
+      await Promise.all(ids.map((id) => ipc.testerHistoryDelete({ id })));
+      await invalidateHistory();
+      setBatchSelectedIds(new Set());
+      setBatchMode(false);
+      if (selectedId && ids.includes(selectedId)) {
+        setSelectedId(null);
+      }
+      toast.success(t('history.toast.batchDeleted', { count: ids.length }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchDeleting(false);
+      setConfirmBatchDelete(false);
+    }
   };
 
   const handleClear = (includePinned: boolean) => {
@@ -283,6 +423,9 @@ export function ProbeHistoryScreen() {
       {
         onSuccess: ({ deleted }) => {
           setSelectedId(null);
+          exitCompare();
+          setBatchSelectedIds(new Set());
+          setBatchMode(false);
           toast.success(t('history.toast.cleared', { count: deleted }));
         },
         onError: (err) => toast.error(err.message),
@@ -298,65 +441,170 @@ export function ProbeHistoryScreen() {
     page.total === 0 &&
     !filtersActive;
 
+  const isCompareReady =
+    compareBaseId !== null &&
+    compareTargetId !== null &&
+    detailQuery.data != null &&
+    compareTargetQuery.data != null;
+
   return (
-    <div className="flex h-full flex-col gap-3 overflow-hidden px-4 pb-3 pt-1">
-      {/* Totals for the current filter */}
-      <div className="grid shrink-0 grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatTile
-          icon={<History className="h-4 w-4" />}
-          label={t('history.stats.runs')}
-          value={stats ? formatNumber(stats.runs) : '—'}
-          hint={filtersActive ? t('history.stats.filtered') : undefined}
-        />
-        <StatTile
-          icon={<ListChecks className="h-4 w-4" />}
-          label={t('history.stats.models')}
-          value={stats ? formatNumber(stats.modelsTotal) : '—'}
-          hint={
-            stats
-              ? t('history.stats.passedFailed', {
-                  passed: stats.modelsPassed,
-                  failed: stats.modelsFailed,
-                })
-              : undefined
+    <div className="flex h-full flex-col gap-2.5 overflow-hidden px-4 pb-3 pt-1">
+      {/* Compact Interactive Liquid Glass KPI Strip (clickable filter linkage) */}
+      <div className="surface-card flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 rounded-2xl px-4 py-2 text-[12px]">
+        <button
+          type="button"
+          onClick={() => setOutcome('all')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.05]',
+            outcome === 'all' && 'text-foreground',
+          )}
+        >
+          <History className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+          <span className="text-[11px] text-muted-foreground">
+            {t('history.stats.runs')}
+          </span>
+          <span className="tabular text-[14px] font-semibold tracking-tight text-foreground">
+            {stats ? formatNumber(stats.runs) : '—'}
+          </span>
+          {filtersActive && (
+            <span className="rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-medium text-primary">
+              {t('history.stats.filtered')}
+            </span>
+          )}
+        </button>
+
+        <div className="h-4 w-px bg-border/60" aria-hidden />
+
+        <button
+          type="button"
+          onClick={() =>
+            setOutcome((cur) => (cur === 'hasFailed' ? 'all' : 'hasFailed'))
           }
-        />
-        <StatTile
-          icon={<CheckCircle2 className="h-4 w-4" />}
-          label={t('history.stats.passRate')}
-          value={rate === null ? '—' : `${rate}%`}
-          tone={rate !== null && rate >= 80 ? 'good' : undefined}
-        />
-        <StatTile
-          icon={<AlertTriangle className="h-4 w-4" />}
-          label={t('history.stats.mismatches')}
-          value={stats ? formatNumber(stats.modelsMismatch) : '—'}
-          hint={t('history.stats.mismatchHint')}
-          tone={stats && stats.modelsMismatch > 0 ? 'warn' : undefined}
-        />
+          className={cn(
+            'inline-flex items-center gap-2 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.05]',
+            outcome === 'hasFailed' && 'bg-status-dead/10',
+          )}
+        >
+          <ListChecks
+            className="h-3.5 w-3.5 text-muted-foreground"
+            aria-hidden
+          />
+          <span className="text-[11px] text-muted-foreground">
+            {t('history.stats.models')}
+          </span>
+          <span className="tabular text-[14px] font-semibold tracking-tight text-foreground">
+            {stats ? formatNumber(stats.modelsTotal) : '—'}
+          </span>
+          {stats && (
+            <span className="tabular hidden text-[11px] text-muted-foreground md:inline">
+              {t('history.stats.passedFailed', {
+                passed: stats.modelsPassed,
+                failed: stats.modelsFailed,
+              })}
+            </span>
+          )}
+        </button>
+
+        <div className="h-4 w-px bg-border/60" aria-hidden />
+
+        <button
+          type="button"
+          title={t('history.stats.filterByAllPassed')}
+          onClick={() =>
+            setOutcome((cur) => (cur === 'allPassed' ? 'all' : 'allPassed'))
+          }
+          className={cn(
+            'inline-flex items-center gap-2 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.05]',
+            outcome === 'allPassed' && 'bg-status-active/10',
+          )}
+        >
+          <CheckCircle2
+            className={cn(
+              'h-3.5 w-3.5',
+              rate !== null && rate >= 80
+                ? 'text-status-active'
+                : 'text-muted-foreground',
+            )}
+            aria-hidden
+          />
+          <span className="text-[11px] text-muted-foreground">
+            {t('history.stats.passRate')}
+          </span>
+          <span
+            className={cn(
+              'tabular text-[14px] font-semibold tracking-tight',
+              rate !== null && rate >= 80
+                ? 'text-status-active'
+                : 'text-foreground',
+            )}
+          >
+            {rate === null ? '—' : `${rate}%`}
+          </span>
+        </button>
+
+        <div className="h-4 w-px bg-border/60" aria-hidden />
+
+        <button
+          type="button"
+          title={t('history.stats.filterByMismatch')}
+          onClick={() =>
+            setOutcome((cur) =>
+              cur === 'hasMismatch' ? 'all' : 'hasMismatch',
+            )
+          }
+          className={cn(
+            'inline-flex items-center gap-2 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.05]',
+            outcome === 'hasMismatch' && 'bg-status-cooling/15',
+          )}
+        >
+          <AlertTriangle
+            className={cn(
+              'h-3.5 w-3.5',
+              stats && stats.modelsMismatch > 0
+                ? 'text-status-cooling'
+                : 'text-muted-foreground',
+            )}
+            aria-hidden
+          />
+          <span className="text-[11px] text-muted-foreground">
+            {t('history.stats.mismatches')}
+          </span>
+          <span
+            className={cn(
+              'tabular text-[14px] font-semibold tracking-tight',
+              stats && stats.modelsMismatch > 0
+                ? 'text-status-cooling'
+                : 'text-foreground',
+            )}
+          >
+            {stats ? formatNumber(stats.modelsMismatch) : '—'}
+          </span>
+        </button>
       </div>
 
+      {/* Main Split Workbench */}
       <div className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
-        {/* Toolbar */}
-        <div className="toolbar flex-wrap gap-2 px-4 py-2.5">
-          <div className="relative min-w-[12rem] max-w-[20rem] flex-1">
+        {/* Unified Filter Toolbar */}
+        <div className="toolbar flex-wrap gap-2 px-4 py-2">
+          <div className="relative min-w-[12rem] max-w-[19rem] flex-1">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden
             />
             <Input
+              ref={searchInputRef}
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={t('history.searchPlaceholder')}
               aria-label={t('history.searchPlaceholder')}
-              className="h-8 pl-8 pr-7 text-[12px]"
+              className="h-8 rounded-full pl-8 pr-7 text-[12px]"
             />
             {searchInput && (
               <button
                 type="button"
                 onClick={() => setSearchInput('')}
                 aria-label={t('common.clear')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -388,7 +636,7 @@ export function ProbeHistoryScreen() {
             onValueChange={(v) => setOutcome(v as ProbeHistoryOutcome)}
           >
             <SelectTrigger
-              className="h-8 w-[9.5rem] text-[12px]"
+              className="h-8 w-[9rem] rounded-full text-[12px]"
               aria-label={t('history.outcomeAria')}
             >
               <SelectValue />
@@ -407,7 +655,7 @@ export function ProbeHistoryScreen() {
             onValueChange={(v) => setProtocol(v as ProtocolKind | 'all')}
           >
             <SelectTrigger
-              className="h-8 w-[8.5rem] text-[12px]"
+              className="h-8 w-[8.25rem] rounded-full text-[12px]"
               aria-label={t('history.protocolAria')}
             >
               <SelectValue />
@@ -429,7 +677,7 @@ export function ProbeHistoryScreen() {
             aria-pressed={pinnedOnly}
             onClick={() => setPinnedOnly((v) => !v)}
             className={cn(
-              'h-8 gap-1.5 text-[12px]',
+              'h-8 gap-1.5 rounded-full px-3 text-[12px]',
               pinnedOnly && 'border-primary/40 bg-primary/10 text-primary',
             )}
           >
@@ -447,7 +695,7 @@ export function ProbeHistoryScreen() {
                 variant="ghost"
                 size="sm"
                 onClick={resetFilters}
-                className="h-8 text-[12px] text-muted-foreground"
+                className="h-8 rounded-full text-[12px] text-muted-foreground"
               >
                 {t('history.resetFilters')}
               </Button>
@@ -457,7 +705,7 @@ export function ProbeHistoryScreen() {
               variant="outline"
               size="sm"
               onClick={() => void historyQuery.refetch()}
-              className="h-8 gap-1.5 text-[12px]"
+              className="h-8 gap-1.5 rounded-full px-3 text-[12px]"
             >
               <RefreshCw
                 className={cn(
@@ -476,7 +724,7 @@ export function ProbeHistoryScreen() {
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8"
+                  className="h-8 w-8 rounded-full"
                   aria-label={t('history.moreActions')}
                 >
                   <MoreHorizontal className="h-4 w-4" />
@@ -519,7 +767,7 @@ export function ProbeHistoryScreen() {
               <Button
                 type="button"
                 size="sm"
-                className="gap-1.5"
+                className="gap-1.5 rounded-full"
                 onClick={() => wb.navigate('lab')}
               >
                 <FlaskConical className="h-3.5 w-3.5" aria-hidden />
@@ -529,7 +777,123 @@ export function ProbeHistoryScreen() {
           />
         ) : (
           <div className="flex min-h-0 flex-1">
-            <aside className="flex w-[19rem] shrink-0 flex-col border-r border-border/60 xl:w-[21rem]">
+            {/* Left List Sidebar */}
+            <aside className="flex w-[19.5rem] shrink-0 flex-col border-r border-border/55 xl:w-[21.5rem]">
+              {/* Left Rail Mode Header: Timeline / By Host + Batch Select */}
+              <div className="flex items-center justify-between gap-2 border-b border-border/45 px-2.5 py-1.5">
+                <div
+                  role="tablist"
+                  aria-label={t('history.viewModeAria')}
+                  className="seg-track"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={groupMode === 'timeline'}
+                    data-active={groupMode === 'timeline'}
+                    onClick={() => setGroupMode('timeline')}
+                    className="seg-item gap-1 px-2 text-[11px]"
+                  >
+                    <Clock className="h-3 w-3" aria-hidden />
+                    <span>{t('history.viewTimeline')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={groupMode === 'host'}
+                    data-active={groupMode === 'host'}
+                    onClick={() => setGroupMode('host')}
+                    className="seg-item gap-1 px-2 text-[11px]"
+                  >
+                    <Globe className="h-3 w-3" aria-hidden />
+                    <span>{t('history.viewByHost')}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  aria-pressed={batchMode}
+                  onClick={() => {
+                    setBatchMode((v) => {
+                      const next = !v;
+                      if (!next) setBatchSelectedIds(new Set());
+                      if (next) exitCompare();
+                      return next;
+                    });
+                  }}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors',
+                    batchMode
+                      ? 'bg-primary/14 text-primary'
+                      : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+                  )}
+                >
+                  <CheckSquare className="h-3 w-3" aria-hidden />
+                  <span>{t('history.batchMode')}</span>
+                </button>
+              </div>
+
+              {/* Compare Picking Banner */}
+              {compareBaseId !== null && compareTargetId === null && (
+                <div className="flex items-center justify-between gap-2 border-b border-primary/25 bg-primary/[0.08] px-3 py-1.5 text-[11px] text-primary">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <GitCompareArrows className="h-3.5 w-3.5 shrink-0" />
+                    {t('history.comparePickHint')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={exitCompare}
+                    className="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium hover:bg-primary/15"
+                  >
+                    {t('history.comparePickCancel')}
+                  </button>
+                </div>
+              )}
+
+              {/* Batch Selection Action Bar */}
+              {batchMode && (
+                <div className="flex items-center justify-between gap-1.5 border-b border-border/50 bg-foreground/[0.03] px-2.5 py-1.5 text-[11px]">
+                  <span className="tabular font-medium text-foreground">
+                    {t('history.batchSelected', {
+                      count: batchSelectedIds.size,
+                    })}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (batchSelectedIds.size === items.length) {
+                          setBatchSelectedIds(new Set());
+                        } else {
+                          setBatchSelectedIds(new Set(items.map((r) => r.id)));
+                        }
+                      }}
+                      className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                    >
+                      {t('history.batchSelectAll')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchSelectedIds.size === 0}
+                      onClick={() => void handleBatchExport()}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-0.5 font-medium text-primary transition-colors hover:bg-primary/20 disabled:opacity-40"
+                    >
+                      <ClipboardCopy className="h-3 w-3" />
+                      {t('history.batchExport')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchSelectedIds.size === 0}
+                      onClick={() => setConfirmBatchDelete(true)}
+                      className="inline-flex items-center gap-1 rounded-full bg-status-dead/12 px-2 py-0.5 font-medium text-status-dead transition-colors hover:bg-status-dead/20 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      {t('history.batchDelete')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="min-h-0 flex-1 overflow-y-auto p-2">
                 {items.length === 0 ? (
                   <EmptyState
@@ -542,6 +906,7 @@ export function ProbeHistoryScreen() {
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="rounded-full"
                         onClick={resetFilters}
                       >
                         {t('history.resetFilters')}
@@ -553,7 +918,15 @@ export function ProbeHistoryScreen() {
                     <HistoryRunList
                       runs={items}
                       selectedId={selectedId}
-                      onSelect={select}
+                      groupMode={groupMode}
+                      compareBaseId={compareBaseId}
+                      compareTargetId={compareTargetId}
+                      batchMode={batchMode}
+                      batchSelectedIds={batchSelectedIds}
+                      onSelect={handleSelectRun}
+                      onToggleBatch={handleToggleBatchId}
+                      onQuickPin={handlePinRun}
+                      onQuickCompare={handleQuickCompare}
                     />
                     {page && items.length < page.total && (
                       <div className="p-2">
@@ -561,7 +934,7 @@ export function ProbeHistoryScreen() {
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="w-full"
+                          className="w-full rounded-full"
                           disabled={historyQuery.isFetching}
                           onClick={() => setPages((p) => p + 1)}
                         >
@@ -575,48 +948,75 @@ export function ProbeHistoryScreen() {
                   </>
                 )}
               </div>
-              <div className="border-t border-border/60 px-3 py-1.5 text-[10.5px] text-muted-foreground">
+
+              <div className="border-t border-border/50 px-3 py-1.5 text-[10.5px] text-muted-foreground/85">
                 {t('history.keyboardHint')}
               </div>
             </aside>
 
+            {/* Right Detail or Compare Workspace */}
             <section
-              className="min-w-0 flex-1 overflow-y-auto px-5 py-4"
+              className="min-w-0 flex-1 overflow-y-auto px-5"
               aria-live="polite"
             >
-              {selectedId === null ? (
-                <EmptyState
-                  compact
-                  icon={<History className="h-5 w-5" />}
-                  title={t('history.selectPrompt')}
+              {isCompareReady ? (
+                <HistoryCompareView
+                  base={detailQuery.data!}
+                  target={compareTargetQuery.data!}
+                  onSwap={() => {
+                    const prevBase = compareBaseId;
+                    setCompareBaseId(compareTargetId);
+                    setCompareTargetId(prevBase);
+                  }}
+                  onExit={exitCompare}
                 />
-              ) : detailQuery.isLoading ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-9 w-2/3" />
-                  <Skeleton className="h-20 w-full" />
-                  <Skeleton className="h-40 w-full" />
+              ) : activePrimaryId === null ? (
+                <div className="py-12">
+                  <EmptyState
+                    compact
+                    icon={<History className="h-5 w-5" />}
+                    title={t('history.selectPrompt')}
+                  />
+                </div>
+              ) : detailQuery.isLoading ||
+                (compareTargetId !== null && compareTargetQuery.isLoading) ? (
+                <div className="space-y-3 py-4">
+                  <Skeleton className="h-10 w-2/3" />
+                  <Skeleton className="h-14 w-full" />
+                  <Skeleton className="h-44 w-full" />
                 </div>
               ) : detailQuery.isError ? (
-                <ErrorState
-                  title={t('history.detailFailed')}
-                  description={detailQuery.error.message}
-                />
+                <div className="py-8">
+                  <ErrorState
+                    title={t('history.detailFailed')}
+                    description={detailQuery.error.message}
+                  />
+                </div>
               ) : detailQuery.data ? (
                 <HistoryRunDetail
                   key={detailQuery.data.run.id}
                   detail={detailQuery.data}
                   language={language}
                   onRetest={handleRetest}
-                  onTogglePinned={handleTogglePinned}
+                  onStartCompare={() =>
+                    handleQuickCompare(detailQuery.data!.run.id)
+                  }
+                  onSaveAsPreset={() => void handleSaveAsPreset()}
+                  onTogglePinned={() => handlePinRun(detailQuery.data!.run)}
                   onDelete={handleDelete}
                   pinPending={pinMutation.isPending}
+                  savingPreset={savingPreset}
+                  expandAllSignal={expandAllSignal}
+                  copyReportSignal={copyReportSignal}
                 />
               ) : (
-                <EmptyState
-                  compact
-                  icon={<History className="h-5 w-5" />}
-                  title={t('history.runGone')}
-                />
+                <div className="py-12">
+                  <EmptyState
+                    compact
+                    icon={<History className="h-5 w-5" />}
+                    title={t('history.runGone')}
+                  />
+                </div>
               )}
             </section>
           </div>
@@ -646,6 +1046,21 @@ export function ProbeHistoryScreen() {
           setClearTarget(null);
           handleClear(includePinned);
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmBatchDelete}
+        onOpenChange={setConfirmBatchDelete}
+        title={t('history.confirm.batchDeleteTitle', {
+          count: batchSelectedIds.size,
+        })}
+        description={t('history.confirm.batchDeleteDesc', {
+          count: batchSelectedIds.size,
+        })}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        pending={batchDeleting}
+        onConfirm={() => void handleBatchDelete()}
       />
     </div>
   );

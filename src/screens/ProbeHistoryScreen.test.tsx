@@ -98,4 +98,36 @@ describe('ProbeHistoryScreen', () => {
     await screen.findByText('1 runs');
     expect(within(list).getAllByRole('option')).toHaveLength(1);
   });
+
+  it('switches to By Host grouping, enters Compare mode, and supports batch selection', async () => {
+    renderScreen(createWorkbenchStore({ screen: 'history' }));
+
+    const list = await screen.findByRole('listbox', {
+      name: 'Verification runs',
+    });
+    expect(within(list).getAllByRole('option')).toHaveLength(3);
+
+    // Switch to By Host grouping
+    fireEvent.click(screen.getByRole('tab', { name: /By Host/ }));
+    expect(within(list).getAllByRole('option')).toHaveLength(3);
+
+    // Enter Compare mode from detail header and pick a second run
+    const compareButtons = await screen.findAllByRole('button', {
+      name: /^Compare$/i,
+    });
+    fireEvent.click(compareButtons[compareButtons.length - 1]!);
+    expect(
+      await screen.findByText(/Pick another run to compare/i),
+    ).toBeInTheDocument();
+    const options = within(list).getAllByRole('option');
+    fireEvent.click(options[1]!);
+
+    expect(await screen.findByText('Run Comparison')).toBeInTheDocument();
+
+    // Exit compare and test batch multi-select mode
+    fireEvent.click(screen.getByRole('button', { name: /Exit Compare/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Select$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^All$/i }));
+    expect(screen.getByText('3 selected')).toBeInTheDocument();
+  });
 });
