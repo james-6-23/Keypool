@@ -15,7 +15,7 @@
     "test:watch": "vitest",
     "tauri": "tauri",
     "app": "tauri dev",
-    "app:build": "tauri build --target universal-apple-darwin --config src-tauri/tauri.production.conf.json && bash scripts/copy-dmg.sh",
+    "app:build": "tauri build --target universal-apple-darwin --bundles app --config src-tauri/tauri.production.conf.json && bash scripts/copy-dmg.sh",
     "app:copy-dmg": "bash scripts/copy-dmg.sh"
   },
   "dependencies": {

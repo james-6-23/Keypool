@@ -111,10 +111,10 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build macOS Universal DMG
+      - name: Build macOS Universal App
         env:
           CI: true
-        run: pnpm tauri build --target universal-apple-darwin --config src-tauri/tauri.production.conf.json
+        run: pnpm tauri build --target universal-apple-darwin --bundles app --config src-tauri/tauri.production.conf.json
 
       - name: Verify Universal binary and bundle signature
         run: |
@@ -123,19 +123,14 @@ jobs:
           codesign -dvv "$APP_PATH" 2>&1
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-      - name: Embed install guide and compute checksum
+      - name: Package styled DMG and compute checksum
         id: artifact
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          RAW_DMG="$(ls -t target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)"
-          if [[ -z "$RAW_DMG" || ! -f "$RAW_DMG" ]]; then
-            echo "No universal DMG found under target/universal-apple-darwin/release/bundle/dmg/" >&2
-            exit 1
-          fi
-          bash scripts/embed-install-readme.sh "$RAW_DMG"
+          APP_PATH="target/universal-apple-darwin/release/bundle/macos/Keypool.app"
           DMG_NAME="Keypool-${VERSION}-universal.dmg"
-          cp -f "$RAW_DMG" "$DMG_NAME"
+          bash scripts/build-dmg.sh "$APP_PATH" "$DMG_NAME"
           shasum -a 256 "$DMG_NAME" > SHA256SUMS.txt
           echo "dmg_path=$DMG_NAME" >> "$GITHUB_OUTPUT"
           echo "dmg_name=$DMG_NAME" >> "$GITHUB_OUTPUT"
