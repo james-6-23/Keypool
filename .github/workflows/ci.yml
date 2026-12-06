@@ -67,9 +67,32 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  desktop-shell:
+    name: Tauri shell (clippy)
+    # src-tauri needs the macOS SDK, and `generate_context!` embeds the built
+    # frontend, so this runs on macOS after `pnpm build`.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-shell-clippy
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: clippy
+        run: cargo clippy -p keypool-app --all-targets -- -D warnings
+
   release:
     name: Release macOS DMG
-    needs: [backend, frontend]
+    needs: [backend, frontend, desktop-shell]
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
