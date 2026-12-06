@@ -137,6 +137,11 @@ pub struct InMemoryKeyPool {
     store: Store,
     state: Arc<RwLock<PoolState>>,
     observer: Arc<dyn KeyObserver>,
+    /// Serializes "write outcome to SQLite → copy the row into memory" for
+    /// traffic reports. Without it two concurrent reports can commit A then B
+    /// but sync B then A, leaving memory on the older state. Reports already
+    /// serialize on SQLite's single writer, so this costs nothing extra.
+    report_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl InMemoryKeyPool {
@@ -146,6 +151,7 @@ impl InMemoryKeyPool {
             store,
             state: Arc::new(RwLock::new(PoolState::from_records(records))),
             observer,
+            report_lock: Arc::default(),
         })
     }
 
@@ -159,6 +165,8 @@ impl InMemoryKeyPool {
             store: self.store.clone(),
             state: self.state.clone(),
             observer,
+            // Shared, not fresh: both handles write the same state.
+            report_lock: self.report_lock.clone(),
         }
     }
 
@@ -184,6 +192,16 @@ impl InMemoryKeyPool {
         }
         *guard = next;
         Ok(())
+    }
+
+    /// Active, zero failures, no error recorded — a success would change nothing.
+    fn is_clean_active(&self, id: &str) -> bool {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        guard.entries.get(id).is_some_and(|entry| {
+            entry.key.status == KeyStatus::Active
+                && entry.key.consecutive_failures == 0
+                && entry.key.last_error.is_none()
+        })
     }
 
     /// Synchronize one updated `ApiKey` into memory (preserving its secret and
@@ -271,6 +289,14 @@ impl KeySource for InMemoryKeyPool {
 
     fn report_with_reason(&self, lease: &KeyLease, action: KeyAction, reason: Option<&str>) {
         let Some(id) = &lease.id else { return };
+        // Hot path: the overwhelmingly common outcome is a success on a key
+        // that is already active and clean. Writing that to SQLite (and
+        // emitting `key:updated`) on every request changed nothing but cost a
+        // blocking write on the async runtime, contending with the log writer.
+        if action == KeyAction::Succeeded && self.is_clean_active(id) {
+            return;
+        }
+        let _ordered = self.report_lock.lock().unwrap_or_else(|e| e.into_inner());
         match self.store.apply_key_action_with_reason(id, action, reason) {
             Ok(Some(updated)) => {
                 self.sync_key(&updated);

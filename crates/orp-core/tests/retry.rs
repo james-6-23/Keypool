@@ -9,7 +9,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use orp_core::store::{LogQuery, Store};
-use orp_core::types::{ErrorKind, KeyStatus, RequestOrigin};
+use orp_core::types::{mask_key, ErrorKind, KeyStatus, RequestOrigin};
 use orp_core::Config;
 use support::{client, start_proxy_with_config, temp_db, Behavior, MockUpstream};
 
@@ -413,6 +413,60 @@ async fn an_earlier_real_response_wins_over_a_later_transport_failure() {
     assert_eq!(log.client_status, 429);
     assert_eq!(log.origin, RequestOrigin::Upstream);
     assert_eq!(log.error_kind, Some(ErrorKind::UpstreamStatus));
+
+    // The relayed 429 came from the *first* key, so the row must name it —
+    // not the second key whose connection died.
+    let first_secret = mock.requests()[0]
+        .header("authorization")
+        .unwrap()
+        .trim_start_matches("Bearer ")
+        .to_string();
+    assert_eq!(
+        log.key_masked.as_deref(),
+        Some(mask_key(&first_secret).as_str()),
+        "relayed response attributed to the wrong key"
+    );
+    assert_eq!(log.key_id.as_ref(), Some(&log.attempted_key_ids[0]));
+}
+
+#[tokio::test]
+async fn a_402_benches_the_key_without_killing_it_and_retries_elsewhere() {
+    // OpenRouter's 402 can mean "this request wants more max_tokens than this
+    // balance covers". The key must survive (cooling, not dead) and another
+    // key must get the chance to serve the same request.
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        json(402),
+        Behavior::Json {
+            status: 200,
+            body: r#"{"ok":true}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap();
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    let statuses: Vec<KeyStatus> = store
+        .keys_list()
+        .unwrap()
+        .iter()
+        .map(|k| k.status)
+        .collect();
+    assert!(
+        !statuses.contains(&KeyStatus::Dead),
+        "a 402 must not kill a key: {statuses:?}"
+    );
+    assert!(statuses.contains(&KeyStatus::Cooling), "{statuses:?}");
 }
 
 #[tokio::test]

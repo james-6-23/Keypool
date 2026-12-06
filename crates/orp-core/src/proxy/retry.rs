@@ -103,7 +103,10 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let mut attempts: u32 = 0;
     let mut issued_a_request = false;
     let mut last_transport_error: Option<String> = None;
-    let mut held: Option<reqwest::Response> = None;
+    // The earlier response we may still relay, *with the lease that produced
+    // it*: if it ends up relayed, the log must name that key, not whichever
+    // key was tried last.
+    let mut held: Option<(KeyLease, reqwest::Response)> = None;
     // Prefetched lease for the next iteration so we never call `next_query`
     // twice (avoiding double LRU advancement on retryable statuses).
     let mut pending_lease: Option<KeyLease> = None;
@@ -117,12 +120,13 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                     // CONTRACT.md §1 / §3.4: if any earlier attempt reached a
                     // real upstream response head, relay it rather than
                     // synthesizing a 502.
-                    if let Some(previous) = held.take() {
+                    if let Some((lease, previous)) = held.take() {
                         tracing::warn!(
                             attempts,
                             status = previous.status().as_u16(),
                             "no more keys available; relaying an earlier upstream response"
                         );
+                        rec.relaying(&lease);
                         break previous;
                     }
 
@@ -178,7 +182,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         match attempt {
             Ok(resp) => {
                 let status = resp.status();
-                let d = policy::classify(status, &cfg);
+                let d = policy::classify_response(status, resp.headers(), &cfg);
                 let reason = (status.is_client_error() || status.is_server_error())
                     .then(|| format!("HTTP {}", status.as_u16()));
                 state
@@ -202,12 +206,12 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                 match state.keys.next_query(&tried, route.selection) {
                     Some(next) => {
                         pending_lease = Some(next);
-                        held = Some(resp);
                         tracing::info!(
                             key = %lease.masked(),
                             status = status.as_u16(),
                             "retryable upstream status; trying another key"
                         );
+                        held = Some((lease, resp));
                     }
                     None => {
                         tracing::warn!(
@@ -229,12 +233,13 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                 last_transport_error = Some(e.to_string());
 
                 if attempts_spent || budget_spent {
-                    if let Some(previous) = held.take() {
+                    if let Some((lease, previous)) = held.take() {
                         tracing::warn!(
                             attempts,
                             status = previous.status().as_u16(),
                             "last attempt failed to connect; relaying an earlier response"
                         );
+                        rec.relaying(&lease);
                         break previous;
                     }
 

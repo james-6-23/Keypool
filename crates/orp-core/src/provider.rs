@@ -169,7 +169,11 @@ pub const OPENROUTER_SPEC: ProviderSpec = ProviderSpec {
     display_name: "OpenRouter",
     key_prefix: "sk-or-v1-",
     forbidden_prefixes: &[],
-    liveness_path: "/v1/models",
+    // Not `/v1/models`: that catalog is public (the Settings page lists it
+    // with no key at all), so a 200 there proves only that OpenRouter is
+    // reachable and would revive a revoked key. `/v1/credits` is per-account
+    // and rejects a bad key with 401.
+    liveness_path: "/v1/credits",
     liveness_auth: AuthScheme::Bearer,
     balance_path: "/v1/credits",
     balance_auth: AuthScheme::Bearer,

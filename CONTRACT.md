@@ -63,13 +63,19 @@ SSE 以 `response.completed` / `response.incomplete` / `response.failed` 事件�
    `errorKind: 'originBlocked'`，且不得读取请求体、选择池中 key 或请求上游。
    原生客户端（curl、Claude Code、各 SDK）不发 `Origin`，不受影响。这是防
    「任意网页 fetch 本机代理盗刷 Key 池」的兜底：回环地址挡不住浏览器。
-   `Origin: null`（沙箱 iframe 等）同样拦截。
+   `Origin: null`（沙箱 iframe 等）同样拦截。Vite 开发源仅在 debug 构建放行（1420 是 Tauri 默认开发端口，
+   release 构建放行它等于放行本机任何其他开发中的应用）。另外 `Host` 头必须是回环名
+   （`127.0.0.1` / `localhost` / `[::1]` / `*.localhost`，端口不限），否则同样
+   `403 originBlocked`：这是 DNS rebinding 的兜底——攻击页把自己的域名解析到
+   127.0.0.1 后请求是同源的、不带 `Origin`，但 `Host` 仍是攻击者域名。
 3. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
 4. OpenRouter 路径和 DeepSeek OpenAI 路径注入
    `Authorization: Bearer {池中选出的 key}`；DeepSeek Anthropic 路径注入
    `x-api-key: {池中选出的 key}`
 5. **透传**其余请求头，但剔除逐跳头：`host`、`connection`、`content-length`、
    `transfer-encoding`、`upgrade`、`keep-alive`、`proxy-*`、`te`、`trailer`
+   。唯一的改写是 `Accept-Encoding` 固定为 `identity`：SDK 默认发送 `gzip`，上游一旦
+   压缩响应，用量旁路就无法解析，Token 统计会静默变成 `null`；回环链路压缩毫无收益
 6. **请求体原样透传**，不解析、不改写
 7. 仅 OpenRouter 路径可选注入排行榜头：
    `HTTP-Referer: http://localhost`、`X-Title: Keypool`；DeepSeek 路径不得注入
@@ -209,8 +215,8 @@ export ANTHROPIC_API_KEY=""
 | 上游状态码 | 动作 | 冷却时长 | 可重试 |
 |---|---|---|---|
 | `401` | key 无效/被撤销 → **dead** | 永久 | ✅ 换下一个 |
-| `402` | 余额耗尽 → **dead** | 永久 | ✅ 换下一个 |
-| `429` | 限流 → **cooling** | 60s（可配） | ✅ 换下一个 |
+| `402` | 余额不足（可能只是本次 `max_tokens` 超出余额）→ **cooling** | 30min | ✅ 换下一个 |
+| `429` | 限流 → **cooling** | 上游 `Retry-After`（秒数或 HTTP-date，钳制 1s..1h）；缺省 60s（可配） | ✅ 换下一个 |
 | `408` `500` `502` `503` `504` | 上游抖动 → **cooling** | 15s（可配） | ✅ 换下一个 |
 | `400` `403` `404` `413` `422` | 请求本身有问题 | **不影响 key** | ❌ 原样返回客户端 |
 | `2xx` | 成功 → 清空该 key 连续失败计数 | — | — |
@@ -223,6 +229,11 @@ export ANTHROPIC_API_KEY=""
 > 同样的 prompt 同样的 `403` → dead → …… 一次请求打死 `retryMax` 个 key，
 > 而 §2.3 规定 dead 的 key **永不自动恢复**。一个 prompt，永久的手工恢复工作。
 > 真正被吊销的 key 走的是 `401`，那一行仍然判 dead。
+>
+> **`402` 同理不再判 dead。** OpenRouter 的 `402` 也用于「本次请求的 `max_tokens`
+> 超出该 key 余额可负担的范围」——这是请求与余额的组合属性。Claude Code 默认发送很大的
+> `max_tokens`，按旧规则一次请求就会把低余额 key 逐个永久打死，充值后也无法自动恢复。
+> 现改为 30 分钟冷却，到期由 §2.3 探活决定是否回池。
 
 **不跟随重定向。** reqwest 必须关闭 redirect following：跟随会把我们注入的
 `Authorization` 头发到一个我们没有选择的主机上。`3xx` 按上表原样透传给客户端。
@@ -237,12 +248,15 @@ export ANTHROPIC_API_KEY=""
 ### 2.3 探活
 
 `cooling` 的 key 到期后由后台任务（`tokio::time::interval`，默认 60s 一轮）发一个
-最小请求探活：OpenRouter 请求 `{upstreamBase}/v1/models`，DeepSeek 请求
+最小请求探活：OpenRouter 请求 `{upstreamBase}/v1/credits`（`/v1/models` 是公开目录，
+不校验 key，用它探活会把已吊销的 key 放回池），DeepSeek 请求
 `{deepseekUpstreamBase}/models`。成功 → `active`，失败 → 重新进入 `cooling` 且时长
 翻倍（上限 30min）。
 `dead` 的 key **不自动探活**，只能用户手动点「重新检测」。
 
-余额刷新同样按 Provider 隔离：
+余额刷新同样按 Provider 隔离。后台每轮只刷新**可能变化**的 active key：从未尝试过、
+上次尝试后被使用过（`lastUsedAt > creditsAttemptedAt`），或距上次尝试已满 15 分钟
+（覆盖闲置 key 的充值）。手动刷新不受此限制：
 
 - OpenRouter：`GET {upstreamBase}/v1/credits`，保存 USD 的 total / used / remaining
 - DeepSeek：`GET {deepseekUpstreamBase}/user/balance`，把响应中的每种币种都保存到
@@ -471,6 +485,7 @@ export interface UsageSummary {
 | `keys_set_enabled` | `{ id: string; enabled: boolean }` | `ApiKey` |
 | `keys_set_label` | `{ id: string; label: string }` | `ApiKey` |
 | `keys_copy` | `{ id: string }` | `void`；明文只写入系统剪贴板，不返回前端 |
+| `keys_reveal` | `{ id: string }` | `string`；**唯一的明文出口**，仅供密钥页「小眼睛」由用户逐个点击查看。前端只能放在组件局部状态（不得进 react-query 缓存），10 秒后自动重新脱敏，行卸载即丢弃 |
 | `keys_copy_bulk` | `{ ids: string[] }` | `void`；按 ids 顺序把完整 Key 以 `\n` 分隔后一次写入系统剪贴板，不返回前端；`[]` 为空操作 |
 | `keys_refresh_credits` | `{ ids?: string[] }`；**省略**=全部，**`[]`**=空操作；按 Provider 请求 OpenRouter `/v1/credits` 或 DeepSeek `/user/balance`，不改变存活或 Claude 状态 | `ApiKey[]` |
 | `keys_probe` | `{ ids?: string[] }` **省略**=全部；**`[]`**=一个都不探（空操作）；执行存活与余额检测，只有 OpenRouter key 额外执行 Claude 检测 | `ApiKey[]` |
@@ -915,7 +930,7 @@ export interface TesterProbeProgress {
 |---|---|---|
 | `tester_parse_input` | `input: { text: string }` | `ParsedEndpointInput` |
 | `tester_detect_endpoint` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocolHint: ProtocolKind \| null; vendorHint: string \| null; candidateModels: string[] }` | `DetectedEndpoint` |
-| `tester_probe_models` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; models: string[]; profile: ProbeProfile; customPrompt: string \| null; concurrency: number; language: 'zh-CN' \| 'en'; activeCapabilities: CapabilityKey[]; presetId: string \| null; vendorHint: string \| null; saveHistory: boolean }` | `{ runId: string; results: ProbeModelResult[]; historyId: string \| null }` |
+| `tester_probe_models` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; models: string[]; profile: ProbeProfile; customPrompt: string \| null; concurrency: number; language: 'zh-CN' \| 'en'; activeCapabilities: CapabilityKey[]; presetId: string \| null; vendorHint: string \| null; saveHistory: boolean; runId?: string }` | `{ runId: string; results: ProbeModelResult[]; historyId: string \| null }` |
 | `tester_cancel_probe` | `input: { runId: string }` | `{ cancelled: boolean }` |
 | `tester_chat_stream` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; model: string; messages: ChatMessage[]; temperature: number \| null; maxTokens: number \| null; enableReasoning: boolean }`, `onEvent: Channel<ChatStreamEvent>` | `{ runId: string }` |
 | `tester_peek_clipboard` | —（Rust 本地 `arboard` 嗅探；**绝不**返回剪贴板原文或明文 Key） | `{ detected: boolean; host: string \| null; keyCount: number; vendorHint: string \| null; protocolHint: ProtocolKind \| null }` |
@@ -945,6 +960,9 @@ export interface TesterProbeProgress {
    运行期间遇到 `≥ 2` 次 HTTP `429` 自动降并发至 `1` 并尊重 `Retry-After`（上限 5s）。
    调用 `tester_cancel_probe` 后须立即触发 `watch` 通道中断在途请求并返回 `{ cancelled: true }`；
    已结束或不存在的 `runId` 返回 `{ cancelled: false }`。
+   **客户端 `runId`（可选）**：前端可传入 `runId`（推荐 `crypto.randomUUID()`），后端在其非空、长度 `≤ 64`
+   且仅含 `[A-Za-z0-9-]` 时直接采用，否则自行生成。这样 UI 从第一条 `tester:probe-progress` 起即可按
+   `runId` 严格过滤事件，并可在命令返回前发起取消；返回值中的 `runId` 始终为实际使用的 id。
 5. **`tester_detect_endpoint` 零 Token 消耗**：只执行协议发现、`/models` 拉取与可选只读余额探测，
    不得自动触发任何计费对话/补全请求。
 

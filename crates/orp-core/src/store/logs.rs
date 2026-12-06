@@ -117,6 +117,16 @@ const COLUMNS: &str = "id, ts, endpoint, model, key_id, key_masked, attempted_ke
                        error_kind, status_code, client_status, latency_ms, total_ms, streamed, \
                        prompt_tokens, completion_tokens, retry_count, error, method";
 
+static INSERT_REQUEST_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "INSERT INTO requests ({COLUMNS}) VALUES \
+         (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
+    )
+});
+
+/// Rows per retention DELETE; small enough that each holds the writer briefly.
+const PRUNE_CHUNK: i64 = 5000;
+
 fn row_to_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
     let conv = |e: Error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -180,30 +190,48 @@ impl Store {
         older_than: chrono::DateTime<chrono::Utc>,
         keep_at_most: usize,
     ) -> Result<usize> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
+        // Deleted in chunks, each in its own short transaction, so the writer
+        // lock is released between chunks. One monolithic DELETE of a busy
+        // day's rows used to hold it long enough to stall live request
+        // logging and key-outcome writes behind it.
         let before = encode_ts(older_than);
         // `usize::MAX` is a valid "no count cap" call; it must not wrap
-        // into a negative i64 and turn the OFFSET below into "everything".
+        // into a negative i64 and turn the arithmetic below into "everything".
         let cap = i64::try_from(keep_at_most).unwrap_or(i64::MAX);
-        let by_age = tx.execute("DELETE FROM requests WHERE ts < ?1", params![before])?;
-        // The surplus query is keyed on the exact `(ts DESC, id DESC)` index
-        // that `logs_list` pages by, so ordering is guaranteed to agree.
-        let excess: i64 =
-            tx.query_row("SELECT COUNT(*) - ?1 FROM requests", params![cap], |r| {
-                r.get(0)
-            })?;
-        let by_count = if excess > 0 {
-            tx.execute(
+        let mut removed = 0usize;
+
+        loop {
+            let n = self.lock().execute(
+                "DELETE FROM requests WHERE id IN \
+                 (SELECT id FROM requests WHERE ts < ?1 LIMIT ?2)",
+                params![before, PRUNE_CHUNK],
+            )?;
+            removed += n;
+            if n < PRUNE_CHUNK as usize {
+                break;
+            }
+        }
+
+        let mut excess: i64 =
+            self.lock()
+                .query_row("SELECT COUNT(*) - ?1 FROM requests", params![cap], |r| {
+                    r.get(0)
+                })?;
+        // Oldest first, on the same `(ts, id)` order `logs_list` pages by, so
+        // the survivors are exactly the newest `cap` rows.
+        while excess > 0 {
+            let n = self.lock().execute(
                 "DELETE FROM requests WHERE id IN (SELECT id FROM requests \
-                 ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?1)",
-                params![cap],
-            )?
-        } else {
-            0
-        };
-        tx.commit()?;
-        Ok(by_age + by_count)
+                 ORDER BY ts ASC, id ASC LIMIT ?1)",
+                params![excess.min(PRUNE_CHUNK)],
+            )?;
+            if n == 0 {
+                break;
+            }
+            removed += n;
+            excess -= n as i64;
+        }
+        Ok(removed)
     }
 }
 
@@ -214,12 +242,9 @@ impl Store {
         let tokens = log.prompt_tokens.unwrap_or(0) + log.completion_tokens.unwrap_or(0);
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
-            &format!(
-                "INSERT INTO requests ({COLUMNS}) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
-            ),
-            rusqlite::params![
+        // Cached on the connection: this runs once per proxied request.
+        tx.prepare_cached(&INSERT_REQUEST_SQL)?
+            .execute(rusqlite::params![
                 &log.id,
                 encode_ts(log.ts),
                 &log.endpoint,
@@ -240,15 +265,18 @@ impl Store {
                 log.retry_count as i64,
                 &log.error,
                 &log.method,
-            ],
-        )?;
+            ])?;
 
         if let Some(key_id) = &log.key_id {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE keys SET total_requests = total_requests + 1, \
                  total_tokens = total_tokens + ?1, last_used_at = ?2 WHERE id = ?3",
-                params![tokens as i64, encode_ts(chrono::Utc::now()), key_id],
-            )?;
+            )?
+            .execute(params![
+                tokens as i64,
+                encode_ts(chrono::Utc::now()),
+                key_id
+            ])?;
         }
         tx.commit()?;
         Ok(())
@@ -724,15 +752,20 @@ mod tests {
             .prune_requests(Utc::now() - chrono::Duration::days(1), 10)
             .unwrap();
         assert_eq!(removed, 20);
-        assert_eq!(
-            s.logs_list(&LogQuery {
+        let survivors = s
+            .logs_list(&LogQuery {
                 limit: 100,
                 ..Default::default()
             })
             .unwrap()
-            .items
-            .len(),
-            10
+            .items;
+        assert_eq!(survivors.len(), 10);
+        // And they are the *newest* ten, not an arbitrary ten.
+        assert!(
+            survivors
+                .iter()
+                .all(|log| log.ts.timestamp() >= now.timestamp() - 100 + 20),
+            "the count cap removed recent rows"
         );
     }
     #[test]

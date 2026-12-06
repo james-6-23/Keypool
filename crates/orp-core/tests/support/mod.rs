@@ -75,6 +75,10 @@ pub enum Behavior {
     /// inside the handler is the only way to get hyper to abort a connection
     /// mid-flight; the panic is contained to that connection's task.
     Abort,
+    /// A non-streaming JSON response whose head goes out immediately but whose
+    /// body trickles in `chunks` with `gap` between them — a slow buffered
+    /// completion, as seen from the proxy's `upstream.bytes().await`.
+    SlowJson { chunks: Vec<String>, gap: Duration },
     /// Exact bytes plus exact headers, with nothing computed for us. Needed to
     /// serve a body whose `content-encoding` claims compression.
     Raw {
@@ -249,6 +253,22 @@ async fn handle(State(state): State<MockState>, req: Request) -> Response {
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
                 .header("cache-control", "no-cache")
+                .body(Body::from_stream(s))
+                .unwrap()
+        }
+
+        Behavior::SlowJson { chunks, gap } => {
+            let flag = DropFlag(state.stream_dropped.clone());
+            let s = async_stream::stream! {
+                let _flag = flag;
+                for c in chunks {
+                    yield Ok::<Bytes, std::io::Error>(Bytes::from(c));
+                    tokio::time::sleep(gap).await;
+                }
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
                 .body(Body::from_stream(s))
                 .unwrap()
         }
