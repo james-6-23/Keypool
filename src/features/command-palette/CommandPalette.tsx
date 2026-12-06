@@ -84,7 +84,7 @@ function buildSnippet(
 
 export function CommandPalette() {
   const { t, i18n } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('commandPaletteOpen');
   const status = useServerStatus();
   const toggleServer = useServerToggle();
   const keys = useKeys();
@@ -136,7 +136,7 @@ export function CommandPalette() {
           label: t('workbench.command.quickTestDirect', { host }),
           subtitle:
             parsed.apiKeys.length > 0
-              ? `${parsed.vendorHint ? `${parsed.vendorHint} · ` : ''}${parsed.apiKeys.length} Key`
+              ? `${parsed.vendorHint ? `${parsed.vendorHint} · ` : ''}${t('workbench.command.keyCount', { count: parsed.apiKeys.length })}`
               : parsed.vendorHint ?? parsed.baseUrl,
           keywords: rawTrimmed,
           icon: <Zap className="h-3.5 w-3.5 text-primary" />,
@@ -150,7 +150,9 @@ export function CommandPalette() {
           id: 'lab:direct-paste-key',
           group: 'quickTest',
           label: t('workbench.command.quickTestKeyOnly'),
-          subtitle: `${parsed.apiKeys.length} Key`,
+          subtitle: t('workbench.command.keyCount', {
+            count: parsed.apiKeys.length,
+          }),
           keywords: rawTrimmed,
           icon: <Zap className="h-3.5 w-3.5 text-primary" />,
           run: () => {

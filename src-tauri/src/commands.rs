@@ -246,6 +246,21 @@ pub async fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(),
     .await
 }
 
+/// Return **one** plaintext key to the webview, for the explicit "show key"
+/// (eye) toggle on the Keys screen. This is the single, deliberate exception
+/// to "pool plaintext never crosses IPC" (CONTRACT.md §3.2): one id per call,
+/// only on a user click, and the frontend keeps it in component state only
+/// (never the query cache) and re-masks it after a few seconds.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn keys_reveal(shared: State<'_, Arc<Shared>>, id: String) -> Result<String, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || s.store.key_secret(&id).map_err(|e| ui(&s, e))
+    })
+    .await
+}
+
 /// Copy selected plaintext keys in caller-provided order, one key per line.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn keys_copy_bulk(

@@ -790,7 +790,10 @@ export function OmniPasteBar({
                   title={t('lab.endpoint.switchKeyHint')}
                   className="shrink-0 rounded-md bg-primary/12 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  {`Key ${activeKeyIndex + 1}/${apiKeys.length}`}
+                  {t('lab.endpoint.keyIndex', {
+                    current: activeKeyIndex + 1,
+                    total: apiKeys.length,
+                  })}
                 </button>
               )}
             </div>

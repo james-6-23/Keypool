@@ -23,7 +23,8 @@ export interface KeyProbeRun {
 
 interface InternalProbeRun extends KeyProbeRun {
   id: number;
-  completionSnapshots: ReadonlyMap<string, string>;
+  /** The key objects as they were when the run started (cache objects are replaced, never mutated). */
+  completionSnapshots: ReadonlyMap<string, ApiKey>;
 }
 
 interface KeyProbeProgress {
@@ -42,22 +43,42 @@ const KeyProbeTaskContext = createContext<KeyProbeTaskContextValue | null>(
   null,
 );
 
-function probeCompletionSnapshot(key: ApiKey): string {
-  return key.provider === 'openRouter'
-    ? JSON.stringify([
-        key.claudeUsable,
-        key.claudeError,
-        key.claudeCheckedAt,
-        key.claudeModel,
-      ])
-    : JSON.stringify([
-        key.creditsRemaining,
-        key.creditsCurrency,
-        key.creditsByCurrency,
-        key.creditsCheckedAt,
-        key.creditsError,
-        key.creditsAttemptedAt,
-      ]);
+function shallowEqualRecord(
+  a: Record<string, number>,
+  b: Record<string, number>,
+): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  if (aKeys.length !== Object.keys(b).length) return false;
+  return aKeys.every((k) => Object.is(a[k], b[k]));
+}
+
+/**
+ * Has a probe visibly completed for this key since `before` was captured?
+ * Field-wise and allocation-free (this runs for every pending key on every
+ * batched `key:updated` flush); unchanged objects short-circuit on identity.
+ */
+export function probeCompletionChanged(before: ApiKey, after: ApiKey): boolean {
+  if (before === after) return false;
+  if (after.provider === 'openRouter') {
+    return (
+      before.claudeUsable !== after.claudeUsable ||
+      before.claudeError !== after.claudeError ||
+      before.claudeCheckedAt !== after.claudeCheckedAt ||
+      before.claudeModel !== after.claudeModel
+    );
+  }
+  return (
+    before.creditsRemaining !== after.creditsRemaining ||
+    before.creditsCurrency !== after.creditsCurrency ||
+    before.creditsCheckedAt !== after.creditsCheckedAt ||
+    before.creditsError !== after.creditsError ||
+    before.creditsAttemptedAt !== after.creditsAttemptedAt ||
+    !shallowEqualRecord(
+      before.creditsByCurrency ?? {},
+      after.creditsByCurrency ?? {},
+    )
+  );
 }
 
 /**
@@ -80,18 +101,17 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
     const activeRun = runRef.current;
     if (activeRun === null || keys.data === undefined) return;
 
-    const pendingIds = new Set(activeRun.pendingIds);
-    let changed = false;
+    let pendingIds: Set<string> | null = null;
     for (const key of keys.data) {
-      if (!pendingIds.has(key.id)) continue;
+      if (!activeRun.pendingIds.has(key.id)) continue;
       const before = activeRun.completionSnapshots.get(key.id);
-      if (before !== undefined && probeCompletionSnapshot(key) !== before) {
+      if (before !== undefined && probeCompletionChanged(before, key)) {
+        pendingIds ??= new Set(activeRun.pendingIds);
         pendingIds.delete(key.id);
-        changed = true;
       }
     }
 
-    if (!changed) return;
+    if (pendingIds === null) return;
     const nextRun: InternalProbeRun = { ...activeRun, pendingIds };
     runRef.current = nextRun;
     setInternalRun(nextRun);
@@ -108,7 +128,7 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
       const completionSnapshots = new Map(
         (keys.data ?? [])
           .filter((key) => targetIdSet.has(key.id))
-          .map((key) => [key.id, probeCompletionSnapshot(key)] as const),
+          .map((key) => [key.id, key] as const),
       );
       const run: InternalProbeRun = {
         id: ++nextRunId.current,

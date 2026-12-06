@@ -1,14 +1,28 @@
+import type React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { __setIpcForTests, createMockIpc, type IpcApi } from '@/lib/ipc';
+import {
+  __setIpcForTests,
+  type DetectedEndpoint,
+  type IpcApi,
+  type ProbeModelResult,
+  type TesterDetectEndpointArgs,
+  type TesterProbeModelsArgs,
+  type TesterProbeModelsResult,
+  type TesterProbeProgress,
+} from '@/lib/ipc';
+import { createMockIpc } from '@/lib/ipc/mock';
 import { setLanguage } from '@/lib/i18n';
 import { EndpointLabScreen } from '@/screens/EndpointLabScreen';
 import { WorkbenchProvider, useWorkbench } from '@/stores/workbenchStore';
 
-function renderLab(options?: { openHistoryOnMount?: boolean }) {
+function renderLab(options?: {
+  openHistoryOnMount?: boolean;
+  extra?: React.ReactNode;
+}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -29,6 +43,7 @@ function renderLab(options?: { openHistoryOnMount?: boolean }) {
       <TooltipProvider>
         <WorkbenchProvider>
           {options?.openHistoryOnMount && <HistoryOpener />}
+          {options?.extra}
           <EndpointLabScreen />
         </WorkbenchProvider>
       </TooltipProvider>
@@ -410,5 +425,253 @@ describe('EndpointLabScreen', () => {
     expect(
       screen.getByLabelText(/Endpoint Base URL/i),
     ).toHaveValue('https://api.anthropic.com');
+  });
+
+  describe('probe-run and detect races', () => {
+    type ProgressHandler = (p: TesterProbeProgress) => void;
+
+    function controllable(base: IpcApi) {
+      const progressHandlers = new Set<ProgressHandler>();
+      const probeCalls: Array<{
+        input: TesterProbeModelsArgs;
+        resolve: (r: TesterProbeModelsResult) => void;
+      }> = [];
+      const detectCalls: Array<{
+        input: TesterDetectEndpointArgs;
+        resolve: (r: DetectedEndpoint) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      let holdDetect = false;
+      const wrapped: IpcApi = {
+        ...base,
+        listen: (async (event: string, handler: unknown) => {
+          if (event === 'tester:probe-progress') {
+            progressHandlers.add(handler as ProgressHandler);
+            return () => progressHandlers.delete(handler as ProgressHandler);
+          }
+          return base.listen(event as never, handler as never);
+        }) as IpcApi['listen'],
+        testerProbeModels: (input) =>
+          new Promise((resolve) => probeCalls.push({ input, resolve })),
+        testerDetectEndpoint: (input) =>
+          holdDetect
+            ? new Promise((resolve, reject) =>
+                detectCalls.push({ input, resolve, reject }),
+              )
+            : base.testerDetectEndpoint(input),
+      };
+      const emitProgress = (p: TesterProbeProgress) => {
+        for (const h of progressHandlers) h(p);
+      };
+      return {
+        wrapped,
+        probeCalls,
+        detectCalls,
+        emitProgress,
+        setHoldDetect: (v: boolean) => {
+          holdDetect = v;
+        },
+      };
+    }
+
+    function passedResult(
+      modelId: string,
+      replyPreview: string,
+    ): ProbeModelResult {
+      return {
+        modelId,
+        protocol: 'openaiChat',
+        status: 'passed',
+        ttftMs: 100,
+        totalMs: 200,
+        outputTokens: 5,
+        inputTokens: 5,
+        tokensPerSec: 25,
+        replyPreview,
+        fullReply: replyPreview,
+        returnedModel: modelId,
+        modelMismatch: false,
+        repetitionWarning: false,
+        httpStatus: 200,
+        errorCategory: null,
+        errorDetail: null,
+        suggestedProtocol: null,
+        activeProbes: [],
+        responseHeaders: {},
+      };
+    }
+
+    async function detectFromClipboard(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(
+        await screen.findByRole('button', {
+          name: /Clipboard endpoint detected · jojocode\.com/i,
+        }),
+      );
+      expect(await screen.findByText('gpt-6-astra')).toBeInTheDocument();
+    }
+
+    it('generates a runId up front and ignores progress events from any other run', async () => {
+      const user = userEvent.setup();
+      const ctl = controllable(ipc);
+      __setIpcForTests(ctl.wrapped);
+      renderLab();
+      await detectFromClipboard(user);
+
+      await user.click(
+        screen.getByRole('button', { name: /Test Selected \(3\)/i }),
+      );
+      await waitFor(() => expect(ctl.probeCalls).toHaveLength(1));
+      const runId = ctl.probeCalls[0]!.input.runId;
+      expect(runId).toMatch(/^[A-Za-z0-9-]{1,64}$/);
+
+      // A stray event from another run (e.g. a cancelled earlier one).
+      act(() =>
+        ctl.emitProgress({
+          runId: 'some-other-run',
+          modelId: 'gpt-6-astra',
+          phase: 'done',
+          completed: 1,
+          total: 3,
+          result: passedResult('gpt-6-astra', 'FOREIGN-REPLY'),
+        }),
+      );
+      expect(screen.queryByText('FOREIGN-REPLY')).not.toBeInTheDocument();
+
+      // The very first event of OUR run is accepted.
+      act(() =>
+        ctl.emitProgress({
+          runId: runId!,
+          modelId: 'gpt-6-astra',
+          phase: 'done',
+          completed: 1,
+          total: 3,
+          result: passedResult('gpt-6-astra', 'OUR-REPLY'),
+        }),
+      );
+      expect(await screen.findByText('OUR-REPLY')).toBeInTheDocument();
+
+      // While probing, single-model test buttons are disabled.
+      const testOneButtons = screen.getAllByRole('button', { name: /^Test$/i });
+      expect(testOneButtons.length).toBeGreaterThan(0);
+      for (const b of testOneButtons) expect(b).toBeDisabled();
+
+      await act(async () => {
+        ctl.probeCalls[0]!.resolve({ runId: runId!, results: [], historyId: null });
+      });
+    });
+
+    it('cancels the active run when a new endpoint is detected and drops its late results', async () => {
+      const user = userEvent.setup();
+      const ctl = controllable(ipc);
+      const cancelSpy = vi.spyOn(ctl.wrapped, 'testerCancelProbe');
+      __setIpcForTests(ctl.wrapped);
+      renderLab();
+      await detectFromClipboard(user);
+
+      await user.click(
+        screen.getByRole('button', { name: /Test Selected \(3\)/i }),
+      );
+      await waitFor(() => expect(ctl.probeCalls).toHaveLength(1));
+      const runId = ctl.probeCalls[0]!.input.runId!;
+
+      // Re-detect (new endpoint) while the probe is still running.
+      await user.click(screen.getByRole('button', { name: /^Detect$/i }));
+      await waitFor(() =>
+        expect(cancelSpy).toHaveBeenCalledWith({ runId }),
+      );
+
+      // Late progress + final results of the abandoned run are ignored.
+      act(() =>
+        ctl.emitProgress({
+          runId,
+          modelId: 'gpt-6-astra',
+          phase: 'done',
+          completed: 1,
+          total: 3,
+          result: passedResult('gpt-6-astra', 'STALE-PROGRESS'),
+        }),
+      );
+      await act(async () => {
+        ctl.probeCalls[0]!.resolve({
+          runId,
+          results: [passedResult('gpt-5.6-sol', 'STALE-FINAL')],
+          historyId: null,
+        });
+      });
+      expect(screen.queryByText('STALE-PROGRESS')).not.toBeInTheDocument();
+      expect(screen.queryByText('STALE-FINAL')).not.toBeInTheDocument();
+    });
+
+    it('ignores a stale detect response and keeps detecting until the latest one settles', async () => {
+      const user = userEvent.setup();
+      const ctl = controllable(ipc);
+      __setIpcForTests(ctl.wrapped);
+      function PasteTrigger() {
+        const wb = useWorkbench();
+        return (
+          <button
+            type="button"
+            data-testid="paste-trigger"
+            onClick={() =>
+              wb.openLabWithAction({
+                kind: 'pasteText',
+                text: 'https://jojocode.com/v1\nsk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+              })
+            }
+          >
+            paste
+          </button>
+        );
+      }
+      renderLab({ extra: <PasteTrigger /> });
+      await detectFromClipboard(user);
+      const real = await ipc.testerDetectEndpoint({
+        baseUrl: 'https://jojocode.com/v1',
+        rawUrlMode: false,
+        auth: { kind: 'none' },
+        protocolHint: null,
+        vendorHint: null,
+        candidateModels: [],
+      });
+
+      ctl.setHoldDetect(true);
+      const detectBtn = screen.getByRole('button', { name: /^Detect$/i });
+      await user.click(detectBtn);
+      await waitFor(() => expect(ctl.detectCalls).toHaveLength(1));
+      // A second detect (pasted endpoint) overtakes the first.
+      await user.click(screen.getByTestId('paste-trigger'));
+      await waitFor(() => expect(ctl.detectCalls).toHaveLength(2));
+
+      // The OLDER request settles last-but-first: it must neither apply its
+      // models nor clear the in-flight `detecting` state.
+      await act(async () => {
+        ctl.detectCalls[0]!.resolve({
+          ...real,
+          models: [
+            {
+              id: 'stale-model-from-old-detect',
+              ownedBy: null,
+              supportedProtocols: ['openaiChat'],
+              capabilities: [],
+              skipBatchByDefault: false,
+            },
+          ],
+        });
+      });
+      expect(
+        screen.queryByText('stale-model-from-old-detect'),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Detect$/i })).toBeDisabled();
+
+      await act(async () => {
+        ctl.detectCalls[1]!.resolve(real);
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: /^Detect$/i }),
+        ).not.toBeDisabled(),
+      );
+      expect(screen.getByText('gpt-6-astra')).toBeInTheDocument();
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -49,6 +49,20 @@ interface PlaygroundEntry {
   error?: string;
 }
 
+/** One in-flight playground stream. Replaced (never reused) per message. */
+interface StreamSession {
+  assistantId: string;
+  /** Backend run id, known only once `testerChatStream` resolves. */
+  runId: string | null;
+  /** A terminal `done`/`error` event has been received. */
+  finished: boolean;
+  /** Deltas received since the last flush, applied once per frame. */
+  pendingText: string;
+  pendingReasoning: string;
+  rafId: number | null;
+  timerId: ReturnType<typeof setTimeout> | null;
+}
+
 interface StreamTelemetry {
   ttftMs: number | null;
   totalMs: number | null;
@@ -96,27 +110,101 @@ export function ModelInspectorDrawer({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const activeRunRef = useRef<string | null>(null);
+  // The current stream. Events from any other (stale) session are ignored.
+  const sessionRef = useRef<StreamSession | null>(null);
+
+  /** Apply buffered deltas for `session` to its assistant entry now. */
+  const flushSession = useCallback((session: StreamSession) => {
+    if (session.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(session.rafId);
+    }
+    if (session.timerId !== null) clearTimeout(session.timerId);
+    session.rafId = null;
+    session.timerId = null;
+    const text = session.pendingText;
+    const reasoning = session.pendingReasoning;
+    if (!text && !reasoning) return;
+    session.pendingText = '';
+    session.pendingReasoning = '';
+    setEntries((prev) =>
+      prev.map((item) =>
+        item.id === session.assistantId
+          ? {
+              ...item,
+              content: item.content + text,
+              reasoning: reasoning
+                ? (item.reasoning ?? '') + reasoning
+                : item.reasoning,
+            }
+          : item,
+      ),
+    );
+  }, []);
+
+  const scheduleFlush = useCallback(
+    (session: StreamSession) => {
+      if (session.rafId !== null || session.timerId !== null) return;
+      const run = () => flushSession(session);
+      if (typeof requestAnimationFrame === 'function') {
+        session.rafId = requestAnimationFrame(run);
+      }
+      // rAF is paused in hidden windows; never hold text back for long.
+      session.timerId = setTimeout(run, 100);
+    },
+    [flushSession],
+  );
+
+  /**
+   * Abandon the current stream: keep whatever text already arrived, ask the
+   * backend to stop (if we know the run id yet — otherwise it is cancelled as
+   * soon as `testerChatStream` resolves), and ignore any further events.
+   */
+  const cancelActiveStream = useCallback(
+    (opts: { keepPartial: boolean }) => {
+      const session = sessionRef.current;
+      if (!session) return;
+      sessionRef.current = null;
+      if (opts.keepPartial) {
+        flushSession(session);
+      } else {
+        if (
+          session.rafId !== null &&
+          typeof cancelAnimationFrame === 'function'
+        ) {
+          cancelAnimationFrame(session.rafId);
+        }
+        if (session.timerId !== null) clearTimeout(session.timerId);
+      }
+      if (session.runId !== null && !session.finished) {
+        void getIpc()
+          .testerCancelProbe({ runId: session.runId })
+          .catch(() => {
+            /* already finished */
+          });
+      }
+      setActiveRunId(null);
+      setStreaming(false);
+    },
+    [flushSession],
+  );
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab, modelId, open]);
 
   useEffect(() => {
-    // Reset chat when switching to a different model
+    // Switching to a different model (or closing): stop the old stream so its
+    // deltas cannot land in the new model's conversation, then reset chat.
+    cancelActiveStream({ keepPartial: false });
     setEntries([]);
     setTelemetry(null);
     setDraft('');
-  }, [modelId]);
+  }, [modelId, cancelActiveStream]);
 
-  useEffect(() => {
-    if (modelId === null && activeRunRef.current) {
-      void getIpc().testerCancelProbe({ runId: activeRunRef.current });
-      activeRunRef.current = null;
-      setActiveRunId(null);
-      setStreaming(false);
-    }
-  }, [modelId]);
+  useEffect(
+    () => () => cancelActiveStream({ keepPartial: false }),
+    [cancelActiveStream],
+  );
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -126,12 +214,7 @@ export function ModelInspectorDrawer({
   }, [entries]);
 
   const stopStream = () => {
-    const runId = activeRunRef.current;
-    if (!runId) return;
-    void getIpc().testerCancelProbe({ runId });
-    activeRunRef.current = null;
-    setActiveRunId(null);
-    setStreaming(false);
+    cancelActiveStream({ keepPartial: true });
   };
 
   const sendMessage = async () => {
@@ -145,6 +228,16 @@ export function ModelInspectorDrawer({
       content: text,
     };
     const assistantId = `a-${Date.now() + 1}`;
+    const session: StreamSession = {
+      assistantId,
+      runId: null,
+      finished: false,
+      pendingText: '',
+      pendingReasoning: '',
+      rafId: null,
+      timerId: null,
+    };
+    sessionRef.current = session;
     const assistantEntry: PlaygroundEntry = {
       id: assistantId,
       role: 'assistant',
@@ -181,26 +274,23 @@ export function ModelInspectorDrawer({
       : null;
 
     const handleEvent = (ev: ChatStreamEvent) => {
+      // Stale stream (stopped, or the drawer moved to another model).
+      if (sessionRef.current !== session || session.finished) return;
       if (ev.kind === 'delta') {
-        setEntries((prev) =>
-          prev.map((item) =>
-            item.id === assistantId
-              ? {
-                  ...item,
-                  content: item.content + ev.text,
-                  reasoning: ev.reasoning
-                    ? (item.reasoning ?? '') + ev.reasoning
-                    : item.reasoning,
-                }
-              : item,
-          ),
-        );
+        session.pendingText += ev.text;
+        if (ev.reasoning) session.pendingReasoning += ev.reasoning;
+        scheduleFlush(session);
         if (ev.ttftMs !== null) {
           setTelemetry((prev) =>
-            prev && prev.ttftMs === null ? { ...prev, ttftMs: ev.ttftMs } : prev,
+            prev && prev.ttftMs === null
+              ? { ...prev, ttftMs: ev.ttftMs }
+              : prev,
           );
         }
       } else if (ev.kind === 'done') {
+        session.finished = true;
+        flushSession(session);
+        sessionRef.current = null;
         setTelemetry((prev) => ({
           ttftMs: prev?.ttftMs ?? null,
           totalMs: ev.totalMs,
@@ -209,16 +299,17 @@ export function ModelInspectorDrawer({
           outputTokens: ev.outputTokens,
           returnedModel: ev.returnedModel,
         }));
-        activeRunRef.current = null;
         setActiveRunId(null);
         setStreaming(false);
       } else if (ev.kind === 'error') {
+        session.finished = true;
+        flushSession(session);
+        sessionRef.current = null;
         setEntries((prev) =>
           prev.map((item) =>
             item.id === assistantId ? { ...item, error: ev.message } : item,
           ),
         );
-        activeRunRef.current = null;
         setActiveRunId(null);
         setStreaming(false);
       }
@@ -239,9 +330,25 @@ export function ModelInspectorDrawer({
         },
         handleEvent,
       );
-      activeRunRef.current = runId;
+      session.runId = runId;
+      if (session.finished) {
+        // `done`/`error` raced ahead of the invoke reply: nothing to track.
+        return;
+      }
+      if (sessionRef.current !== session) {
+        // Stopped / model switched before we learned the id: cancel it now.
+        void getIpc()
+          .testerCancelProbe({ runId })
+          .catch(() => {
+            /* already finished */
+          });
+        return;
+      }
       setActiveRunId(runId);
     } catch (err) {
+      if (sessionRef.current !== session) return;
+      session.finished = true;
+      sessionRef.current = null;
       const msg = err instanceof Error ? err.message : String(err);
       setEntries((prev) =>
         prev.map((item) =>
@@ -518,7 +625,11 @@ export function ModelInspectorDrawer({
                         {probeResult.status === 'passed'
                           ? t('lab.models.passed')
                           : probeResult.errorCategory
-                            ? t(errorCategoryLabelKey(probeResult.errorCategory))
+                            ? t(
+                                errorCategoryLabelKey(
+                                  probeResult.errorCategory,
+                                ),
+                              )
                             : t('lab.models.failed')}
                       </span>
                     </div>

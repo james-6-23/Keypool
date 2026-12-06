@@ -3,7 +3,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App } from './App';
-import { __setIpcForTests, createMockIpc } from '@/lib/ipc';
+import { __setIpcForTests } from '@/lib/ipc';
+import { createMockIpc } from '@/lib/ipc/mock';
 import { setLanguage } from '@/lib/i18n';
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'keypool:sidebar-collapsed';

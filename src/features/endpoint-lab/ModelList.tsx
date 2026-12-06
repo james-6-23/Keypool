@@ -1,11 +1,6 @@
-import { useMemo, useState } from 'react';
-import {
-  Claude,
-  DeepSeek,
-  Gemini,
-  Ollama,
-  OpenAI,
-} from '@lobehub/icons';
+import { memo, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { Claude, DeepSeek, Gemini, Ollama, OpenAI } from '@lobehub/icons';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -116,11 +111,7 @@ const QUICK_MODELS_BY_PROTOCOL: Record<ProtocolKind, readonly string[]> = {
   ],
   openaiChat: ['gpt-5', 'gpt-4.1', 'gpt-4o', 'o4-mini', 'deepseek-chat'],
   openaiResponses: ['gpt-5-pro', 'codex-mini-latest', 'o3-pro', 'gpt-5'],
-  geminiNative: [
-    'gemini-2.5-pro',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-  ],
+  geminiNative: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
 };
 
 function parseManualModelIds(raw: string): string[] {
@@ -178,6 +169,259 @@ function mergeCapabilityBadges(
   }
   return [...map.values()];
 }
+
+const MODEL_ROW_ESTIMATE = 49;
+
+interface ModelRowHandlers {
+  onToggleModel: (modelId: string) => void;
+  onRunSingle: (modelId: string) => void;
+  onRetryWithProtocol: (modelId: string, protocol: ProtocolKind) => void;
+  onInspectModel: (modelId: string, tab: 'playground' | 'inspect') => void;
+  onRemoveManualModel: (modelId: string) => void;
+  copyModelId: (modelId: string) => void;
+}
+
+interface ModelRowProps {
+  model: DiscoveredModel;
+  result: ProbeModelResult | undefined;
+  isRunning: boolean;
+  checked: boolean;
+  isManual: boolean;
+  isCopied: boolean;
+  /** True while any probe run is active: no new run may be started. */
+  runDisabled: boolean;
+  handlers: ModelRowHandlers;
+}
+
+const ModelRow = memo(function ModelRow({
+  model,
+  result,
+  isRunning,
+  checked,
+  isManual,
+  isCopied,
+  runDisabled,
+  handlers,
+}: ModelRowProps) {
+  const { t } = useTranslation();
+  const {
+    onToggleModel,
+    onRunSingle,
+    onRetryWithProtocol,
+    onInspectModel,
+    onRemoveManualModel,
+    copyModelId,
+  } = handlers;
+  const badges = useMemo(
+    () => mergeCapabilityBadges(model, result),
+    [model, result],
+  );
+
+  return (
+    <div
+      onDoubleClick={(e) => {
+        if (
+          e.target instanceof HTMLElement &&
+          e.target.closest('button, input, [role="checkbox"]')
+        ) {
+          return;
+        }
+        onInspectModel(model.id, result ? 'inspect' : 'playground');
+      }}
+      className={cn(
+        'row-hover group flex items-center border-b border-border/45 gap-x-3 gap-y-1.5 px-4 py-2 text-[12px] transition-colors',
+        result?.status === 'passed' && 'bg-status-active/[0.025]',
+        result?.status === 'failed' && 'bg-status-dead/[0.025]',
+      )}
+    >
+      {/* Col 1: Checkbox + Icon + Model ID (single clean line) */}
+      <div className="flex min-w-[200px] max-w-[310px] flex-[1.25] items-center gap-2.5">
+        <Checkbox
+          checked={checked}
+          onCheckedChange={() => onToggleModel(model.id)}
+          aria-label={t('lab.models.selectModelAria', {
+            model: model.id,
+          })}
+        />
+        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-border/55 bg-background/70">
+          <ModelFamilyIcon modelId={model.id} />
+        </span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => copyModelId(model.id)}
+            title={t('lab.models.clickToCopy')}
+            className="truncate rounded font-mono text-[12px] font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {model.id}
+          </button>
+          {isCopied && (
+            <Check className="h-3 w-3 shrink-0 text-status-active" />
+          )}
+          {isManual && (
+            <span className="shrink-0 rounded bg-primary/12 px-1 py-[1px] text-[9.5px] font-medium text-primary">
+              {t('lab.models.manualBadge')}
+            </span>
+          )}
+          {model.skipBatchByDefault && (
+            <span className="shrink-0 rounded bg-foreground/[0.06] px-1 py-0.5 text-[9.5px] font-medium text-muted-foreground">
+              {t('lab.models.skippedBatch')}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Col 2: Compact Vector Capability Icons (aligned column, zero wrapping) */}
+      <div className="flex w-[144px] shrink-0 items-center gap-1">
+        {badges.map((badge) => (
+          <CapabilityIconBadge key={badge.capability} badge={badge} />
+        ))}
+      </div>
+
+      {/* Col 3: Telemetry / Reply Preview / Error Diagnosis */}
+      <div className="min-w-0 flex-1">
+        {isRunning ? (
+          <div className="flex items-center gap-1.5 text-[11.5px] text-primary">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>{t('lab.models.probing')}</span>
+          </div>
+        ) : result ? (
+          result.status === 'passed' ? (
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-medium text-status-active">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t('lab.models.passed')}
+                </span>
+                <span className="tabular font-mono text-muted-foreground">
+                  TTFT {formatLatencyMs(result.ttftMs)}
+                </span>
+                <span className="tabular font-mono text-muted-foreground">
+                  {formatLatencyMs(result.totalMs)}
+                </span>
+                {result.tokensPerSec !== null && (
+                  <span className="tabular font-mono text-foreground/85">
+                    {result.tokensPerSec.toFixed(1)} tok/s
+                  </span>
+                )}
+                {result.modelMismatch && result.returnedModel && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-status-cooling/15 px-2 py-0.5 text-[10.5px] font-medium text-status-cooling">
+                    <AlertTriangle className="h-3 w-3" />
+                    {t('lab.models.returnedModelMismatch', {
+                      model: result.returnedModel,
+                    })}
+                  </span>
+                )}
+                {result.repetitionWarning && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-status-cooling/15 px-2 py-0.5 text-[10.5px] font-medium text-status-cooling">
+                    <Repeat2 className="h-3 w-3" />
+                    {t('lab.models.repetitionWarning')}
+                  </span>
+                )}
+              </div>
+              {result.replyPreview && (
+                <p className="truncate text-[11.5px] text-muted-foreground">
+                  {result.replyPreview}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-status-dead/12 px-2 py-0.5 text-[11px] font-medium text-status-dead">
+                    <XCircle className="h-3 w-3 shrink-0" />
+                    {result.httpStatus ? `${result.httpStatus} · ` : ''}
+                    {result.errorCategory
+                      ? t(errorCategoryLabelKey(result.errorCategory))
+                      : t('lab.models.failed')}
+                  </span>
+                </TooltipTrigger>
+                {result.errorDetail && (
+                  <TooltipContent
+                    side="bottom"
+                    className="max-w-sm break-words font-mono text-[11px]"
+                  >
+                    {result.errorDetail}
+                  </TooltipContent>
+                )}
+              </Tooltip>
+
+              {result.suggestedProtocol && (
+                <button
+                  type="button"
+                  disabled={runDisabled}
+                  onClick={() =>
+                    onRetryWithProtocol(model.id, result.suggestedProtocol!)
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/18 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ArrowRightLeft className="h-3 w-3" />
+                  {t('lab.models.retryWithProtocol', {
+                    protocol: t(
+                      protocolShortLabelKey(result.suggestedProtocol),
+                    ),
+                  })}
+                </button>
+              )}
+
+              {result.errorDetail && !result.suggestedProtocol && (
+                <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                  {result.errorDetail}
+                </span>
+              )}
+            </div>
+          )
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground/60">
+            <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
+            {t('lab.models.untested')}
+          </span>
+        )}
+      </div>
+
+      {/* Col 4: Quick actions */}
+      <div className="flex shrink-0 items-center gap-1 opacity-80 transition-opacity group-hover:opacity-100">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={isRunning || runDisabled}
+          onClick={() => onRunSingle(model.id)}
+          className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
+          title={t('lab.models.testOne')}
+        >
+          <Play className="h-3 w-3" />
+          <span>{t('lab.models.testOne')}</span>
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            onInspectModel(model.id, result ? 'inspect' : 'playground')
+          }
+          className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
+          title={t('lab.models.chatInspect')}
+        >
+          <MessageSquare className="h-3 w-3" />
+          <span>{t('lab.models.chatInspect')}</span>
+        </Button>
+        {isManual && (
+          <button
+            type="button"
+            onClick={() => onRemoveManualModel(model.id)}
+            aria-label={t('lab.models.removeManual')}
+            title={t('lab.models.removeManual')}
+            className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground/70 opacity-0 transition-all hover:bg-foreground/[0.08] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export function ModelList({
   models,
@@ -288,6 +532,56 @@ export function ModelList({
       })
       .catch(() => {});
   };
+
+  // Rows are memoized; give them one stable handler object that always calls
+  // the latest props, so parent re-renders (inline callbacks) and probe ticks
+  // only re-render the rows whose own data changed.
+  const latest = {
+    onToggleModel,
+    onRunSingle,
+    onRetryWithProtocol,
+    onInspectModel,
+    onRemoveManualModel,
+    copyModelId,
+  };
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
+  const rowHandlers = useMemo<ModelRowHandlers>(
+    () => ({
+      onToggleModel: (id) => latestRef.current.onToggleModel(id),
+      onRunSingle: (id) => latestRef.current.onRunSingle(id),
+      onRetryWithProtocol: (id, protocol) =>
+        latestRef.current.onRetryWithProtocol(id, protocol),
+      onInspectModel: (id, tab) => latestRef.current.onInspectModel(id, tab),
+      onRemoveManualModel: (id) => latestRef.current.onRemoveManualModel(id),
+      copyModelId: (id) => latestRef.current.copyModelId(id),
+    }),
+    [],
+  );
+
+  const scrollParentRef = useRef<HTMLDivElement>(null);
+  const rowVirtualizer = useVirtualizer({
+    count: filteredModels.length,
+    getScrollElement: () => scrollParentRef.current,
+    estimateSize: () => MODEL_ROW_ESTIMATE,
+    getItemKey: (index) => filteredModels[index]?.id ?? index,
+    overscan: 10,
+    initialRect: { width: 1000, height: 600 },
+  });
+  const virtualItems = rowVirtualizer.getVirtualItems();
+  // jsdom / first paint before the scroll element is measured: fall back to
+  // a bounded slice laid out at estimated offsets.
+  const renderedRows =
+    virtualItems.length > 0
+      ? virtualItems
+      : filteredModels.slice(0, 40).map((_, index) => ({
+          index,
+          start: index * MODEL_ROW_ESTIMATE,
+        }));
+  const totalSize =
+    virtualItems.length > 0
+      ? rowVirtualizer.getTotalSize()
+      : renderedRows.length * MODEL_ROW_ESTIMATE;
 
   const quickChips = QUICK_MODELS_BY_PROTOCOL[effectiveProtocol];
   const hasModels = models.length > 0;
@@ -580,8 +874,8 @@ export function ModelList({
         </>
       )}
 
-      {/* Body: Actionable Empty Manual Model Entry OR Model Rows */}
-      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/45">
+      {/* Body: Actionable Empty Manual Model Entry OR Model Rows (virtualized) */}
+      <div ref={scrollParentRef} className="min-h-0 flex-1 overflow-y-auto">
         {!hasModels ? (
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-6 py-10 text-center">
             <div className="w-full max-w-lg space-y-4">
@@ -710,224 +1004,43 @@ export function ModelList({
             )}
           </div>
         ) : (
-          filteredModels.map((model) => {
-            const res = results[model.id];
-            const isRunning = runningModels.has(model.id);
-            const checked = selectedModels.has(model.id);
-            const isManual = manualModelIds.has(model.id);
-            const badges = mergeCapabilityBadges(model, res);
-
-            return (
-              <div
-                key={model.id}
-                onDoubleClick={(e) => {
-                  if (
-                    e.target instanceof HTMLElement &&
-                    e.target.closest('button, input, [role="checkbox"]')
-                  ) {
-                    return;
-                  }
-                  onInspectModel(model.id, res ? 'inspect' : 'playground');
-                }}
-                className={cn(
-                  'row-hover group flex items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[12px] transition-colors',
-                  res?.status === 'passed' && 'bg-status-active/[0.025]',
-                  res?.status === 'failed' && 'bg-status-dead/[0.025]',
-                )}
-              >
-                {/* Col 1: Checkbox + Icon + Model ID (single clean line) */}
-                <div className="flex min-w-[200px] max-w-[310px] flex-[1.25] items-center gap-2.5">
-                  <Checkbox
-                    checked={checked}
-                    onCheckedChange={() => onToggleModel(model.id)}
-                    aria-label={t('lab.models.selectModelAria', {
-                      model: model.id,
-                    })}
+          <div
+            style={{
+              height: `${totalSize}px`,
+              position: 'relative',
+              width: '100%',
+            }}
+          >
+            {renderedRows.map((virtualRow) => {
+              const model = filteredModels[virtualRow.index];
+              if (!model) return null;
+              return (
+                <div
+                  key={model.id}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                >
+                  <ModelRow
+                    model={model}
+                    result={results[model.id]}
+                    isRunning={runningModels.has(model.id)}
+                    checked={selectedModels.has(model.id)}
+                    isManual={manualModelIds.has(model.id)}
+                    isCopied={copiedId === model.id}
+                    runDisabled={isProbing}
+                    handlers={rowHandlers}
                   />
-                  <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-border/55 bg-background/70">
-                    <ModelFamilyIcon modelId={model.id} />
-                  </span>
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => copyModelId(model.id)}
-                      title={t('lab.models.clickToCopy')}
-                      className="truncate rounded font-mono text-[12px] font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {model.id}
-                    </button>
-                    {copiedId === model.id && (
-                      <Check className="h-3 w-3 shrink-0 text-status-active" />
-                    )}
-                    {isManual && (
-                      <span className="shrink-0 rounded bg-primary/12 px-1 py-[1px] text-[9.5px] font-medium text-primary">
-                        {t('lab.models.manualBadge')}
-                      </span>
-                    )}
-                    {model.skipBatchByDefault && (
-                      <span className="shrink-0 rounded bg-foreground/[0.06] px-1 py-0.5 text-[9.5px] font-medium text-muted-foreground">
-                        {t('lab.models.skippedBatch')}
-                      </span>
-                    )}
-                  </div>
                 </div>
-
-                {/* Col 2: Compact Vector Capability Icons (aligned column, zero wrapping) */}
-                <div className="flex w-[144px] shrink-0 items-center gap-1">
-                  {badges.map((badge) => (
-                    <CapabilityIconBadge
-                      key={badge.capability}
-                      badge={badge}
-                    />
-                  ))}
-                </div>
-
-                {/* Col 3: Telemetry / Reply Preview / Error Diagnosis */}
-                <div className="min-w-0 flex-1">
-                  {isRunning ? (
-                    <div className="flex items-center gap-1.5 text-[11.5px] text-primary">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>{t('lab.models.probing')}</span>
-                    </div>
-                  ) : res ? (
-                    res.status === 'passed' ? (
-                      <div className="space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                          <span className="inline-flex items-center gap-1 font-medium text-status-active">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            {t('lab.models.passed')}
-                          </span>
-                          <span className="tabular font-mono text-muted-foreground">
-                            TTFT {formatLatencyMs(res.ttftMs)}
-                          </span>
-                          <span className="tabular font-mono text-muted-foreground">
-                            {formatLatencyMs(res.totalMs)}
-                          </span>
-                          {res.tokensPerSec !== null && (
-                            <span className="tabular font-mono text-foreground/85">
-                              {res.tokensPerSec.toFixed(1)} tok/s
-                            </span>
-                          )}
-                          {res.modelMismatch && res.returnedModel && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-status-cooling/15 px-2 py-0.5 text-[10.5px] font-medium text-status-cooling">
-                              <AlertTriangle className="h-3 w-3" />
-                              {t('lab.models.returnedModelMismatch', {
-                                model: res.returnedModel,
-                              })}
-                            </span>
-                          )}
-                          {res.repetitionWarning && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-status-cooling/15 px-2 py-0.5 text-[10.5px] font-medium text-status-cooling">
-                              <Repeat2 className="h-3 w-3" />
-                              {t('lab.models.repetitionWarning')}
-                            </span>
-                          )}
-                        </div>
-                        {res.replyPreview && (
-                          <p className="truncate text-[11.5px] text-muted-foreground">
-                            {res.replyPreview}
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex items-center gap-1 rounded-full bg-status-dead/12 px-2 py-0.5 text-[11px] font-medium text-status-dead">
-                              <XCircle className="h-3 w-3 shrink-0" />
-                              {res.httpStatus ? `${res.httpStatus} · ` : ''}
-                              {res.errorCategory
-                                ? t(errorCategoryLabelKey(res.errorCategory))
-                                : t('lab.models.failed')}
-                            </span>
-                          </TooltipTrigger>
-                          {res.errorDetail && (
-                            <TooltipContent
-                              side="bottom"
-                              className="max-w-sm break-words font-mono text-[11px]"
-                            >
-                              {res.errorDetail}
-                            </TooltipContent>
-                          )}
-                        </Tooltip>
-
-                        {res.suggestedProtocol && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onRetryWithProtocol(
-                                model.id,
-                                res.suggestedProtocol!,
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <ArrowRightLeft className="h-3 w-3" />
-                            {t('lab.models.retryWithProtocol', {
-                              protocol: t(
-                                protocolShortLabelKey(res.suggestedProtocol),
-                              ),
-                            })}
-                          </button>
-                        )}
-
-                        {res.errorDetail && !res.suggestedProtocol && (
-                          <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-                            {res.errorDetail}
-                          </span>
-                        )}
-                      </div>
-                    )
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground/60">
-                      <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
-                      {t('lab.models.untested')}
-                    </span>
-                  )}
-                </div>
-
-                {/* Col 4: Quick actions */}
-                <div className="flex shrink-0 items-center gap-1 opacity-80 transition-opacity group-hover:opacity-100">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={isRunning}
-                    onClick={() => onRunSingle(model.id)}
-                    className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
-                    title={t('lab.models.testOne')}
-                  >
-                    <Play className="h-3 w-3" />
-                    <span>{t('lab.models.testOne')}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      onInspectModel(model.id, res ? 'inspect' : 'playground')
-                    }
-                    className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
-                    title={t('lab.models.chatInspect')}
-                  >
-                    <MessageSquare className="h-3 w-3" />
-                    <span>{t('lab.models.chatInspect')}</span>
-                  </Button>
-                  {isManual && (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveManualModel(model.id)}
-                      aria-label={t('lab.models.removeManual')}
-                      title={t('lab.models.removeManual')}
-                      className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground/70 opacity-0 transition-all hover:bg-foreground/[0.08] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
     </div>

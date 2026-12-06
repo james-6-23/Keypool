@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { TableSkeleton } from '@/components/Skeleton';
+import { QueryErrorState } from '@/components/QueryErrorState';
 import {
   useOpenRouterModels,
   useSettings,
@@ -43,7 +44,7 @@ import {
   PROXY_API_KEY_RE,
 } from '@/lib/proxyApiKey';
 import type { Language, Settings } from '@/lib/ipc';
-import { useWorkbench } from '@/stores/workbenchStore';
+import { useWorkbenchActions } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
 
 type SettingsSection = 'connection' | 'routing' | 'health' | 'desktop';
@@ -127,6 +128,20 @@ export function SettingsScreen() {
   const { t } = useTranslation();
   const settingsQuery = useSettings();
 
+  if (settingsQuery.isError && !settingsQuery.data) {
+    return (
+      <div className="page-shell">
+        <div className="page-inner">
+          <QueryErrorState
+            error={settingsQuery.error}
+            onRetry={() => void settingsQuery.refetch()}
+            retrying={settingsQuery.isFetching}
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (settingsQuery.isLoading || !settingsQuery.data) {
     return (
       <div className="page-shell">
@@ -142,7 +157,7 @@ export function SettingsScreen() {
 
 function SettingsForm({ initial }: { initial: Settings }) {
   const { t, i18n } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbenchActions();
   const updater = useOptionalUpdater();
   const updateSettings = useUpdateSettings();
   const catalogue = useOpenRouterModels();

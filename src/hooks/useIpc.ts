@@ -37,10 +37,18 @@ export const queryKeys = {
 
 // --- server ----------------------------------------------------------------
 
-export function useServerStatus(): UseQueryResult<ServerStatus> {
+/**
+ * Pass a module-level `select` to subscribe to only the fields a component
+ * renders: `uptimeSecs` changes on every poll, and without a selector every
+ * caller re-renders with it.
+ */
+export function useServerStatus<T = ServerStatus>(
+  select?: (status: ServerStatus) => T,
+): UseQueryResult<T> {
   return useQuery({
     queryKey: queryKeys.serverStatus,
     queryFn: () => getIpc().serverStatus(),
+    select,
     // Live transitions arrive over `server:status`; 5s low-frequency poll
     // keeps uptime and next-refresh clocks reconciled without re-rendering the
     // whole shell every second.
@@ -65,10 +73,14 @@ export function useServerToggle(): UseMutationResult<
 
 // --- keys ------------------------------------------------------------------
 
-export function useKeys(): UseQueryResult<ApiKey[]> {
+/** `select` narrows the subscription, e.g. `useKeys(keys => keys.length)`. */
+export function useKeys<T = ApiKey[]>(
+  select?: (keys: ApiKey[]) => T,
+): UseQueryResult<T> {
   return useQuery({
     queryKey: queryKeys.keys,
     queryFn: () => getIpc().keysList(),
+    select,
   });
 }
 
@@ -175,6 +187,16 @@ export function useCopyKey(): UseMutationResult<void, Error, string> {
   });
 }
 
+/**
+ * One plaintext key for the eye toggle. A mutation, not a query, on purpose:
+ * the secret must never be cached by react-query or survive the component.
+ */
+export function useRevealKey(): UseMutationResult<string, Error, string> {
+  return useMutation({
+    mutationFn: (id: string) => getIpc().keysReveal({ id }),
+  });
+}
+
 export function useCopyKeys(): UseMutationResult<void, Error, string[]> {
   return useMutation({
     mutationFn: (ids: string[]) => getIpc().keysCopyBulk({ ids }),
@@ -183,10 +205,13 @@ export function useCopyKeys(): UseMutationResult<void, Error, string[]> {
 
 // --- settings --------------------------------------------------------------
 
-export function useSettings(): UseQueryResult<Settings> {
+export function useSettings<T = Settings>(
+  select?: (settings: Settings) => T,
+): UseQueryResult<T> {
   return useQuery({
     queryKey: queryKeys.settings,
     queryFn: () => getIpc().settingsGet(),
+    select,
   });
 }
 

@@ -26,7 +26,7 @@ const RANGES: ReadonlyArray<{
 
 export function UsageScreen() {
   const { t } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench('providerScope', 'usageRange');
   const keysQuery = useKeys();
 
   const [anchor, setAnchor] = useState(() => Date.now());

@@ -1,27 +1,21 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import type { ErrorKindFilter, KeyProvider } from '@/lib/ipc/types';
 import type { KeyListView, KeyProviderFilter } from '@/lib/keyListView';
 
 export type ScreenId =
-  | 'dashboard'
-  | 'keys'
-  | 'lab'
-  | 'logs'
-  | 'usage'
-  | 'settings';
+  'dashboard' | 'keys' | 'lab' | 'logs' | 'usage' | 'settings';
 export type UsageRangeId = '1h' | '24h' | '7d' | '30d';
 
 export type PendingLabAction =
-  | { kind: 'consumeClipboard' }
-  | { kind: 'pasteText'; text: string };
+  { kind: 'consumeClipboard' } | { kind: 'pasteText'; text: string };
 
 export interface LabSessionStatus {
   hasSession: boolean;
@@ -59,29 +53,54 @@ export interface UnsavedNavPrompt {
   onConfirm: () => void;
 }
 
-interface WorkbenchContextValue {
+/**
+ * Workbench UI state lives in a tiny external store rather than one big
+ * context value. A single context meant every keystroke in a filter box and
+ * every Endpoint Lab probe tick re-rendered every consumer (sidebar, TopBar,
+ * command palette, all screens). Consumers now subscribe to exactly the slice
+ * they read via `useWorkbench('screen', 'labStatus')` or
+ * `useWorkbenchSelector(s => s.labStatus.isProbing)`; actions are stable for
+ * the lifetime of the provider and never cause a re-render on their own.
+ */
+export interface WorkbenchState {
   screen: ScreenId;
-  navigate: (next: ScreenId) => void;
   providerScope: KeyProviderFilter;
-  setProviderScope: (next: KeyProviderFilter) => void;
 
   // Persistent per-screen filters (survive navigation)
   keysFilter: KeysFilterState;
-  setKeysFilter: React.Dispatch<React.SetStateAction<KeysFilterState>>;
   logsFilter: LogsFilterState;
-  setLogsFilter: React.Dispatch<React.SetStateAction<LogsFilterState>>;
   usageRange: UsageRangeId;
-  setUsageRange: (next: UsageRangeId) => void;
 
   // Inspector & overlays
   inspectedKeyId: string | null;
-  setInspectedKeyId: (id: string | null) => void;
   importDialogOpen: boolean;
   importDialogProvider: KeyProvider;
+  commandPaletteOpen: boolean;
+
+  // Endpoint Lab coordination (TopBar / Popover / CommandPalette -> Lab)
+  pendingLabAction: PendingLabAction | null;
+  labHistoryOpen: boolean;
+  labResetNonce: number;
+  labStatus: LabSessionStatus;
+
+  // Settings unsaved-changes guard
+  unsavedPrompt: UnsavedNavPrompt | null;
+}
+
+type SetStateAction<T> = T | ((prev: T) => T);
+type Dispatch<T> = (action: SetStateAction<T>) => void;
+
+export interface WorkbenchActions {
+  navigate: (next: ScreenId) => void;
+  setProviderScope: (next: KeyProviderFilter) => void;
+  setKeysFilter: Dispatch<KeysFilterState>;
+  setLogsFilter: Dispatch<LogsFilterState>;
+  setUsageRange: (next: UsageRangeId) => void;
+
+  setInspectedKeyId: (id: string | null) => void;
   openImportDialog: (provider?: KeyProvider) => void;
   closeImportDialog: () => void;
-  commandPaletteOpen: boolean;
-  setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setCommandPaletteOpen: Dispatch<boolean>;
 
   // Cross-screen drill-down helpers
   openKeysWithView: (view: KeyListView, provider?: KeyProviderFilter) => void;
@@ -90,22 +109,17 @@ interface WorkbenchContextValue {
   openLogsForModel: (model: string, provider?: KeyProviderFilter) => void;
   openLogsWithErrors: (errorKind?: ErrorKindFilter) => void;
 
-  // Endpoint Lab coordination (TopBar / Popover / CommandPalette -> Lab)
-  pendingLabAction: PendingLabAction | null;
   setPendingLabAction: (action: PendingLabAction | null) => void;
   openLabWithAction: (action: PendingLabAction) => void;
-  labHistoryOpen: boolean;
-  setLabHistoryOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  labResetNonce: number;
+  setLabHistoryOpen: Dispatch<boolean>;
   triggerLabReset: () => void;
-  labStatus: LabSessionStatus;
-  setLabStatus: React.Dispatch<React.SetStateAction<LabSessionStatus>>;
+  setLabStatus: Dispatch<LabSessionStatus>;
 
-  // Settings unsaved-changes guard
   registerDirtyGuard: (isDirtyFn: () => boolean) => () => void;
-  unsavedPrompt: UnsavedNavPrompt | null;
   dismissUnsavedPrompt: () => void;
 }
+
+export type WorkbenchContextValue = WorkbenchState & WorkbenchActions;
 
 const DEFAULT_KEYS_FILTER: KeysFilterState = {
   search: '',
@@ -124,256 +138,264 @@ const DEFAULT_LOGS_FILTER: LogsFilterState = {
   search: '',
 };
 
-const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
+const INITIAL_STATE: WorkbenchState = {
+  screen: 'dashboard',
+  providerScope: 'all',
+  keysFilter: DEFAULT_KEYS_FILTER,
+  logsFilter: DEFAULT_LOGS_FILTER,
+  usageRange: '24h',
+  inspectedKeyId: null,
+  importDialogOpen: false,
+  importDialogProvider: 'openRouter',
+  commandPaletteOpen: false,
+  pendingLabAction: null,
+  labHistoryOpen: false,
+  labResetNonce: 0,
+  labStatus: { hasSession: false, isProbing: false, progress: null },
+  unsavedPrompt: null,
+};
 
-export function WorkbenchProvider({ children }: { children: ReactNode }) {
-  const [screen, setScreen] = useState<ScreenId>('dashboard');
-  const [providerScope, setProviderScope] = useState<KeyProviderFilter>('all');
-  const [keysFilter, setKeysFilter] =
-    useState<KeysFilterState>(DEFAULT_KEYS_FILTER);
-  const [logsFilter, setLogsFilter] =
-    useState<LogsFilterState>(DEFAULT_LOGS_FILTER);
-  const [usageRange, setUsageRange] = useState<UsageRangeId>('24h');
+export interface WorkbenchStore {
+  getState: () => WorkbenchState;
+  subscribe: (listener: () => void) => () => void;
+  actions: WorkbenchActions;
+}
 
-  const [inspectedKeyId, setInspectedKeyId] = useState<string | null>(null);
-  const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [importDialogProvider, setImportDialogProvider] =
-    useState<KeyProvider>('openRouter');
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [pendingLabAction, setPendingLabAction] =
-    useState<PendingLabAction | null>(null);
-  const [labHistoryOpen, setLabHistoryOpen] = useState(false);
-  const [labResetNonce, setLabResetNonce] = useState(0);
-  const [labStatus, setLabStatus] = useState<LabSessionStatus>({
-    hasSession: false,
-    isProbing: false,
-    progress: null,
-  });
+function resolve<T>(action: SetStateAction<T>, prev: T): T {
+  return typeof action === 'function' ? (action as (p: T) => T)(prev) : action;
+}
 
-  const dirtyGuardRef = useRef<(() => boolean) | null>(null);
-  const [unsavedPrompt, setUnsavedPrompt] = useState<UnsavedNavPrompt | null>(
-    null,
-  );
+export function createWorkbenchStore(
+  initial: Partial<WorkbenchState> = {},
+): WorkbenchStore {
+  let state: WorkbenchState = { ...INITIAL_STATE, ...initial };
+  const listeners = new Set<() => void>();
+  let dirtyGuard: (() => boolean) | null = null;
 
-  const registerDirtyGuard = useCallback((isDirtyFn: () => boolean) => {
-    dirtyGuardRef.current = isDirtyFn;
+  const getState = () => state;
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
     return () => {
-      if (dirtyGuardRef.current === isDirtyFn) {
-        dirtyGuardRef.current = null;
-      }
+      listeners.delete(listener);
     };
-  }, []);
+  };
+  const setState = (patch: Partial<WorkbenchState>) => {
+    let changed = false;
+    for (const key of Object.keys(patch) as Array<keyof WorkbenchState>) {
+      if (!Object.is(state[key], patch[key])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    state = { ...state, ...patch };
+    for (const listener of listeners) listener();
+  };
+  const dispatcher =
+    <K extends keyof WorkbenchState>(key: K): Dispatch<WorkbenchState[K]> =>
+    (action) => {
+      setState({
+        [key]: resolve(action, state[key]),
+      } as Partial<WorkbenchState>);
+    };
 
-  const navigateWithGuard = useCallback(
-    (next: ScreenId, afterNavigate?: () => void) => {
-      if (next !== screen && dirtyGuardRef.current?.()) {
-        setUnsavedPrompt({
+  const navigateWithGuard = (next: ScreenId, afterNavigate?: () => void) => {
+    if (next !== state.screen && dirtyGuard?.()) {
+      setState({
+        unsavedPrompt: {
           target: next,
           onConfirm: () => {
-            dirtyGuardRef.current = null;
-            setUnsavedPrompt(null);
-            setScreen(next);
+            dirtyGuard = null;
+            setState({ unsavedPrompt: null, screen: next });
             afterNavigate?.();
           },
-        });
-        return;
-      }
-      setScreen(next);
-      afterNavigate?.();
+        },
+      });
+      return;
+    }
+    setState({ screen: next });
+    afterNavigate?.();
+  };
+
+  const actions: WorkbenchActions = {
+    navigate: (next) => navigateWithGuard(next),
+    setProviderScope: (providerScope) => setState({ providerScope }),
+    setKeysFilter: dispatcher('keysFilter'),
+    setLogsFilter: dispatcher('logsFilter'),
+    setUsageRange: (usageRange) => setState({ usageRange }),
+    setInspectedKeyId: (inspectedKeyId) => setState({ inspectedKeyId }),
+    openImportDialog: (provider) => {
+      const importDialogProvider: KeyProvider =
+        provider ??
+        (state.providerScope === 'deepSeek' ? 'deepSeek' : 'openRouter');
+      setState({ importDialogProvider, importDialogOpen: true });
     },
-    [screen],
-  );
-
-  const navigate = useCallback(
-    (next: ScreenId) => {
-      navigateWithGuard(next);
-    },
-    [navigateWithGuard],
-  );
-
-  const openImportDialog = useCallback(
-    (provider?: KeyProvider) => {
-      const targetProvider: KeyProvider =
-        provider ?? (providerScope === 'deepSeek' ? 'deepSeek' : 'openRouter');
-      setImportDialogProvider(targetProvider);
-      setImportDialogOpen(true);
-    },
-    [providerScope],
-  );
-
-  const closeImportDialog = useCallback(() => {
-    setImportDialogOpen(false);
-  }, []);
-
-  const openKeysWithView = useCallback(
-    (view: KeyListView, provider?: KeyProviderFilter) => {
+    closeImportDialog: () => setState({ importDialogOpen: false }),
+    setCommandPaletteOpen: dispatcher('commandPaletteOpen'),
+    openKeysWithView: (view, provider) => {
       navigateWithGuard('keys', () => {
         if (provider !== undefined) {
-          setProviderScope(provider);
+          setState({ providerScope: provider });
         } else if (
           view === 'claudeAvailable' ||
           view === 'claudeRoutable' ||
           view === 'claudeNeedsCheck'
         ) {
-          setProviderScope('openRouter');
+          setState({ providerScope: 'openRouter' });
         }
-        setKeysFilter((prev) => ({ ...prev, view }));
+        setState({ keysFilter: { ...state.keysFilter, view } });
       });
     },
-    [navigateWithGuard],
-  );
-
-  const openKeyInspector = useCallback(
-    (keyId: string, provider?: KeyProvider) => {
+    openKeyInspector: (keyId, provider) => {
       navigateWithGuard('keys', () => {
         if (
           provider !== undefined &&
-          providerScope !== 'all' &&
-          providerScope !== provider
+          state.providerScope !== 'all' &&
+          state.providerScope !== provider
         ) {
-          setProviderScope(provider);
+          setState({ providerScope: provider });
         }
-        setInspectedKeyId(keyId);
+        setState({ inspectedKeyId: keyId });
       });
     },
-    [navigateWithGuard, providerScope],
-  );
-
-  const openLogsForKey = useCallback(
-    (keyId: string, provider?: KeyProvider) => {
+    openLogsForKey: (keyId, provider) => {
       navigateWithGuard('logs', () => {
-        if (provider !== undefined) setProviderScope(provider);
-        setLogsFilter({
-          ...DEFAULT_LOGS_FILTER,
-          keyId,
+        if (provider !== undefined) setState({ providerScope: provider });
+        setState({ logsFilter: { ...DEFAULT_LOGS_FILTER, keyId } });
+      });
+    },
+    openLogsForModel: (model, provider) => {
+      navigateWithGuard('logs', () => {
+        if (provider !== undefined) setState({ providerScope: provider });
+        setState({ logsFilter: { ...DEFAULT_LOGS_FILTER, model } });
+      });
+    },
+    openLogsWithErrors: (errorKind) => {
+      navigateWithGuard('logs', () => {
+        setState({
+          logsFilter: {
+            ...DEFAULT_LOGS_FILTER,
+            errorKind: errorKind ?? 'all',
+            onlyErrors: errorKind === undefined,
+          },
         });
       });
     },
-    [navigateWithGuard],
-  );
-
-  const openLogsForModel = useCallback(
-    (model: string, provider?: KeyProviderFilter) => {
-      navigateWithGuard('logs', () => {
-        if (provider !== undefined) setProviderScope(provider);
-        setLogsFilter({
-          ...DEFAULT_LOGS_FILTER,
-          model,
-        });
-      });
-    },
-    [navigateWithGuard],
-  );
-
-  const openLogsWithErrors = useCallback(
-    (errorKind?: ErrorKindFilter) => {
-      navigateWithGuard('logs', () => {
-        setLogsFilter({
-          ...DEFAULT_LOGS_FILTER,
-          errorKind: errorKind ?? 'all',
-          onlyErrors: errorKind === undefined,
-        });
-      });
-    },
-    [navigateWithGuard],
-  );
-
-  const dismissUnsavedPrompt = useCallback(() => {
-    setUnsavedPrompt(null);
-  }, []);
-
-  const openLabWithAction = useCallback(
-    (action: PendingLabAction) => {
+    setPendingLabAction: (pendingLabAction) => setState({ pendingLabAction }),
+    openLabWithAction: (action) => {
       navigateWithGuard('lab', () => {
-        setPendingLabAction(action);
+        setState({ pendingLabAction: action });
       });
     },
-    [navigateWithGuard],
-  );
+    setLabHistoryOpen: dispatcher('labHistoryOpen'),
+    triggerLabReset: () => setState({ labResetNonce: state.labResetNonce + 1 }),
+    setLabStatus: dispatcher('labStatus'),
+    registerDirtyGuard: (isDirtyFn) => {
+      dirtyGuard = isDirtyFn;
+      return () => {
+        if (dirtyGuard === isDirtyFn) dirtyGuard = null;
+      };
+    },
+    dismissUnsavedPrompt: () => setState({ unsavedPrompt: null }),
+  };
 
-  const triggerLabReset = useCallback(() => {
-    setLabResetNonce((n) => n + 1);
-  }, []);
+  return { getState, subscribe, actions };
+}
 
-  const value = useMemo<WorkbenchContextValue>(
-    () => ({
-      screen,
-      navigate,
-      providerScope,
-      setProviderScope,
-      keysFilter,
-      setKeysFilter,
-      logsFilter,
-      setLogsFilter,
-      usageRange,
-      setUsageRange,
-      inspectedKeyId,
-      setInspectedKeyId,
-      importDialogOpen,
-      importDialogProvider,
-      openImportDialog,
-      closeImportDialog,
-      commandPaletteOpen,
-      setCommandPaletteOpen,
-      openKeysWithView,
-      openKeyInspector,
-      openLogsForKey,
-      openLogsForModel,
-      openLogsWithErrors,
-      pendingLabAction,
-      setPendingLabAction,
-      openLabWithAction,
-      labHistoryOpen,
-      setLabHistoryOpen,
-      labResetNonce,
-      triggerLabReset,
-      labStatus,
-      setLabStatus,
-      registerDirtyGuard,
-      unsavedPrompt,
-      dismissUnsavedPrompt,
-    }),
-    [
-      screen,
-      navigate,
-      providerScope,
-      keysFilter,
-      logsFilter,
-      usageRange,
-      inspectedKeyId,
-      importDialogOpen,
-      importDialogProvider,
-      openImportDialog,
-      closeImportDialog,
-      commandPaletteOpen,
-      openKeysWithView,
-      openKeyInspector,
-      openLogsForKey,
-      openLogsForModel,
-      openLogsWithErrors,
-      pendingLabAction,
-      openLabWithAction,
-      labHistoryOpen,
-      labResetNonce,
-      triggerLabReset,
-      labStatus,
-      registerDirtyGuard,
-      unsavedPrompt,
-      dismissUnsavedPrompt,
-    ],
-  );
+const WorkbenchContext = createContext<WorkbenchStore | null>(null);
 
+export function WorkbenchProvider({
+  children,
+  store: externalStore,
+}: {
+  children: ReactNode;
+  /** Optional pre-built store, for tests. */
+  store?: WorkbenchStore;
+}) {
+  const [store] = useState(() => externalStore ?? createWorkbenchStore());
   return (
-    <WorkbenchContext.Provider value={value}>
+    <WorkbenchContext.Provider value={store}>
       {children}
     </WorkbenchContext.Provider>
   );
 }
 
-export function useWorkbench(): WorkbenchContextValue {
-  const ctx = useContext(WorkbenchContext);
-  if (!ctx) {
+function useWorkbenchStore(): WorkbenchStore {
+  const store = useContext(WorkbenchContext);
+  if (!store) {
     throw new Error('useWorkbench must be used inside WorkbenchProvider');
   }
-  return ctx;
+  return store;
+}
+
+/** Stable action callbacks. Never re-renders the caller. */
+export function useWorkbenchActions(): WorkbenchActions {
+  return useWorkbenchStore().actions;
+}
+
+/**
+ * Subscribe to a derived slice of workbench state. The caller re-renders only
+ * when `isEqual(previous, next)` is false (default `Object.is`), so selectors
+ * may safely build new objects as long as they pass a structural comparator.
+ */
+export function useWorkbenchSelector<T>(
+  selector: (state: WorkbenchState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const store = useWorkbenchStore();
+  const lastRef = useRef<{ value: T } | null>(null);
+  const getSnapshot = () => {
+    const next = selector(store.getState());
+    const last = lastRef.current;
+    if (last !== null && isEqual(last.value, next)) return last.value;
+    lastRef.current = { value: next };
+    return next;
+  };
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+function shallowEqualPick(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.is(a[key], b[key]));
+}
+
+/**
+ * Stable actions plus the named state fields.
+ *
+ *   const wb = useWorkbench('screen', 'labStatus');
+ *   wb.navigate('keys');   // actions are always present
+ *   wb.screen;             // only the picked fields are present
+ *
+ * With no arguments every field is subscribed to (the legacy behaviour) —
+ * prefer naming the fields so unrelated updates do not re-render the caller.
+ */
+export function useWorkbench(): WorkbenchContextValue;
+export function useWorkbench<K extends keyof WorkbenchState>(
+  ...keys: K[]
+): WorkbenchActions & Pick<WorkbenchState, K>;
+export function useWorkbench<K extends keyof WorkbenchState>(
+  ...keys: K[]
+): WorkbenchActions & Pick<WorkbenchState, K> {
+  const store = useWorkbenchStore();
+  const picked = useWorkbenchSelector(
+    (state) => {
+      if (keys.length === 0) return state as Pick<WorkbenchState, K>;
+      const out = {} as Pick<WorkbenchState, K>;
+      for (const key of keys) out[key] = state[key];
+      return out;
+    },
+    (a, b) =>
+      shallowEqualPick(
+        a as unknown as Record<string, unknown>,
+        b as unknown as Record<string, unknown>,
+      ),
+  );
+  return useMemo(
+    () => ({ ...store.actions, ...picked }),
+    [store.actions, picked],
+  );
 }

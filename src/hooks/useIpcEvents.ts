@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { getIpc } from '@/lib/ipc';
 import type {
   ApiKey,
   KeyImportProgress,
@@ -10,6 +9,7 @@ import type {
   Settings,
 } from '@/lib/ipc';
 import { queryKeys } from './useIpc';
+import { useTauriEvent } from './useTauriEvent';
 
 /**
  * Tracks the count-only event stream emitted while newly imported keys receive
@@ -19,30 +19,121 @@ import { queryKeys } from './useIpc';
 export function useKeyImportProgress(): KeyImportProgress | null {
   const [progress, setProgress] = useState<KeyImportProgress | null>(null);
 
-  useEffect(() => {
-    const ipc = getIpc();
-    let unlisten: (() => void) | null = null;
-    let cancelled = false;
-
-    void ipc
-      .listen('keys:import-progress', (next) => {
-        setProgress((current) => {
-          if (next.phase !== 'complete') return next;
-          return current?.runId === next.runId ? null : current;
-        });
-      })
-      .then((un) => {
-        if (cancelled) un();
-        else unlisten = un;
-      });
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, []);
+  useTauriEvent('keys:import-progress', (next) => {
+    setProgress((current) => {
+      if (next.phase !== 'complete') return next;
+      return current?.runId === next.runId ? null : current;
+    });
+  });
 
   return progress;
+}
+
+/** How long a deleted id is remembered so a late `key:updated` can't revive it. */
+const DELETED_ID_TTL_MS = 60_000;
+/** Upper bound on how long a coalesced `key:updated` batch may wait. */
+const KEY_FLUSH_FALLBACK_MS = 100;
+
+/**
+ * Coalesces `key:updated` events into one cache write per frame.
+ *
+ * A bulk probe or credit refresh emits one event per key; folding each one
+ * into the query cache individually is O(n) per event and re-renders every
+ * `useKeys()` consumer n times. The batcher keeps the latest payload per id in
+ * a Map and flushes once per animation frame (with a timer fallback, since
+ * rAF is paused while the window is hidden).
+ *
+ * It also remembers recently deleted ids: the backend can emit a `key:updated`
+ * for a key that finished probing after the user deleted it, and that event
+ * must not re-append the key to the list.
+ */
+export function createKeyUpdateBatcher(
+  apply: (
+    updater: (prev: ApiKey[] | undefined) => ApiKey[] | undefined,
+  ) => void,
+  now: () => number = Date.now,
+) {
+  const pending = new Map<string, ApiKey>();
+  const deletedAt = new Map<string, number>();
+  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelScheduled = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    if (timerId !== null) clearTimeout(timerId);
+    rafId = null;
+    timerId = null;
+  };
+
+  const isTombstoned = (id: string) => {
+    const at = deletedAt.get(id);
+    if (at === undefined) return false;
+    if (now() - at < DELETED_ID_TTL_MS) return true;
+    deletedAt.delete(id);
+    return false;
+  };
+
+  const pruneDeleted = () => {
+    const cutoff = now() - DELETED_ID_TTL_MS;
+    for (const [id, at] of deletedAt) {
+      if (at < cutoff) deletedAt.delete(id);
+    }
+  };
+
+  const flush = () => {
+    cancelScheduled();
+    if (pending.size === 0) return;
+    const updates = new Map(pending);
+    pending.clear();
+    pruneDeleted();
+    apply((prev) => {
+      if (!prev) return prev;
+      let touched = false;
+      const next = prev.map((key) => {
+        const update = updates.get(key.id);
+        if (update === undefined) return key;
+        updates.delete(key.id);
+        touched = true;
+        return update;
+      });
+      for (const [id, key] of updates) {
+        if (isTombstoned(id)) continue;
+        next.push(key);
+        touched = true;
+      }
+      return touched ? next : prev;
+    });
+  };
+
+  const schedule = () => {
+    if (rafId !== null || timerId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(flush);
+    }
+    timerId = setTimeout(flush, KEY_FLUSH_FALLBACK_MS);
+  };
+
+  return {
+    update(key: ApiKey) {
+      if (isTombstoned(key.id)) return;
+      pending.set(key.id, key);
+      schedule();
+    },
+    deleted(ids: readonly string[]) {
+      const at = now();
+      for (const id of ids) {
+        deletedAt.set(id, at);
+        pending.delete(id);
+      }
+    },
+    flush,
+    dispose() {
+      cancelScheduled();
+      pending.clear();
+    },
+  };
 }
 
 /**
@@ -56,70 +147,54 @@ export function useKeyImportProgress(): KeyImportProgress | null {
  */
 export function useIpcEventBridge(): void {
   const qc = useQueryClient();
+  const [batcher] = useState(() =>
+    createKeyUpdateBatcher((updater) =>
+      qc.setQueryData<ApiKey[]>(queryKeys.keys, updater),
+    ),
+  );
+  const usageTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const ipc = getIpc();
-    const unlisteners: Array<() => void> = [];
-    let cancelled = false;
+  useEffect(
+    () => () => {
+      batcher.dispose();
+      if (usageTimerRef.current !== null) {
+        window.clearTimeout(usageTimerRef.current);
+        usageTimerRef.current = null;
+      }
+    },
+    [batcher],
+  );
 
-    const register = (p: Promise<() => void>) => {
-      void p.then((un) => {
-        if (cancelled) un();
-        else unlisteners.push(un);
-      });
-    };
+  useTauriEvent('server:status', (status: ServerStatus) => {
+    qc.setQueryData(queryKeys.serverStatus, status);
+  });
 
-    register(
-      ipc.listen('server:status', (status: ServerStatus) => {
-        qc.setQueryData(queryKeys.serverStatus, status);
-      }),
+  useTauriEvent('key:updated', (key: ApiKey) => {
+    batcher.update(key);
+  });
+
+  useTauriEvent('keys:deleted', ({ ids }) => {
+    if (ids.length === 0) return;
+    // Land any queued updates for surviving keys first, then drop the ids.
+    batcher.deleted(ids);
+    batcher.flush();
+    const removed = new Set(ids);
+    qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
+      prev ? prev.filter((k) => !removed.has(k.id)) : prev,
     );
+  });
 
-    register(
-      ipc.listen('key:updated', (key: ApiKey) => {
-        qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) => {
-          if (!prev) return prev;
-          const exists = prev.some((k) => k.id === key.id);
-          return exists
-            ? prev.map((k) => (k.id === key.id ? key : k))
-            : [...prev, key];
-        });
-      }),
-    );
+  useTauriEvent('request:done', () => {
+    if (usageTimerRef.current !== null) return;
+    usageTimerRef.current = window.setTimeout(() => {
+      usageTimerRef.current = null;
+      void qc.invalidateQueries({ queryKey: ['usage'] });
+    }, 2000);
+  });
 
-    register(
-      ipc.listen('keys:deleted', ({ ids }) => {
-        if (ids.length === 0) return;
-        const removed = new Set(ids);
-        qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>
-          prev ? prev.filter((k) => !removed.has(k.id)) : prev,
-        );
-      }),
-    );
-
-    let usageTimer: number | null = null;
-    register(
-      ipc.listen('request:done', () => {
-        if (usageTimer !== null) return;
-        usageTimer = window.setTimeout(() => {
-          usageTimer = null;
-          void qc.invalidateQueries({ queryKey: ['usage'] });
-        }, 2000);
-      }),
-    );
-
-    register(
-      ipc.listen('settings:updated', (settings: Settings) => {
-        qc.setQueryData(queryKeys.settings, settings);
-      }),
-    );
-
-    return () => {
-      cancelled = true;
-      if (usageTimer !== null) window.clearTimeout(usageTimer);
-      for (const un of unlisteners) un();
-    };
-  }, [qc]);
+  useTauriEvent('settings:updated', (settings: Settings) => {
+    qc.setQueryData(queryKeys.settings, settings);
+  });
 }
 
 /**
@@ -150,51 +225,29 @@ export type LiveRequest =
 export function useRecentRequests(capacity = 40): LiveRequest[] {
   const [recent, setRecent] = useState<LiveRequest[]>([]);
 
-  useEffect(() => {
-    const ipc = getIpc();
-    const unlisteners: Array<() => void> = [];
-    let cancelled = false;
-
-    const register = (p: Promise<() => void>) => {
-      void p.then((un) => {
-        if (cancelled) un();
-        else unlisteners.push(un);
-      });
-    };
-
-    register(
-      ipc.listen('request:started', (started: RequestStarted) => {
-        setRecent((prev) =>
-          [
-            { state: 'inFlight' as const, id: started.id, started },
-            ...prev.filter((r) => r.id !== started.id),
-          ].slice(0, capacity),
-        );
-      }),
+  useTauriEvent('request:started', (started: RequestStarted) => {
+    setRecent((prev) =>
+      [
+        { state: 'inFlight' as const, id: started.id, started },
+        ...prev.filter((r) => r.id !== started.id),
+      ].slice(0, capacity),
     );
+  });
 
-    register(
-      ipc.listen('request:done', (log: RequestLog) => {
-        setRecent((prev) => {
-          const index = prev.findIndex((r) => r.id === log.id);
-          const completed = { state: 'done' as const, id: log.id, log };
-          if (index === -1) {
-            // No paired `started` — a proxy-origin failure. Insert it as an
-            // already-complete row rather than dropping it on the floor.
-            return [completed, ...prev].slice(0, capacity);
-          }
-          const next = [...prev];
-          next[index] = completed;
-          return next;
-        });
-      }),
-    );
-
-    return () => {
-      cancelled = true;
-      for (const un of unlisteners) un();
-    };
-  }, [capacity]);
+  useTauriEvent('request:done', (log: RequestLog) => {
+    setRecent((prev) => {
+      const index = prev.findIndex((r) => r.id === log.id);
+      const completed = { state: 'done' as const, id: log.id, log };
+      if (index === -1) {
+        // No paired `started` — a proxy-origin failure. Insert it as an
+        // already-complete row rather than dropping it on the floor.
+        return [completed, ...prev].slice(0, capacity);
+      }
+      const next = [...prev];
+      next[index] = completed;
+      return next;
+    });
+  });
 
   return recent;
 }
@@ -212,25 +265,9 @@ export function useNewRequestCount(resetToken: unknown): number {
     setCount(0);
   }, [resetToken]);
 
-  useEffect(() => {
-    const ipc = getIpc();
-    let unlisten: (() => void) | null = null;
-    let cancelled = false;
-
-    void ipc
-      .listen('request:done', () => {
-        setCount((c) => c + 1);
-      })
-      .then((un) => {
-        if (cancelled) un();
-        else unlisten = un;
-      });
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, []);
+  useTauriEvent('request:done', () => {
+    setCount((c) => c + 1);
+  });
 
   return count;
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAddKeys } from '@/hooks/useIpc';
+import { useTauriEvent } from '@/hooks/useTauriEvent';
 import { getIpc } from '@/lib/ipc';
 import type {
   CapabilityBadge,
@@ -57,6 +58,13 @@ function isEditableElement(target: EventTarget | null): boolean {
     tag === 'SELECT' ||
     target.isContentEditable
   );
+}
+
+/** Matches the backend's accepted client run-id shape: `[A-Za-z0-9-]{1,64}`. */
+export function newProbeRunId(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 function currentLanguage(lng: string): Language {
@@ -143,7 +151,11 @@ export interface EndpointLabScreenProps {
 
 export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const { t, i18n } = useTranslation();
-  const wb = useWorkbench();
+  const wb = useWorkbench(
+    'labHistoryOpen',
+    'labResetNonce',
+    'pendingLabAction',
+  );
   const addKeys = useAddKeys();
   const lang = currentLanguage(i18n.language);
 
@@ -207,7 +219,14 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const [history, setHistory] = useState<ProbeRunSummary[]>([]);
   const [savingPreset, setSavingPreset] = useState(false);
 
+  // The run whose progress events we accept. Set synchronously, before the
+  // probe command is invoked, from a client-generated id — so the very first
+  // progress event is already filtered, and a run can be cancelled before
+  // the command returns. `null` means no run is in flight.
   const activeRunIdRef = useRef<string | null>(null);
+  // Monotonic token for runDetect: only the latest request may apply its
+  // result or clear `detecting`.
+  const detectSeqRef = useRef(0);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const lastResetNonceRef = useRef(wb.labResetNonce);
 
@@ -246,10 +265,19 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       ]);
       setPresets(presetList);
       setHistory(historyList);
-    } catch {
-      /* ignore transient fetch failures */
+    } catch (err) {
+      toast.error(t('lab.toast.savedListsFailed'), {
+        id: 'lab-saved-lists-failed',
+        description: err instanceof Error ? err.message : String(err),
+        action: {
+          label: t('common.retry'),
+          onClick: () => void refreshSavedListsRef.current(),
+        },
+      });
     }
-  }, []);
+  }, [t]);
+  const refreshSavedListsRef = useRef(refreshSavedLists);
+  refreshSavedListsRef.current = refreshSavedLists;
 
   const refreshClipboardPeek = useCallback(async () => {
     try {
@@ -277,63 +305,67 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     return () => window.removeEventListener('focus', onFocus);
   }, [isActive, refreshClipboardPeek]);
 
-  // Subscribe to streaming probe progress events
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    void getIpc()
-      .listen('tester:probe-progress', (ev) => {
-        if (
-          activeRunIdRef.current !== null &&
-          ev.runId !== activeRunIdRef.current
-        ) {
-          return;
-        }
-        if (activeRunIdRef.current === null) {
-          activeRunIdRef.current = ev.runId;
-          setActiveRunId(ev.runId);
-        }
-        setProbeProgress({ completed: ev.completed, total: ev.total });
-        if (ev.phase === 'running') {
-          setRunningModels((prev) => {
-            const next = new Set(prev);
-            next.add(ev.modelId);
-            return next;
-          });
-        } else {
-          setRunningModels((prev) => {
-            const next = new Set(prev);
-            next.delete(ev.modelId);
-            return next;
-          });
-          if (ev.result) {
-            const res = ev.result;
-            setResults((prev) => ({ ...prev, [res.modelId]: res }));
-            setTestedOrder((prev) =>
-              prev.includes(res.modelId) ? prev : [...prev, res.modelId],
-            );
-          }
-        }
-      })
-      .then((un) => {
-        if (cancelled) un();
-        else unlisten = un;
+  // Subscribe to streaming probe progress events. Strictly filtered by the
+  // active run id: events from a cancelled/superseded run (or any run this
+  // screen did not start) are dropped.
+  useTauriEvent('tester:probe-progress', (ev) => {
+    if (
+      activeRunIdRef.current === null ||
+      ev.runId !== activeRunIdRef.current
+    ) {
+      return;
+    }
+    setProbeProgress({ completed: ev.completed, total: ev.total });
+    if (ev.phase === 'running') {
+      setRunningModels((prev) => {
+        if (prev.has(ev.modelId)) return prev;
+        const next = new Set(prev);
+        next.add(ev.modelId);
+        return next;
       });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
+    } else {
+      setRunningModels((prev) => {
+        if (!prev.has(ev.modelId)) return prev;
+        const next = new Set(prev);
+        next.delete(ev.modelId);
+        return next;
+      });
+      if (ev.result) {
+        const res = ev.result;
+        setResults((prev) => ({ ...prev, [res.modelId]: res }));
+        setTestedOrder((prev) =>
+          prev.includes(res.modelId) ? prev : [...prev, res.modelId],
+        );
+      }
+    }
+  });
+
+  /**
+   * Abandon the in-flight probe run (if any): ask the backend to stop it and
+   * immediately stop accepting its progress events and final results.
+   */
+  const cancelActiveRun = useCallback(() => {
+    const runId = activeRunIdRef.current;
+    if (runId === null) return;
+    activeRunIdRef.current = null;
+    void getIpc()
+      .testerCancelProbe({ runId })
+      .catch(() => {
+        /* already finished */
+      });
+    setActiveRunId(null);
+    setRunningModels(new Set());
+    setProbeProgress(null);
   }, []);
 
   // Reset session when TopBar "New Session" is clicked
   useEffect(() => {
     if (wb.labResetNonce === lastResetNonceRef.current) return;
     lastResetNonceRef.current = wb.labResetNonce;
-    if (activeRunIdRef.current) {
-      void getIpc().testerCancelProbe({ runId: activeRunIdRef.current });
-      activeRunIdRef.current = null;
-    }
-    setActiveRunId(null);
+    cancelActiveRun();
+    // Invalidate any in-flight detect so it cannot repopulate the session.
+    detectSeqRef.current += 1;
+    setDetecting(false);
     setBaseUrl('');
     setRawUrlMode(false);
     setApiKeys([]);
@@ -353,7 +385,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setRunningModels(new Set());
     setProbeProgress(null);
     setInspectedModelId(null);
-  }, [wb.labResetNonce]);
+  }, [wb.labResetNonce, cancelActiveRun]);
 
   const runProbeForModels = useCallback(
     async (
@@ -368,6 +400,10 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       },
     ) => {
       if (modelIds.length === 0) return;
+      // One run at a time: every run-starting control is disabled while
+      // probing, and this ref check also blocks a second click that lands
+      // before React has re-rendered.
+      if (activeRunIdRef.current !== null) return;
       const targetUrl = (overrides?.baseUrl ?? baseUrl).trim();
       if (!targetUrl) return;
       const targetRaw = overrides?.rawUrlMode ?? rawUrlMode;
@@ -378,12 +414,15 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       const targetVendor =
         overrides?.vendorHint !== undefined ? overrides.vendorHint : vendorHint;
 
-      activeRunIdRef.current = null;
+      const runId = newProbeRunId();
+      activeRunIdRef.current = runId;
+      setActiveRunId(runId);
       setProbeProgress({ completed: 0, total: modelIds.length });
       setRunningModels(new Set(modelIds));
 
       try {
         const out = await getIpc().testerProbeModels({
+          runId,
           baseUrl: targetUrl,
           rawUrlMode: targetRaw,
           auth: targetAuth,
@@ -401,6 +440,12 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           vendorHint: targetVendor,
           saveHistory: true,
         });
+        // Cancelled by a new detect / session reset: the results belong to
+        // a session the user has already left. History still refreshes.
+        if (activeRunIdRef.current !== runId) {
+          if (out.historyId) void refreshSavedLists();
+          return;
+        }
         const merged: Record<string, ProbeModelResult> = {};
         for (const r of out.results) {
           merged[r.modelId] = r;
@@ -417,12 +462,17 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           void refreshSavedLists();
         }
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (activeRunIdRef.current === runId) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        activeRunIdRef.current = null;
-        setActiveRunId(null);
-        setRunningModels(new Set());
-        setProbeProgress(null);
+        // Only tear down state that still belongs to this run.
+        if (activeRunIdRef.current === runId) {
+          activeRunIdRef.current = null;
+          setActiveRunId(null);
+          setRunningModels(new Set());
+          setProbeProgress(null);
+        }
       }
     },
     [
@@ -454,6 +504,9 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     }) => {
       const trimmedUrl = opts.baseUrl.trim();
       if (!trimmedUrl) return;
+      const seq = ++detectSeqRef.current;
+      // A new endpoint invalidates any probe still running against the old one.
+      cancelActiveRun();
       setDetecting(true);
       setManualModels([]);
       setResults({});
@@ -467,6 +520,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           vendorHint: opts.vendorHint,
           candidateModels: opts.candidateModels,
         });
+        if (seq !== detectSeqRef.current) return;
         setDetected(res);
         setBaseUrl(res.normalizedBaseUrl);
         setRawUrlMode(res.rawUrlMode);
@@ -489,12 +543,14 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           });
         }
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (seq === detectSeqRef.current) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setDetecting(false);
+        if (seq === detectSeqRef.current) setDetecting(false);
       }
     },
-    [runProbeForModels],
+    [cancelActiveRun, runProbeForModels],
   );
 
   const applyParsedInput = useCallback(
@@ -677,11 +733,16 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const handleCancelProbe = () => {
     const runId = activeRunIdRef.current ?? activeRunId;
     if (runId) {
-      void getIpc().testerCancelProbe({ runId });
+      void getIpc()
+        .testerCancelProbe({ runId })
+        .catch(() => {
+          /* already finished */
+        });
     }
   };
 
   const handleRetryWithProtocol = (modelId: string, nextProto: ProtocolKind) => {
+    if (activeRunIdRef.current !== null) return;
     setProtocolSelection(nextProto);
     void runProbeForModels([modelId], { protocol: nextProto });
   };
@@ -863,15 +924,18 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       [...selectedModels][0] ??
       detected?.models[0]?.id ??
       'gpt-5';
+    // Honour the "include full key" toggle: with it off the snippet only
+    // ever carries a masked key, exactly like the copied report.
+    const plainKey = activeKey.trim();
     const snippet = buildClientSnippet(target, {
       baseUrl: baseUrl || detected?.normalizedBaseUrl || '',
       rawUrlMode,
       protocol: effectiveProtocol,
-      apiKey: activeKey.trim() || null,
-      keyMasked: presetKeyMasked,
+      apiKey: includeFullKey && plainKey ? plainKey : null,
+      keyMasked: plainKey ? maskApiKey(plainKey) : presetKeyMasked,
       modelId: firstModel,
       vendorHint,
-      includeSecret: Boolean(activeKey.trim()),
+      includeSecret: includeFullKey && Boolean(plainKey),
     });
     void navigator.clipboard
       ?.writeText(snippet)

@@ -23,7 +23,8 @@ export interface KeyCreditRefreshRun {
 }
 
 interface InternalCreditRefreshRun extends KeyCreditRefreshRun {
-  creditSnapshots: ReadonlyMap<string, string>;
+  /** Key objects at run start (cache objects are replaced, never mutated). */
+  creditSnapshots: ReadonlyMap<string, ApiKey>;
 }
 
 interface KeyCreditRefreshProgress {
@@ -45,15 +46,17 @@ interface KeyCreditRefreshTaskContextValue {
 const KeyCreditRefreshTaskContext =
   createContext<KeyCreditRefreshTaskContextValue | null>(null);
 
-function creditSnapshot(key: ApiKey): string {
-  return JSON.stringify([
-    key.creditsRemaining,
-    key.creditsUsed,
-    key.creditsTotal,
-    key.creditsCheckedAt,
-    key.creditsError,
-    key.creditsAttemptedAt,
-  ]);
+/** Field-wise, allocation-free; unchanged cache objects short-circuit on identity. */
+function creditsChanged(before: ApiKey, after: ApiKey): boolean {
+  if (before === after) return false;
+  return (
+    before.creditsRemaining !== after.creditsRemaining ||
+    before.creditsUsed !== after.creditsUsed ||
+    before.creditsTotal !== after.creditsTotal ||
+    before.creditsCheckedAt !== after.creditsCheckedAt ||
+    before.creditsError !== after.creditsError ||
+    before.creditsAttemptedAt !== after.creditsAttemptedAt
+  );
 }
 
 /**
@@ -87,16 +90,17 @@ export function KeyCreditRefreshTaskProvider({
 
     let changed = false;
     for (const [runId, activeRun] of runsRef.current) {
-      const pendingIds = new Set(activeRun.pendingIds);
+      let pendingIds: Set<string> | null = null;
       for (const key of keys.data) {
-        if (!pendingIds.has(key.id)) continue;
+        if (!activeRun.pendingIds.has(key.id)) continue;
         const before = activeRun.creditSnapshots.get(key.id);
-        if (before !== undefined && creditSnapshot(key) !== before) {
+        if (before !== undefined && creditsChanged(before, key)) {
+          pendingIds ??= new Set(activeRun.pendingIds);
           pendingIds.delete(key.id);
-          changed = true;
         }
       }
-      if (pendingIds.size !== activeRun.pendingIds.size) {
+      if (pendingIds !== null) {
+        changed = true;
         runsRef.current.set(runId, { ...activeRun, pendingIds });
       }
     }
@@ -124,7 +128,7 @@ export function KeyCreditRefreshTaskProvider({
       const creditSnapshots = new Map(
         (keys.data ?? [])
           .filter((key) => targetIdSet.has(key.id))
-          .map((key) => [key.id, creditSnapshot(key)] as const),
+          .map((key) => [key.id, key] as const),
       );
       const run: InternalCreditRefreshRun = {
         id: ++nextRunId.current,

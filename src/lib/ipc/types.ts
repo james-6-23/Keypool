@@ -740,6 +740,13 @@ export type TesterProbeModelsArgs = {
   presetId: string | null;
   vendorHint: string | null;
   saveHistory: boolean;
+  /**
+   * Client-generated run id (`crypto.randomUUID()`), so the UI can filter
+   * `tester:probe-progress` by run from the very first event and cancel
+   * before the command returns. Must be 1–64 chars of `[A-Za-z0-9-]`;
+   * otherwise (or when omitted) the backend mints its own id.
+   */
+  runId?: string;
 };
 
 export type TesterCancelProbeArgs = {
@@ -823,6 +830,12 @@ export interface IpcApi {
   keysSetLabel(args: KeysSetLabelArgs): Promise<ApiKey>;
   /** Puts the plaintext secret on the system clipboard; never returns it. */
   keysCopy(args: { id: string }): Promise<void>;
+  /**
+   * Returns ONE plaintext key, only for the user-initiated eye toggle on the
+   * Keys screen. Keep the result in component state (never the query cache)
+   * and re-mask it promptly. CONTRACT.md §3.2.
+   */
+  keysReveal(args: { id: string }): Promise<string>;
   /** Puts full keys on the clipboard, one per line; never returns them. */
   keysCopyBulk(args: KeysCopyBulkArgs): Promise<void>;
   /** Refreshes provider balance snapshots without probing key health. */
