@@ -4,95 +4,146 @@
 
 @layer base {
   :root {
-    --background: 228 16% 97.5%;
-    --foreground: 230 14% 11%;
+    color-scheme: light;
+    --in-oklab: ;
+    --background: 222 30% 96.5%;
+    --foreground: 228 20% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 230 14% 11%;
+    --card-foreground: 228 20% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 230 14% 11%;
-    --primary: 211 100% 46%;
+    --popover-foreground: 228 20% 11%;
+    --primary: 211 100% 48%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 228 12% 93%;
-    --secondary-foreground: 230 10% 18%;
-    --muted: 228 12% 94%;
-    --muted-foreground: 230 6% 42%;
-    --accent: 228 14% 94.5%;
-    --accent-foreground: 230 14% 12%;
-    --destructive: 3 82% 52%;
+    --secondary: 222 20% 92%;
+    --secondary-foreground: 228 18% 18%;
+    --muted: 222 20% 93%;
+    --muted-foreground: 226 9% 40%;
+    --accent: 222 24% 94%;
+    --accent-foreground: 228 20% 12%;
+    --destructive: 3 84% 53%;
     --destructive-foreground: 0 0% 100%;
-    --border: 228 12% 88%;
-    --input: 228 10% 85%;
+    --border: 224 18% 84%;
+    --input: 224 16% 82%;
     --ring: 211 100% 50%;
-    --radius: 0.75rem;
+    --radius: 0.875rem;
 
-    --sidebar: 228 12% 94%;
-    --sidebar-active: 228 10% 86.5%;
-    --sidebar-border: 228 10% 87%;
+    --sidebar: 222 32% 96%;
+    --sidebar-active: 0 0% 100%;
+    --sidebar-border: 224 22% 86%;
 
-    --status-active: 145 63% 35%;
+    --status-active: 146 66% 35%;
     --status-cooling: 33 96% 42%;
-    --status-dead: 3 80% 50%;
-    --status-disabled: 230 5% 52%;
+    --status-dead: 3 82% 51%;
+    --status-disabled: 226 7% 50%;
 
     --provider-openrouter: 239 84% 62%;
     --provider-deepseek: 204 94% 44%;
 
-    --header-bg: 228 16% 97.5% / 0.82;
-    --hairline: 230 14% 11% / 0.06;
-    --card-highlight: 0 0% 100% / 0;
+    /* macOS Liquid Glass material tokens (Light) */
+    --glass-sidebar-bg: 220 45% 98% / 0.68;
+    --glass-surface-bg: 0 0% 100% / 0.72;
+    --glass-surface-elevated-bg: 0 0% 100% / 0.84;
+    --glass-pill-bg: 0 0% 100% / 0.76;
+    --glass-trough-bg: 226 24% 18% / 0.055;
+    --glass-rim-top: 0 0% 100% / 0.92;
+    --glass-rim-bottom: 224 30% 40% / 0.08;
+    --glass-border: 224 26% 78% / 0.55;
+    --glass-border-strong: 224 22% 72% / 0.68;
+
+    --header-bg: 222 35% 97% / 0.72;
+    --hairline: 228 20% 14% / 0.065;
+    --card-highlight: 0 0% 100% / 0.85;
+
     --shadow-sm:
-      0 0 0 0.5px hsl(230 20% 20% / 0.04), 0 1px 2px hsl(230 20% 20% / 0.05);
+      0 0 0 0.5px hsl(226 26% 24% / 0.06),
+      0 1px 2px hsl(226 26% 24% / 0.045),
+      0 4px 12px -4px hsl(226 26% 24% / 0.05);
     --shadow-md:
-      0 0 0 0.5px hsl(230 20% 20% / 0.05), 0 2px 4px hsl(230 20% 20% / 0.04),
-      0 8px 20px -6px hsl(230 20% 20% / 0.1);
+      0 0 0 0.5px hsl(226 26% 24% / 0.07),
+      0 3px 8px -2px hsl(226 26% 24% / 0.06),
+      0 12px 28px -8px hsl(226 30% 24% / 0.12);
     --shadow-lg:
-      0 0 0 0.5px hsl(230 20% 20% / 0.06),
-      0 6px 14px -4px hsl(230 20% 20% / 0.1),
-      0 22px 48px -12px hsl(230 20% 20% / 0.2);
+      0 0 0 0.5px hsl(226 26% 24% / 0.08),
+      0 8px 20px -4px hsl(226 28% 24% / 0.1),
+      0 28px 60px -12px hsl(226 30% 20% / 0.22);
+    --shadow-glass-island:
+      0 0 0 0.5px hsl(226 26% 24% / 0.07),
+      inset 0 1px 0.5px hsl(0 0% 100% / 0.92),
+      inset 0 -0.5px 0 hsl(226 26% 24% / 0.06),
+      0 6px 20px -6px hsl(226 30% 22% / 0.1),
+      0 18px 40px -16px hsl(226 30% 22% / 0.12);
+  }
+
+  @supports (background: linear-gradient(in oklab, white, black)) {
+    :root {
+      --in-oklab: in oklab;
+    }
   }
 
   .dark {
-    --background: 240 5% 7.5%;
-    --foreground: 240 6% 95%;
-    --card: 240 4% 10.5%;
-    --card-foreground: 240 6% 95%;
-    --popover: 240 4% 12.5%;
-    --popover-foreground: 240 6% 95%;
+    color-scheme: dark;
+    --background: 234 14% 7%;
+    --foreground: 225 14% 95%;
+    --card: 234 12% 11.5%;
+    --card-foreground: 225 14% 95%;
+    --popover: 234 13% 13.5%;
+    --popover-foreground: 225 14% 95%;
     --primary: 211 100% 58%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 240 4% 15%;
-    --secondary-foreground: 240 6% 95%;
-    --muted: 240 4% 14%;
-    --muted-foreground: 240 5% 62%;
-    --accent: 240 4% 15.5%;
-    --accent-foreground: 240 6% 95%;
+    --secondary: 234 10% 17%;
+    --secondary-foreground: 225 14% 95%;
+    --muted: 234 10% 15.5%;
+    --muted-foreground: 226 8% 64%;
+    --accent: 234 10% 18%;
+    --accent-foreground: 225 14% 95%;
     --destructive: 3 84% 58%;
     --destructive-foreground: 0 0% 100%;
-    --border: 240 4% 16.5%;
-    --input: 240 4% 21%;
-    --ring: 211 100% 60%;
+    --border: 234 10% 20%;
+    --input: 234 10% 23%;
+    --ring: 211 100% 62%;
 
-    --sidebar: 240 5% 9.5%;
-    --sidebar-active: 240 4% 17.5%;
-    --sidebar-border: 240 4% 14%;
+    --sidebar: 234 14% 10%;
+    --sidebar-active: 232 14% 22%;
+    --sidebar-border: 234 10% 19%;
 
-    --status-active: 145 58% 50%;
-    --status-cooling: 36 100% 56%;
-    --status-dead: 3 90% 62%;
-    --status-disabled: 240 5% 52%;
+    --status-active: 146 62% 52%;
+    --status-cooling: 36 100% 58%;
+    --status-dead: 3 90% 63%;
+    --status-disabled: 228 7% 55%;
 
     --provider-openrouter: 239 90% 72%;
     --provider-deepseek: 204 94% 60%;
 
-    --header-bg: 240 5% 7.5% / 0.82;
-    --hairline: 0 0% 100% / 0.06;
-    --card-highlight: 0 0% 100% / 0.035;
-    --shadow-sm: 0 0 0 0.5px hsl(0 0% 0% / 0.4), 0 1px 2px hsl(0 0% 0% / 0.3);
+    /* macOS Liquid Glass material tokens (Dark) */
+    --glass-sidebar-bg: 234 16% 12% / 0.62;
+    --glass-surface-bg: 234 14% 12.5% / 0.66;
+    --glass-surface-elevated-bg: 234 15% 15% / 0.8;
+    --glass-pill-bg: 234 14% 17% / 0.72;
+    --glass-trough-bg: 0 0% 100% / 0.065;
+    --glass-rim-top: 0 0% 100% / 0.16;
+    --glass-rim-bottom: 0 0% 0% / 0.35;
+    --glass-border: 0 0% 100% / 0.1;
+    --glass-border-strong: 0 0% 100% / 0.16;
+
+    --header-bg: 234 14% 9% / 0.72;
+    --hairline: 0 0% 100% / 0.075;
+    --card-highlight: 0 0% 100% / 0.11;
+
+    --shadow-sm:
+      0 0 0 0.5px hsl(0 0% 0% / 0.45),
+      0 2px 6px -1px hsl(0 0% 0% / 0.35);
     --shadow-md:
-      0 0 0 0.5px hsl(0 0% 0% / 0.45), 0 8px 20px -6px hsl(0 0% 0% / 0.5);
+      0 0 0 0.5px hsl(0 0% 0% / 0.55),
+      0 10px 26px -6px hsl(0 0% 0% / 0.55);
     --shadow-lg:
-      0 0 0 0.5px hsl(0 0% 0% / 0.5), 0 10px 24px -6px hsl(0 0% 0% / 0.5),
-      0 28px 56px -12px hsl(0 0% 0% / 0.55);
+      0 0 0 0.5px hsl(0 0% 0% / 0.6),
+      0 12px 28px -6px hsl(0 0% 0% / 0.58),
+      0 32px 64px -12px hsl(0 0% 0% / 0.65);
+    --shadow-glass-island:
+      0 0 0 0.5px hsl(0 0% 0% / 0.55),
+      inset 0 1px 0 hsl(0 0% 100% / 0.14),
+      inset 0 -0.5px 0 hsl(0 0% 0% / 0.4),
+      0 10px 30px -8px hsl(0 0% 0% / 0.55);
   }
 
   * {
@@ -122,36 +173,151 @@
   }
 
   ::selection {
-    background: hsl(var(--primary) / 0.22);
+    background: hsl(var(--primary) / 0.24);
   }
 }
 
 @layer components {
-  .surface-glass {
-    background: hsl(var(--header-bg));
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    backdrop-filter: saturate(180%) blur(20px);
+  /* Ambient macOS Liquid Glass canvas backdrop: subtle luminous atmospheric
+     wash so translucent glass panels genuinely refract soft depth and hue. */
+  .app-frame {
+    position: relative;
+    background-color: hsl(var(--background));
+    background-image:
+      radial-gradient(
+        60% 50% at 10% 0%,
+        hsl(212 95% 68% / 0.11),
+        transparent 68%
+      ),
+      radial-gradient(
+        52% 48% at 92% 8%,
+        hsl(248 82% 72% / 0.085),
+        transparent 66%
+      ),
+      radial-gradient(
+        56% 52% at 55% 100%,
+        hsl(198 85% 62% / 0.075),
+        transparent 70%
+      );
   }
 
-  .surface-card {
-    background: hsl(var(--card));
+  .dark .app-frame {
+    background-image:
+      radial-gradient(
+        55% 48% at 12% 0%,
+        hsl(214 90% 56% / 0.14),
+        transparent 68%
+      ),
+      radial-gradient(
+        48% 44% at 90% 10%,
+        hsl(252 75% 58% / 0.11),
+        transparent 66%
+      ),
+      radial-gradient(
+        54% 48% at 52% 100%,
+        hsl(198 85% 46% / 0.085),
+        transparent 70%
+      );
+  }
+
+  /* Native macOS vibrancy lets the real desktop wallpaper bleed through
+     behind the floating glass sidebar and subtly behind the canvas. */
+  .vibrancy body,
+  .vibrancy #root {
+    background: transparent;
+  }
+
+  .vibrancy .app-frame {
+    background-color: hsl(var(--background) / 0.78);
+  }
+
+  .dark.vibrancy .app-frame {
+    background-color: hsl(var(--background) / 0.74);
+  }
+
+  /* Tier 1 — Floating Liquid Glass Sidebar Island */
+  .app-sidebar {
+    background: hsl(var(--glass-sidebar-bg));
+    border: 1px solid hsl(var(--glass-border));
+    -webkit-backdrop-filter: saturate(195%) blur(28px);
+    backdrop-filter: saturate(195%) blur(28px);
+    box-shadow: var(--shadow-glass-island);
+  }
+
+  .vibrancy .app-sidebar {
+    background: hsl(var(--glass-sidebar-bg));
+  }
+
+  /* Tier 1 — Floating Liquid Glass Capsule / Toolbar Pill */
+  .glass-pill {
+    background: hsl(var(--glass-pill-bg));
+    border: 1px solid hsl(var(--glass-border));
+    -webkit-backdrop-filter: saturate(185%) blur(22px);
+    backdrop-filter: saturate(185%) blur(22px);
     box-shadow:
-      inset 0 1px 0 hsl(var(--card-highlight)),
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom)),
       var(--shadow-sm);
   }
 
-  /* Grouped content box — macOS Settings–style. */
+  .surface-glass {
+    background: hsl(var(--header-bg));
+    -webkit-backdrop-filter: saturate(190%) blur(24px);
+    backdrop-filter: saturate(190%) blur(24px);
+  }
+
+  /* Tier 3 — Elevated Liquid Glass Popover / Dialog / Sheet */
+  .glass-elevated {
+    background: hsl(var(--glass-surface-elevated-bg));
+    border: 1px solid hsl(var(--glass-border-strong));
+    -webkit-backdrop-filter: saturate(200%) blur(32px);
+    backdrop-filter: saturate(200%) blur(32px);
+    box-shadow:
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom)),
+      var(--shadow-lg);
+  }
+
+  /* Tier 2 — Frosted Glass Content Panels & Metric Cards */
+  .surface-card {
+    background: hsl(var(--glass-surface-bg));
+    border: 1px solid hsl(var(--glass-border));
+    -webkit-backdrop-filter: saturate(165%) blur(18px);
+    backdrop-filter: saturate(165%) blur(18px);
+    box-shadow:
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom)),
+      var(--shadow-sm);
+  }
+
   .panel,
   .inset-group {
-    @apply overflow-hidden rounded-xl border border-border/80;
-    background: hsl(var(--card));
+    @apply overflow-hidden rounded-2xl;
+    background: hsl(var(--glass-surface-bg));
+    border: 1px solid hsl(var(--glass-border));
+    -webkit-backdrop-filter: saturate(165%) blur(18px);
+    backdrop-filter: saturate(165%) blur(18px);
     box-shadow:
-      inset 0 1px 0 hsl(var(--card-highlight)),
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom)),
       var(--shadow-sm);
   }
 
   .panel-header {
-    @apply flex min-h-[2.875rem] flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/70 px-4 py-2.5;
+    @apply flex min-h-[2.875rem] flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/50 px-4 py-2.5;
+    background: linear-gradient(
+      to bottom var(--in-oklab),
+      hsl(0 0% 100% / 0.28),
+      hsl(0 0% 100% / 0)
+    );
+  }
+
+  .dark .panel-header {
+    background: linear-gradient(
+      to bottom var(--in-oklab),
+      hsl(0 0% 100% / 0.045),
+      hsl(0 0% 100% / 0)
+    );
   }
 
   .panel-title {
@@ -163,17 +329,19 @@
   }
 
   .inset-row {
-    @apply border-b border-border/60 last:border-0;
+    @apply border-b border-border/50 last:border-0;
   }
 
   .section-label {
     @apply text-[11px] font-medium text-muted-foreground;
   }
 
-  /* Unified toolbar row at the top of every screen (window drag area via data-tauri-drag-region). */
+  /* Unified toolbar row at the top of every screen */
   .page-header {
-    @apply flex h-[3.5rem] shrink-0 select-none items-center gap-3 border-b border-border/70 px-6;
-    background: hsl(var(--background));
+    @apply flex h-[3.5rem] shrink-0 select-none items-center gap-3 border-b border-border/50 px-6;
+    background: hsl(var(--header-bg));
+    -webkit-backdrop-filter: saturate(185%) blur(22px);
+    backdrop-filter: saturate(185%) blur(22px);
   }
 
   .page-shell {
@@ -218,7 +386,7 @@
   }
 
   .sort-header-btn {
-    @apply inline-flex min-h-[24px] w-full items-center gap-1 rounded px-1 -mx-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+    @apply inline-flex min-h-[24px] w-full items-center gap-1 rounded-md px-1 -mx-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
   }
 
   .sort-header-btn[data-active='true'] {
@@ -226,7 +394,7 @@
   }
 
   .page-inner {
-    @apply mx-auto flex w-full max-w-[74rem] flex-col gap-4 px-6 pb-10 pt-5;
+    @apply mx-auto flex w-full max-w-[74rem] flex-col gap-4 px-5 pb-10 pt-3.5;
   }
 
   .page-title {
@@ -238,8 +406,10 @@
   }
 
   .toolbar {
-    @apply flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2;
-    background: hsl(var(--background));
+    @apply flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 px-4 py-2;
+    background: hsl(var(--glass-surface-bg));
+    -webkit-backdrop-filter: saturate(175%) blur(18px);
+    backdrop-filter: saturate(175%) blur(18px);
   }
 
   .table-head {
@@ -247,26 +417,35 @@
   }
 
   .row-hover {
-    @apply transition-colors duration-100 hover:bg-foreground/[0.03];
+    @apply transition-colors duration-150 hover:bg-primary/[0.045] dark:hover:bg-white/[0.04];
   }
 
   .row-stripe {
-    background: hsl(var(--foreground) / 0.018);
+    background: hsl(var(--foreground) / 0.016);
   }
 
-  .app-sidebar {
-    background: hsl(var(--sidebar));
+  /* Liquid Glass sidebar navigation item */
+  .sidebar-nav-item {
+    @apply relative flex h-[34px] w-full items-center gap-2.5 rounded-[11px] px-2.5 text-[12.5px] font-medium transition-all duration-150 ease-apple;
+    @apply text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground;
   }
 
-  /* Native sidebar material shows through; see main.tsx. */
-  .vibrancy body,
-  .vibrancy #root,
-  .vibrancy .app-frame {
-    background: transparent;
+  .sidebar-nav-item[data-active='true'] {
+    @apply text-foreground;
+    background: hsl(var(--glass-pill-bg));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow:
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      0 2px 8px -2px hsl(226 30% 24% / 0.1),
+      0 0 0 0.5px hsl(226 26% 24% / 0.04);
   }
 
-  .vibrancy .app-sidebar {
-    background: hsl(var(--sidebar) / 0.72);
+  .dark .sidebar-nav-item[data-active='true'] {
+    background: hsl(234 15% 22% / 0.85);
+    border-color: hsl(0 0% 100% / 0.14);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.18),
+      0 4px 12px -2px hsl(0 0% 0% / 0.45);
   }
 
   .titlebar-drag {
@@ -279,38 +458,57 @@
     app-region: no-drag;
   }
 
-  /* macOS segmented control */
+  /* macOS Liquid Glass capsule segmented control */
   .seg-track {
-    @apply inline-flex items-center gap-0.5 rounded-[9px] p-[3px];
-    background: hsl(var(--foreground) / 0.055);
+    @apply inline-flex items-center gap-0.5 rounded-full p-[3px];
+    background: hsl(var(--glass-trough-bg));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow: inset 0 1px 2px hsl(226 30% 20% / 0.05);
+    -webkit-backdrop-filter: saturate(160%) blur(14px);
+    backdrop-filter: saturate(160%) blur(14px);
+  }
+
+  .dark .seg-track {
+    box-shadow: inset 0 1px 2px hsl(0 0% 0% / 0.28);
   }
 
   .seg-item {
-    @apply inline-flex h-[1.625rem] items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium text-muted-foreground transition-all duration-150 ease-apple;
+    @apply inline-flex h-[1.625rem] items-center justify-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-muted-foreground transition-all duration-150 ease-apple;
     @apply hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
   }
 
   .seg-item[data-active='true'] {
-    @apply bg-card text-foreground;
+    @apply text-foreground;
+    background: hsl(var(--glass-surface-elevated-bg));
     box-shadow:
-      0 0 0 0.5px hsl(var(--foreground) / 0.08),
-      0 1px 2px hsl(var(--foreground) / 0.1);
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      0 0 0 0.5px hsl(var(--foreground) / 0.07),
+      0 2px 6px -1px hsl(226 28% 22% / 0.14);
   }
 
   .dark .seg-item[data-active='true'] {
-    background: hsl(240 4% 24%);
+    background: hsl(234 12% 26% / 0.92);
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.18),
+      0 2px 8px -1px hsl(0 0% 0% / 0.45);
   }
 
   /* Field-like monospace value: base URLs, model ids. */
   .code-chip {
-    @apply rounded-md border border-border/70 bg-muted/60 px-2 py-0.5 font-mono text-[12px] text-foreground/85;
+    @apply rounded-lg border border-border/60 bg-background/60 px-2 py-0.5 font-mono text-[12px] text-foreground/85;
   }
 
   /* Terminal-style code panel for copy-paste client config */
   .terminal-block {
-    @apply overflow-hidden rounded-lg border border-black/10 dark:border-white/10;
-    background: linear-gradient(180deg, hsl(230 12% 13%), hsl(230 14% 9%));
-    box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.04);
+    @apply overflow-hidden rounded-xl border border-black/10 dark:border-white/10;
+    background: linear-gradient(
+      to bottom var(--in-oklab),
+      hsl(232 16% 14%),
+      hsl(232 18% 9.5%)
+    );
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.07),
+      0 4px 14px -4px hsl(230 30% 10% / 0.28);
   }
 
   .terminal-block pre {
@@ -319,20 +517,33 @@
   }
 
   .dark .terminal-block {
-    background: linear-gradient(180deg, hsl(240 5% 6%), hsl(240 5% 4.5%));
+    border-color: hsl(0 0% 100% / 0.1);
+    background: linear-gradient(
+      to bottom var(--in-oklab),
+      hsl(236 18% 6%),
+      hsl(236 20% 4%)
+    );
+    box-shadow:
+      inset 0 1px 0 hsl(0 0% 100% / 0.06),
+      0 6px 18px -6px hsl(0 0% 0% / 0.6);
   }
 
   .usage-bar-track {
-    @apply h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06];
+    @apply h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.07];
   }
 
   .usage-bar-fill {
-    @apply h-full rounded-full bg-primary/80 transition-[width] duration-500 ease-apple;
+    @apply h-full rounded-full transition-[width] duration-500 ease-apple;
+    background: linear-gradient(
+      to right var(--in-oklab),
+      hsl(var(--primary) / 0.78),
+      hsl(var(--primary))
+    );
   }
 
   /* Keys table — remaining balance ratio under the amount */
   .credit-bar-track {
-    @apply h-[3px] w-[3.75rem] max-w-full overflow-hidden rounded-full bg-foreground/[0.08];
+    @apply h-[3px] w-[3.75rem] max-w-full overflow-hidden rounded-full bg-foreground/[0.09];
   }
 
   .credit-bar-fill {
@@ -366,15 +577,15 @@
   }
 
   .animate-page-in {
-    animation: page-in 220ms cubic-bezier(0.25, 0.1, 0.25, 1) both;
+    animation: page-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .animate-rise-in {
-    animation: rise-in 200ms cubic-bezier(0.25, 0.1, 0.25, 1) both;
+    animation: rise-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .animate-sheet-in {
-    animation: sheet-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+    animation: sheet-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -386,10 +597,36 @@
   }
 }
 
+/* Accessibility: honor macOS / browser Reduced Transparency preference by
+   replacing frosted translucency with crisp opaque surfaces. */
+@media (prefers-reduced-transparency: reduce) {
+  .app-sidebar,
+  .glass-pill,
+  .glass-elevated,
+  .surface-glass,
+  .surface-card,
+  .panel,
+  .inset-group,
+  .toolbar,
+  .page-header {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: hsl(var(--card)) !important;
+  }
+
+  .app-sidebar {
+    background: hsl(var(--sidebar)) !important;
+  }
+
+  .vibrancy .app-frame {
+    background-color: hsl(var(--background)) !important;
+  }
+}
+
 @keyframes page-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -400,7 +637,7 @@
 @keyframes sheet-in {
   from {
     opacity: 0;
-    transform: translateX(24px);
+    transform: translateX(24px) scale(0.99);
   }
   to {
     opacity: 1;
@@ -411,7 +648,7 @@
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 8px) scale(0.98);
+    transform: translate(-50%, 8px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -427,12 +664,12 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted-foreground) / 0.25);
+  background: hsl(var(--muted-foreground) / 0.26);
   border-radius: 999px;
   border: 3px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.45);
+  background: hsl(var(--muted-foreground) / 0.48);
   background-clip: content-box;
 }

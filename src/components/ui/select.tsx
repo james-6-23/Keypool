@@ -14,7 +14,7 @@ const SelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      'flex h-8 w-full items-center justify-between gap-2 whitespace-nowrap rounded-[7px] border border-input bg-card px-2.5 py-1 text-[12.5px] shadow-soft transition-[border-color,box-shadow,background-color] hover:bg-accent/60 focus:outline-none focus-visible:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:border-primary/50 dark:border-white/[0.09] dark:bg-white/[0.05] dark:hover:bg-white/[0.08] [&>span]:line-clamp-1',
+      'glass-pill flex h-8 w-full items-center justify-between gap-2 whitespace-nowrap rounded-[10px] px-2.5 py-1 text-[12.5px] transition-[border-color,box-shadow,background-color,filter] hover:brightness-[1.03] focus:outline-none focus-visible:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:border-primary/50 [&>span]:line-clamp-1',
       className,
     )}
     {...props}
@@ -35,7 +35,7 @@ const SelectContent = React.forwardRef<
     <SelectPrimitive.Content
       ref={ref}
       className={cn(
-        'relative z-50 max-h-96 min-w-[8rem] overflow-hidden rounded-[10px] border border-border/80 bg-popover/95 text-popover-foreground shadow-float backdrop-blur-xl dark:border-white/[0.08]',
+        'glass-elevated relative z-50 max-h-96 min-w-[8rem] overflow-hidden rounded-[14px] text-popover-foreground',
         position === 'popper' && 'data-[side=bottom]:translate-y-1',
         className,
       )}

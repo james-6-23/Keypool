@@ -680,6 +680,9 @@
     }
   },
   "keys": {
+    "resetFilters": "Reset filters",
+    "resetSort": "Reset sort",
+    "shiftSelectHint": "Shift+click to range select · Press / to search",
     "searchPlaceholder": "Search mask or label…",
     "searchAria": "Search keys",
     "clearSearchAria": "Clear search",

@@ -5,7 +5,6 @@ import {
   ArrowUpRight,
   Check,
   Copy,
-  KeyRound,
   Play,
   Radio,
   Square,
@@ -171,7 +170,7 @@ function PoolCard({
           <button
             type="button"
             onClick={() => onSelectView('active')}
-            className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-status-active/50 hover:bg-status-active/[0.04]"
+            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-active/50 hover:bg-status-active/[0.04]"
           >
             <div className="text-[11px] text-muted-foreground">
               {t('keyStatus.active.label')}
@@ -183,7 +182,7 @@ function PoolCard({
           <button
             type="button"
             onClick={() => onSelectView('cooling')}
-            className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-status-cooling/50 hover:bg-status-cooling/[0.04]"
+            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-cooling/50 hover:bg-status-cooling/[0.04]"
           >
             <div className="text-[11px] text-muted-foreground">
               {t('keyStatus.cooling.label')}
@@ -195,7 +194,7 @@ function PoolCard({
           <button
             type="button"
             onClick={() => onSelectView('dead')}
-            className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-status-dead/50 hover:bg-status-dead/[0.04]"
+            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-dead/50 hover:bg-status-dead/[0.04]"
           >
             <div className="text-[11px] text-muted-foreground">
               {t('keyStatus.dead.label')}
@@ -207,7 +206,7 @@ function PoolCard({
           <button
             type="button"
             onClick={() => onSelectView('disabled')}
-            className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-muted/40"
+            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-border hover:bg-muted/40"
           >
             <div className="text-[11px] text-muted-foreground">
               {t('keyStatus.disabled.label')}
@@ -225,7 +224,7 @@ function PoolCard({
               <button
                 type="button"
                 onClick={() => onSelectView('claudeRoutable')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-foreground/90 transition-colors hover:bg-muted"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-status-active" />
                 <span>{t('dashboard.pool.claudeRoutable')}</span>
@@ -234,7 +233,7 @@ function PoolCard({
               <button
                 type="button"
                 onClick={() => onSelectView('claudeAvailable')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-foreground/90 transition-colors hover:bg-muted"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
               >
                 <span>{t('dashboard.pool.claudeAvailable')}</span>
                 <strong className="tabular">{claudeAvail}</strong>
@@ -252,7 +251,7 @@ function PoolCard({
             <button
               type="button"
               onClick={() => onSelectView('creditsRefreshFailed')}
-              className="ml-auto inline-flex items-center gap-1 rounded-md bg-status-dead/12 px-2 py-0.5 font-medium text-status-dead hover:bg-status-dead/20"
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-status-dead/20 bg-status-dead/10 px-2.5 py-1 font-medium text-status-dead hover:bg-status-dead/20"
             >
               <AlertTriangle className="h-3 w-3" aria-hidden />
               <span>401 · {unauthorized}</span>
@@ -378,7 +377,7 @@ export function DashboardScreen() {
             <div className="flex items-center gap-3">
               <span
                 className={cn(
-                  'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border',
+                  'flex h-10 w-10 shrink-0 items-center justify-center rounded-full border',
                   running
                     ? 'border-status-active/30 bg-status-active/10 text-status-active'
                     : 'border-border bg-muted/60 text-muted-foreground',
@@ -583,7 +582,7 @@ export function DashboardScreen() {
                 <button
                   type="button"
                   onClick={copySnippet}
-                  className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 transition-colors hover:bg-white/20"
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-zinc-100 transition-colors hover:bg-white/20"
                 >
                   {copiedSnippet ? (
                     <Check className="h-3 w-3 text-emerald-400" />
@@ -624,13 +623,13 @@ export function DashboardScreen() {
 
           {scopedLiveFeed.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center text-[12.5px] text-muted-foreground">
-              <KeyRound className="h-5 w-5 opacity-40" aria-hidden />
+              <Radio className="h-5 w-5 opacity-40" aria-hidden />
               <span>{t('dashboard.live.empty')}</span>
             </div>
           ) : (
             <div className="max-h-[22rem] overflow-auto">
               <table className="w-full min-w-[680px] border-collapse text-[12px]">
-                <thead className="sticky top-0 z-10 border-b border-border/70 bg-card/95 backdrop-blur">
+                <thead className="surface-glass sticky top-0 z-10 border-b border-border/50">
                   <tr className="table-head text-left">
                     <th className="px-4 py-2">{t('logs.col.time')}</th>
                     <th className="px-3 py-2">{t('logs.col.endpoint')}</th>

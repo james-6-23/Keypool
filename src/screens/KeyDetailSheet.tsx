@@ -52,7 +52,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-1.5 px-1 text-[11px] font-medium text-muted-foreground">
         {title}
       </h3>
-      <div className="overflow-hidden rounded-lg border border-border/70 bg-card dark:bg-white/[0.03]">
+      <div className="surface-card overflow-hidden rounded-xl">
         {children}
       </div>
     </section>

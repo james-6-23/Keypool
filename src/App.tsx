@@ -20,6 +20,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
+import { BrandLogo } from '@/components/BrandLogo';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { TopBar } from '@/components/layout/TopBar';
 import { CommandPalette } from '@/features/command-palette/CommandPalette';
@@ -46,7 +47,6 @@ import {
   useWorkbench,
   type ScreenId,
 } from '@/stores/workbenchStore';
-import appLogo from '../src-tauri/icons/128x128.png';
 
 const DashboardScreen = lazy(() =>
   import('@/screens/DashboardScreen').then((m) => ({
@@ -279,24 +279,22 @@ function AppShell() {
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className="app-frame flex h-screen w-screen overflow-hidden bg-background text-foreground">
-        {/* macOS-native vibrancy sidebar — streamlined 1st-level navigation */}
+      <div className="app-frame flex h-screen w-screen overflow-hidden text-foreground">
+        {/* macOS 26/27 Liquid Glass floating sidebar island */}
         <aside
           aria-label={t('app.navAria')}
           className={cn(
-            'app-sidebar flex shrink-0 select-none flex-col border-r border-[hsl(var(--sidebar-border))] transition-[width] duration-200 ease-apple',
-            sidebarCollapsed ? 'w-[76px]' : 'w-[208px]',
+            'app-sidebar my-2.5 ml-2.5 flex shrink-0 select-none flex-col rounded-[20px] transition-[width] duration-200 ease-apple',
+            sidebarCollapsed ? 'w-[84px]' : 'w-[214px]',
           )}
         >
-          {/* Traffic-light clearance + sidebar toggle */}
+          {/* Traffic-light row (macOS lights are inset at x=24,y=31 so their
+              centre lines up with this row's 29pt midline and the TopBar). */}
           <div
             data-tauri-drag-region
-            className={cn(
-              'titlebar-drag flex h-[3.25rem] shrink-0 items-center',
-              sidebarCollapsed ? 'justify-end px-2' : 'justify-end px-3',
-            )}
+            className="titlebar-drag flex h-[2.75rem] shrink-0 items-center justify-end px-2.5"
           >
-            {!narrowWindow && (
+            {!narrowWindow && !sidebarCollapsed && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -304,39 +302,45 @@ function AppShell() {
                     variant="ghost"
                     size="icon"
                     onClick={toggleSidebar}
-                    aria-label={
-                      sidebarCollapsed
-                        ? t('app.expandSidebar')
-                        : t('app.collapseSidebar')
-                    }
-                    className="titlebar-no-drag h-7 w-7 text-muted-foreground"
+                    aria-label={t('app.collapseSidebar')}
+                    className="titlebar-no-drag h-7 w-7 rounded-full text-muted-foreground hover:bg-foreground/[0.06]"
                   >
-                    {sidebarCollapsed ? (
-                      <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
-                    ) : (
-                      <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
-                    )}
+                    <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">
-                  {`${
-                    sidebarCollapsed
-                      ? t('app.expandSidebar')
-                      : t('app.collapseSidebar')
-                  }  ⌘B`}
+                  {`${t('app.collapseSidebar')}  ⌘B`}
                 </TooltipContent>
               </Tooltip>
             )}
           </div>
 
+          {/* Collapsed: the toggle drops below the traffic lights so the two
+              never overlap inside the narrow island. */}
+          {!narrowWindow && sidebarCollapsed && (
+            <div className="mb-2 flex justify-center">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={toggleSidebar}
+                    aria-label={t('app.expandSidebar')}
+                    className="h-7 w-7 rounded-full text-muted-foreground hover:bg-foreground/[0.06]"
+                  >
+                    <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">{`${t('app.expandSidebar')}  ⌘B`}</TooltipContent>
+              </Tooltip>
+            </div>
+          )}
+
           {/* Brand identity */}
           {!sidebarCollapsed && (
             <div className="mb-3 flex items-center gap-2.5 px-3.5">
-              <img
-                src={appLogo}
-                alt="Keypool"
-                className="h-7 w-7 rounded-lg shadow-soft"
-              />
+              <BrandLogo className="h-[34px] w-[34px] shrink-0" />
               <div className="min-w-0">
                 <div className="truncate text-[13.5px] font-semibold leading-tight tracking-tight">
                   Keypool
@@ -351,9 +355,9 @@ function AppShell() {
           {/* Primary navigation */}
           <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-2.5 py-1">
             {NAV_SECTIONS.map((section) => (
-              <div key={section.id} className="space-y-0.5">
+              <div key={section.id} className="space-y-1">
                 {!sidebarCollapsed && (
-                  <div className="px-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/80">
+                  <div className="px-2.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/75">
                     {t(`app.section.${section.id}`)}
                   </div>
                 )}
@@ -370,13 +374,11 @@ function AppShell() {
                       <button
                         type="button"
                         aria-current={active ? 'page' : undefined}
+                        data-active={active}
                         onClick={() => wb.navigate(id)}
                         className={cn(
-                          'flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors',
+                          'sidebar-nav-item border border-transparent',
                           sidebarCollapsed && 'justify-center px-0',
-                          active
-                            ? 'bg-[hsl(var(--sidebar-active))] text-foreground shadow-soft'
-                            : 'text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground',
                         )}
                       >
                         {showProbeSpin ? (
@@ -386,8 +388,11 @@ function AppShell() {
                           />
                         ) : (
                           <Icon
-                            className="h-4 w-4 shrink-0"
-                            strokeWidth={active ? 2 : 1.75}
+                            className={cn(
+                              'h-4 w-4 shrink-0 transition-colors',
+                              active && 'text-primary',
+                            )}
+                            strokeWidth={active ? 2.1 : 1.75}
                             aria-hidden
                           />
                         )}
@@ -395,7 +400,14 @@ function AppShell() {
                           <>
                             <span className="truncate">{label}</span>
                             {id === 'keys' && totalKeys !== undefined && (
-                              <span className="tabular ml-auto text-[11px] text-muted-foreground">
+                              <span
+                                className={cn(
+                                  'tabular ml-auto rounded-full px-1.5 py-0.5 text-[10.5px] font-medium',
+                                  active
+                                    ? 'bg-primary/12 text-primary'
+                                    : 'bg-foreground/[0.05] text-muted-foreground',
+                                )}
+                              >
                                 {totalKeys}
                               </span>
                             )}
@@ -410,7 +422,7 @@ function AppShell() {
           </nav>
 
           {/* Compact interactive footer: live proxy status pill + language + theme */}
-          <div className="space-y-1.5 border-t border-[hsl(var(--sidebar-border))] p-2.5">
+          <div className="space-y-2 border-t border-border/40 p-2.5">
             <SidebarTooltip
               collapsed={sidebarCollapsed}
               label={proxyStatusLabel}
@@ -421,7 +433,7 @@ function AppShell() {
                 onClick={() => toggleServer.mutate(!running)}
                 disabled={toggleServer.isPending}
                 className={cn(
-                  'flex h-8 w-full items-center gap-2 rounded-lg border border-border/60 bg-card/70 px-2.5 text-[11.5px] font-medium transition-colors hover:bg-card',
+                  'glass-pill flex h-8 w-full items-center gap-2 rounded-xl px-2.5 text-[11.5px] font-medium transition-all duration-150 hover:brightness-[1.03] active:scale-[0.985]',
                   sidebarCollapsed && 'justify-center px-0',
                 )}
               >
@@ -429,9 +441,9 @@ function AppShell() {
                   className={cn(
                     'h-2 w-2 shrink-0 rounded-full',
                     hasError
-                      ? 'bg-status-dead'
+                      ? 'bg-status-dead shadow-[0_0_8px_hsl(var(--status-dead)/0.65)]'
                       : running
-                        ? 'bg-status-active shadow-[0_0_8px_hsl(var(--status-active)/0.6)]'
+                        ? 'bg-status-active shadow-[0_0_9px_hsl(var(--status-active)/0.75)]'
                         : 'bg-status-disabled',
                   )}
                 />
@@ -443,7 +455,7 @@ function AppShell() {
                     {!isTauri() && (
                       <span
                         title={t('app.mockTitle')}
-                        className="ml-auto rounded bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-primary"
+                        className="ml-auto rounded-full bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-primary"
                       >
                         Mock
                       </span>
@@ -466,7 +478,7 @@ function AppShell() {
                 aria-label={t('app.langAria')}
                 onClick={switchLanguage}
                 className={cn(
-                  'h-7 flex-1 gap-1.5 text-[11.5px] text-muted-foreground',
+                  'h-7 flex-1 gap-1.5 rounded-full text-[11.5px] text-muted-foreground',
                   sidebarCollapsed && 'w-full px-0',
                 )}
               >
@@ -485,7 +497,7 @@ function AppShell() {
                 aria-label={
                   theme === 'dark' ? t('app.toLight') : t('app.toDark')
                 }
-                className="h-7 w-7 shrink-0 text-muted-foreground"
+                className="h-7 w-7 shrink-0 rounded-full text-muted-foreground"
               >
                 {theme === 'dark' ? (
                   <Sun className="h-3.5 w-3.5" aria-hidden />
@@ -497,11 +509,12 @@ function AppShell() {
           </div>
         </aside>
 
-        {/* Main workbench column */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        {/* Main workbench column — the `workbench` container spans the TopBar
+            too, so its container-query labels (search / import) resolve. */}
+        <div className="workbench-canvas flex min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
           <TopBar />
 
-          <main className="workbench-canvas min-h-0 flex-1 overflow-hidden">
+          <main className="min-h-0 flex-1 overflow-hidden">
             <Suspense fallback={<ScreenFallback />}>
               <div key={wb.screen} className="animate-page-in h-full">
                 {wb.screen === 'dashboard' && <DashboardScreen />}

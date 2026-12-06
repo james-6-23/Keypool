@@ -120,9 +120,10 @@ export function LogsScreen() {
     : undefined;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden px-4 pb-3 pt-1">
+      <div className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
       {/* Toolbar */}
-      <div className="toolbar gap-2 px-5 py-2.5">
+      <div className="toolbar gap-2 px-4 py-2.5">
         <div className="relative min-w-[12rem] max-w-[20rem] flex-1">
           <Search
             className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -184,7 +185,7 @@ export function LogsScreen() {
           </SelectContent>
         </Select>
 
-        <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-card px-2.5 py-1 text-[12px]">
+        <label className="glass-pill flex cursor-pointer items-center gap-2 rounded-full px-3 py-1 text-[12px]">
           <Switch
             checked={logsFilter.onlyErrors}
             onCheckedChange={(checked) =>
@@ -306,7 +307,7 @@ export function LogsScreen() {
           />
         ) : (
           <table className="w-full min-w-[820px] border-collapse text-[12px]">
-            <thead className="sticky top-0 z-10 border-b border-border/70 bg-background/95 backdrop-blur">
+            <thead className="surface-glass sticky top-0 z-10 border-b border-border/50">
               <tr className="table-head text-left">
                 <th className="w-8 px-3 py-2" />
                 <th className="px-3 py-2">{t('logs.col.time')}</th>
@@ -546,6 +547,7 @@ export function LogsScreen() {
           </Button>
         </div>
       </footer>
+      </div>
     </div>
   );
 }

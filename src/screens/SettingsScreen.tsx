@@ -41,6 +41,7 @@ import {
 } from '@/lib/proxyApiKey';
 import type { Language, Settings } from '@/lib/ipc';
 import { useWorkbench } from '@/stores/workbenchStore';
+import { cn } from '@/lib/utils';
 
 type SettingsSection = 'connection' | 'routing' | 'health' | 'desktop';
 
@@ -231,8 +232,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
       onSubmit={onSubmit}
       className="flex h-full flex-col overflow-hidden"
     >
-      {/* Top segmented section tabs — no double-sidebar horizontal squeeze */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-background px-6 py-2.5">
+      {/* Section tabs share the content column so tabs, panels and save bar
+          all start on the same left edge (no full-bleed band). */}
+      <div className="mx-auto w-full max-w-[48rem] shrink-0 px-5 pb-1 pt-3.5">
         <div className="seg-track" role="tablist">
           {sections.map((s) => (
             <button
@@ -248,13 +250,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
             </button>
           ))}
         </div>
-        <span className="text-[11.5px] text-muted-foreground">
-          {isDirty ? t('settings.bar.unsaved') : t('settings.bar.saved')}
-        </span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="page-inner max-w-[48rem]">
+        <div className="page-inner max-w-[48rem] pt-2.5">
           <section
             className={
               section === 'connection'
@@ -646,9 +645,21 @@ function SettingsForm({ initial }: { initial: Settings }) {
         </div>
       </div>
 
-      {/* Persistent Save Bar */}
-      <footer className="flex shrink-0 items-center justify-between border-t border-border/70 bg-background/95 px-6 py-2.5 backdrop-blur">
-        <span className="text-[12px] text-muted-foreground">
+      {/* Floating Liquid Glass Save Bar (aligned with the content column) */}
+      <div className="mx-auto w-full max-w-[48rem] shrink-0 px-5 pb-3 pt-1">
+      <footer className="glass-elevated flex items-center justify-between rounded-2xl py-2 pl-4 pr-2">
+        <span
+          className={cn(
+            'inline-flex items-center gap-2 text-[12px]',
+            isDirty ? 'text-status-cooling' : 'text-muted-foreground',
+          )}
+          aria-live="polite"
+        >
+          {isDirty ? (
+            <span className="h-1.5 w-1.5 rounded-full bg-status-cooling" aria-hidden />
+          ) : (
+            <Check className="h-3.5 w-3.5 text-status-active" aria-hidden />
+          )}
           {isDirty ? t('settings.bar.unsaved') : t('settings.bar.saved')}
         </span>
         <div className="flex items-center gap-2">
@@ -678,6 +689,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
           </Button>
         </div>
       </footer>
+      </div>
     </form>
   );
 }

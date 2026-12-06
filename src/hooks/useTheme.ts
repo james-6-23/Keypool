@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { isTauri } from '@/lib/ipc';
 
 export type Theme = 'dark' | 'light';
@@ -9,29 +9,65 @@ const STORAGE_KEY = 'keypool:theme';
  * Theme lives in localStorage, not in `Settings`. CONTRACT.md §3.1 has no
  * theme field and this is pure presentation, so it does not need to round-trip
  * through the backend.
+ *
+ * A single module-level store keeps every `useTheme()` caller (sidebar footer,
+ * ⌘K palette, Toaster) in sync — toggling from one place updates them all.
  */
-export function useTheme(): [Theme, () => void] {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    return stored === 'light' ? 'light' : 'dark';
-  });
+function readStoredTheme(): Theme {
+  try {
+    return localStorage.getItem(STORAGE_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+let currentTheme: Theme = readStoredTheme();
+const listeners = new Set<() => void>();
+
+function applyTheme(theme: Theme) {
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+  try {
     localStorage.setItem(STORAGE_KEY, theme);
-    // The sidebar vibrancy material follows the native window appearance,
-    // not CSS, so keep the window in step with the in-app theme.
-    if (isTauri()) {
-      void import('@tauri-apps/api/window')
-        .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
-        .catch(() => {
-          // Appearance sync is cosmetic; never surface it as an error.
-        });
-    }
-  }, [theme]);
+  } catch {
+    /* private mode */
+  }
+  // The sidebar vibrancy material follows the native window appearance,
+  // not CSS, so keep the window in step with the in-app theme.
+  if (isTauri()) {
+    void import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
+      .catch(() => {
+        // Appearance sync is cosmetic; never surface it as an error.
+      });
+  }
+}
+
+function setTheme(theme: Theme) {
+  if (theme === currentTheme) return;
+  currentTheme = theme;
+  applyTheme(theme);
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+const getSnapshot = () => currentTheme;
+
+export function useTheme(): [Theme, () => void] {
+  const theme = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  // Ensure the DOM reflects the stored theme on first mount.
+  useEffect(() => {
+    applyTheme(currentTheme);
+  }, []);
 
   const toggle = useCallback(() => {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+    setTheme(currentTheme === 'dark' ? 'light' : 'dark');
   }, []);
 
   return [theme, toggle];

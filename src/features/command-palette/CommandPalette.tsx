@@ -325,6 +325,14 @@ export function CommandPalette() {
     setSelectedIndex(0);
   }, [query]);
 
+  // Keep the keyboard-highlighted row visible while arrowing through a long list.
+  useEffect(() => {
+    if (!wb.commandPaletteOpen) return;
+    document
+      .querySelector<HTMLElement>(`[data-cmd-index="${selectedIndex}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIndex, wb.commandPaletteOpen]);
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -355,13 +363,15 @@ export function CommandPalette() {
       onOpenChange={wb.setCommandPaletteOpen}
     >
       <DialogContent
-        className="max-w-[34rem] gap-0 overflow-hidden p-0"
+        hideClose
+        aria-describedby={undefined}
+        className="top-[18%] max-w-[35rem] translate-y-0 gap-0 overflow-hidden rounded-[22px] p-0"
         onKeyDown={onKeyDown}
       >
         <DialogTitle className="sr-only">
           {t('workbench.command.trigger')}
         </DialogTitle>
-        <div className="flex items-center gap-2.5 border-b border-border/80 px-3.5 py-2.5">
+        <div className="flex items-center gap-2.5 border-b border-border/50 px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
           <input
             type="text"
@@ -369,14 +379,14 @@ export function CommandPalette() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('workbench.command.placeholder')}
-            className="h-7 w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="h-7 w-full bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          <kbd className="rounded-full border border-border/60 bg-foreground/[0.05] px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-[24rem] overflow-y-auto p-1.5">
+        <div className="max-h-[min(24rem,60vh)] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-10 text-center text-[12.5px] text-muted-foreground">
               {t('workbench.command.empty')}
@@ -386,8 +396,8 @@ export function CommandPalette() {
               const groupItems = items.filter((item) => item.group === group.id);
               if (groupItems.length === 0) return null;
               return (
-                <div key={group.id} className="mb-1.5 last:mb-0">
-                  <div className="px-2.5 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                <div key={group.id} className="mb-2 last:mb-0">
+                  <div className="px-2.5 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/80">
                     {group.title}
                   </div>
                   {groupItems.map((item) => {
@@ -397,16 +407,22 @@ export function CommandPalette() {
                       <button
                         key={item.id}
                         type="button"
+                        data-cmd-index={idx}
                         onMouseEnter={() => setSelectedIndex(idx)}
                         onClick={item.run}
                         className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors',
+                          'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition-all duration-150',
                           active
-                            ? 'bg-primary/12 text-foreground'
-                            : 'text-foreground/85 hover:bg-muted/60',
+                            ? 'bg-primary/[0.13] text-foreground dark:bg-primary/[0.2]'
+                            : 'text-foreground/85 hover:bg-foreground/[0.045]',
                         )}
                       >
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                        <span
+                          className={cn(
+                            'flex h-5 w-5 shrink-0 items-center justify-center',
+                            active ? 'text-primary' : 'text-muted-foreground',
+                          )}
+                        >
                           {item.icon}
                         </span>
                         <span className="min-w-0 flex-1 truncate font-medium">
@@ -418,7 +434,7 @@ export function CommandPalette() {
                           </span>
                         )}
                         {item.shortcut && (
-                          <kbd className="rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          <kbd className="rounded-full border border-border/60 bg-foreground/[0.05] px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {item.shortcut}
                           </kbd>
                         )}

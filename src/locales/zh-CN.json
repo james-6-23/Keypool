@@ -140,7 +140,7 @@
   },
   "import": {
     "trigger": "批量导入",
-    "title": "导入 key",
+    "title": "导入 Key",
     "description": "先选择供应商 Key 池，再粘贴用换行或逗号分隔的 Key。首尾空白会被去掉，粘贴内部的重复会自动忽略。",
     "provider": "Key 池",
     "descriptionByProvider": {
@@ -678,6 +678,9 @@
     }
   },
   "keys": {
+    "resetFilters": "重置筛选",
+    "resetSort": "恢复默认排序",
+    "shiftSelectHint": "Shift + 点击复选框可连选 · 按 / 搜索",
     "searchPlaceholder": "搜索掩码或备注…",
     "searchAria": "搜索 key",
     "clearSearchAria": "清除搜索",

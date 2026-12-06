@@ -1,14 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Check,
   Copy,
   Loader2,
+  Minus,
   Power,
   RefreshCw,
+  RotateCcw,
   Search,
   Stethoscope,
   Trash2,
@@ -18,12 +28,10 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState } from '@/components/EmptyState';
 import { TableSkeleton } from '@/components/Skeleton';
@@ -61,7 +69,7 @@ import {
 } from '@/stores/workbenchStore';
 import { cn, formatNumber, formatRelative } from '@/lib/utils';
 
-const ROW_HEIGHT = 50;
+const ROW_HEIGHT = 58;
 const collator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
@@ -74,7 +82,72 @@ function formatMoney(value: number | null, currency: string | null): string {
   return currency ? `${value.toFixed(2)} ${currency}` : value.toFixed(2);
 }
 
+function balanceRatio(key: ApiKey): number | null {
+  if (key.creditsRemaining === null) return null;
+  const total =
+    key.creditsTotal !== null && key.creditsTotal > 0
+      ? key.creditsTotal
+      : key.creditsUsed !== null && key.creditsUsed + key.creditsRemaining > 0
+        ? key.creditsUsed + key.creditsRemaining
+        : null;
+  if (total === null || total <= 0) return null;
+  return Math.max(0, Math.min(100, (key.creditsRemaining / total) * 100));
+}
+
 type SortKey = KeysFilterState['sortKey'];
+
+function GlassCheckbox({
+  checked,
+  indeterminate = false,
+  onChange,
+  onClick,
+  ariaLabel,
+}: {
+  checked: boolean;
+  indeterminate?: boolean;
+  onChange: () => void;
+  onClick?: (e: MouseEvent<HTMLLabelElement>) => void;
+  ariaLabel: string;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+
+  const active = checked || indeterminate;
+  return (
+    <label
+      onClick={onClick}
+      className="relative inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-foreground/[0.05]"
+    >
+      <input
+        ref={inputRef}
+        type="checkbox"
+        checked={checked}
+        onChange={onChange}
+        aria-label={ariaLabel}
+        className="peer sr-only"
+      />
+      <span
+        aria-hidden
+        className={cn(
+          'flex h-[15px] w-[15px] items-center justify-center rounded-[5px] border transition-all duration-150 ease-apple peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-1',
+          active
+            ? 'border-primary bg-primary text-primary-foreground shadow-[0_1px_4px_hsl(var(--primary)/0.4)]'
+            : 'border-foreground/25 bg-background/70 hover:border-foreground/45 dark:border-white/20 dark:bg-white/[0.04]',
+        )}
+      >
+        {indeterminate ? (
+          <Minus className="h-2.5 w-2.5" strokeWidth={3} />
+        ) : checked ? (
+          <Check className="h-2.5 w-2.5" strokeWidth={3} />
+        ) : null}
+      </span>
+    </label>
+  );
+}
 
 function SortHeader({
   label,
@@ -122,9 +195,9 @@ function SortHeader({
         <span className="truncate">{label}</span>
         {active &&
           (dir === 'asc' ? (
-            <ArrowUp className="h-3 w-3 shrink-0" aria-hidden />
+            <ArrowUp className="h-3 w-3 shrink-0 text-primary" aria-hidden />
           ) : (
-            <ArrowDown className="h-3 w-3 shrink-0" aria-hidden />
+            <ArrowDown className="h-3 w-3 shrink-0 text-primary" aria-hidden />
           ))}
       </button>
     </div>
@@ -152,8 +225,11 @@ export function KeysScreen() {
   const { keysFilter, setKeysFilter, providerScope } = wb;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const lastClickedIndexRef = useRef<number | null>(null);
+  const shiftPressedRef = useRef(false);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(
     null,
   );
@@ -161,7 +237,7 @@ export function KeysScreen() {
   const probeModel =
     settings.data?.claudeProbeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
 
-  // `/` shortcut focuses the key search box when not typing in an input.
+  // `/` focuses search; `Esc` clears selection.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (
@@ -211,6 +287,46 @@ export function KeysScreen() {
     return [...set].sort();
   }, [providerKeys]);
 
+  // Live per-view counts for the quick-filter pill strip.
+  const viewCounts = useMemo(() => {
+    let active = 0;
+    let cooling = 0;
+    let dead = 0;
+    let disabled = 0;
+    let claudeRoutable = 0;
+    let claudeAvailable = 0;
+    let claudeNeedsCheck = 0;
+    let creditsRefreshFailed = 0;
+
+    for (const key of providerKeys) {
+      if (key.status === 'active') active++;
+      else if (key.status === 'cooling') cooling++;
+      else if (key.status === 'dead') dead++;
+      else if (key.status === 'disabled') disabled++;
+
+      if (key.creditsError !== null) creditsRefreshFailed++;
+
+      if (key.provider === 'openRouter') {
+        const st = persistedClaudeProbeState(key, probeModel);
+        if (st === 'available') claudeAvailable++;
+        else claudeNeedsCheck++;
+        if (isClaudeRoutable(key, probeModel)) claudeRoutable++;
+      }
+    }
+
+    return {
+      all: providerKeys.length,
+      active,
+      cooling,
+      dead,
+      disabled,
+      claudeRoutable,
+      claudeAvailable,
+      claudeNeedsCheck,
+      creditsRefreshFailed,
+    };
+  }, [providerKeys, probeModel]);
+
   const filteredKeys = useMemo(() => {
     const q = keysFilter.search.trim().toLowerCase();
     const list = providerKeys.filter((key) => {
@@ -218,7 +334,8 @@ export function KeysScreen() {
         const matchesText =
           key.keyMasked.toLowerCase().includes(q) ||
           key.label.toLowerCase().includes(q) ||
-          (key.lastError ?? '').toLowerCase().includes(q);
+          (key.lastError ?? '').toLowerCase().includes(q) ||
+          (key.creditsError ?? '').toLowerCase().includes(q);
         if (!matchesText) return false;
       }
 
@@ -320,6 +437,7 @@ export function KeysScreen() {
   );
 
   useEffect(() => {
+    lastClickedIndexRef.current = null;
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -356,9 +474,28 @@ export function KeysScreen() {
     });
   };
 
+  const hasActiveFilters =
+    keysFilter.view !== 'all' ||
+    keysFilter.search.trim().length > 0 ||
+    (providerScope === 'deepSeek' && keysFilter.currency !== 'all') ||
+    keysFilter.sortKey !== 'default';
+
+  const resetAllFilters = () => {
+    setKeysFilter({
+      search: '',
+      view: 'all',
+      currency: 'all',
+      sortKey: 'default',
+      sortDir: 'desc',
+    });
+  };
+
   const allSelected =
     filteredKeys.length > 0 &&
     effectiveSelectedIds.length === filteredKeys.length;
+  const someSelected =
+    effectiveSelectedIds.length > 0 &&
+    effectiveSelectedIds.length < filteredKeys.length;
 
   const toggleAllFiltered = () => {
     if (allSelected) {
@@ -368,13 +505,26 @@ export function KeysScreen() {
     }
   };
 
-  const toggleRow = (id: string) => {
+  const toggleRow = (id: string, index: number, shiftKey = false) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (shiftKey && lastClickedIndexRef.current !== null) {
+        const start = Math.min(lastClickedIndexRef.current, index);
+        const end = Math.max(lastClickedIndexRef.current, index);
+        const shouldSelect = !prev.has(id);
+        for (let i = start; i <= end; i++) {
+          const item = filteredKeys[i];
+          if (!item) continue;
+          if (shouldSelect) next.add(item.id);
+          else next.delete(item.id);
+        }
+      } else {
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+      }
       return next;
     });
+    lastClickedIndexRef.current = index;
   };
 
   const requestDeleteOne = (key: ApiKey) => {
@@ -433,7 +583,13 @@ export function KeysScreen() {
 
   const handleCopyOne = (key: ApiKey) => {
     copyKey.mutate(key.id, {
-      onSuccess: () => toast.success(t('keys.toast.copied')),
+      onSuccess: () => {
+        setCopiedId(key.id);
+        window.setTimeout(() => {
+          setCopiedId((cur) => (cur === key.id ? null : cur));
+        }, 1400);
+        toast.success(t('keys.toast.copied'));
+      },
       onError: (err) => toast.error(err.message),
     });
   };
@@ -465,529 +621,854 @@ export function KeysScreen() {
   );
 
   const showClaudeCol = providerScope !== 'deepSeek';
+  const gridColsClass = showClaudeCol
+    ? 'grid-cols-[28px_minmax(210px,2.3fr)_114px_122px_108px_78px_100px_138px]'
+    : 'grid-cols-[28px_minmax(230px,2.5fr)_114px_134px_92px_108px_138px]';
+
+  const statusPills: ReadonlyArray<{
+    id: KeyListView;
+    label: string;
+    count: number;
+    dotClass?: string;
+    alwaysShow?: boolean;
+  }> = [
+    {
+      id: 'all',
+      label: t('keys.filter.allStatuses'),
+      count: viewCounts.all,
+      alwaysShow: true,
+    },
+    {
+      id: 'active',
+      label: t('keyStatus.active.label'),
+      count: viewCounts.active,
+      dotClass: 'bg-status-active',
+      alwaysShow: true,
+    },
+    {
+      id: 'cooling',
+      label: t('keyStatus.cooling.label'),
+      count: viewCounts.cooling,
+      dotClass: 'bg-status-cooling',
+    },
+    {
+      id: 'dead',
+      label: t('keyStatus.dead.label'),
+      count: viewCounts.dead,
+      dotClass: 'bg-status-dead',
+    },
+    {
+      id: 'disabled',
+      label: t('keyStatus.disabled.label'),
+      count: viewCounts.disabled,
+      dotClass: 'bg-status-disabled',
+    },
+  ];
+
+  const capabilityPills: ReadonlyArray<{
+    id: KeyListView;
+    label: string;
+    count: number;
+    claudeIcon?: boolean;
+    danger?: boolean;
+    alwaysShow?: boolean;
+  }> = [
+    ...(showClaudeCol
+      ? [
+          {
+            id: 'claudeRoutable' as const,
+            label: t('dashboard.pool.claudeRoutable'),
+            count: viewCounts.claudeRoutable,
+            claudeIcon: true,
+            alwaysShow: true,
+          },
+          {
+            id: 'claudeAvailable' as const,
+            label: t('dashboard.pool.claudeAvailable'),
+            count: viewCounts.claudeAvailable,
+            alwaysShow: true,
+          },
+          {
+            id: 'claudeNeedsCheck' as const,
+            label: t('keys.view.claudeNeedsCheck'),
+            count: viewCounts.claudeNeedsCheck,
+          },
+        ]
+      : []),
+    {
+      id: 'creditsRefreshFailed' as const,
+      label: t('keys.view.creditsRefreshFailed'),
+      count: viewCounts.creditsRefreshFailed,
+      danger: true,
+    },
+  ];
+
+  const visibleStatusPills = statusPills.filter(
+    (p) => p.alwaysShow || p.count > 0 || keysFilter.view === p.id,
+  );
+  const visibleCapPills = capabilityPills.filter(
+    (p) => p.alwaysShow || p.count > 0 || keysFilter.view === p.id,
+  );
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden">
-      {/* Summary & Filter Toolbar — search/filter/sort stay interactive even while probing */}
-      <div className="toolbar gap-2 px-5 py-2.5">
-        <div className="relative min-w-[12rem] max-w-[18rem] flex-1">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <Input
-            ref={searchInputRef}
-            value={keysFilter.search}
-            onChange={(e) =>
-              setKeysFilter((prev) => ({ ...prev, search: e.target.value }))
-            }
-            placeholder={t('keys.searchPlaceholder')}
-            className="h-8 pl-8 pr-7 text-[12px]"
-          />
-          {keysFilter.search && (
-            <button
-              type="button"
-              onClick={() =>
-                setKeysFilter((prev) => ({ ...prev, search: '' }))
+    <div className="relative flex h-full flex-col overflow-hidden px-4 pb-3 pt-1">
+      <div className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
+        {/* Tier 1 Toolbar: Search + Provider Balance Summary + Primary Batch Actions */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/40 bg-foreground/[0.015] px-4 py-2.5">
+          <div className="relative min-w-[13rem] max-w-[20rem] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/80"
+              aria-hidden
+            />
+            <Input
+              ref={searchInputRef}
+              value={keysFilter.search}
+              onChange={(e) =>
+                setKeysFilter((prev) => ({ ...prev, search: e.target.value }))
               }
-              aria-label={t('common.clear')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        <Select
-          value={keysFilter.view}
-          onValueChange={(value) =>
-            setKeysFilter((prev) => ({ ...prev, view: value as KeyListView }))
-          }
-        >
-          <SelectTrigger className="h-8 w-[10.5rem] text-[12px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('keys.filter.allStatuses')}</SelectItem>
-            <SelectItem value="active">{t('keyStatus.active.label')}</SelectItem>
-            <SelectItem value="cooling">
-              {t('keyStatus.cooling.label')}
-            </SelectItem>
-            <SelectItem value="dead">{t('keyStatus.dead.label')}</SelectItem>
-            <SelectItem value="disabled">
-              {t('keyStatus.disabled.label')}
-            </SelectItem>
-            {showClaudeCol && (
-              <>
-                <SelectItem value="claudeRoutable">
-                  {t('dashboard.pool.claudeRoutable')}
-                </SelectItem>
-                <SelectItem value="claudeAvailable">
-                  {t('dashboard.pool.claudeAvailable')}
-                </SelectItem>
-                <SelectItem value="claudeNeedsCheck">
-                  {t('keys.view.claudeNeedsCheck')}
-                </SelectItem>
-              </>
+              placeholder={t('keys.searchPlaceholder')}
+              className="h-8 rounded-full pl-8 pr-8 text-[12px]"
+            />
+            {keysFilter.search ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setKeysFilter((prev) => ({ ...prev, search: '' }))
+                }
+                aria-label={t('common.clear')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full border border-border/60 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/80">
+                /
+              </kbd>
             )}
-            <SelectItem value="creditsRefreshFailed">
-              {t('keys.view.creditsRefreshFailed')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+          </div>
 
-        {providerScope === 'deepSeek' && availableCurrencies.length > 1 && (
-          <Select
-            value={keysFilter.currency}
-            onValueChange={(value) =>
-              setKeysFilter((prev) => ({ ...prev, currency: value }))
-            }
-          >
-            <SelectTrigger className="h-8 w-[6.5rem] text-[12px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('keys.filter.allCurrencies')}</SelectItem>
-              {availableCurrencies.map((c) => (
-                <SelectItem key={c} value={c}>
-                  {c}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
+          {/* Provider total balance glass pills */}
+          <div className="workbench-hide-narrow items-center gap-1.5 text-[11.5px]">
+            {(providerScope === 'all' || providerScope === 'openRouter') &&
+              openRouterTotal.amount !== null && (
+                <span className="glass-pill tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-semibold text-foreground">
+                  <OpenRouter size={13} />
+                  <span>{formatProviderCreditsTotal(openRouterTotal)}</span>
+                </span>
+              )}
+            {(providerScope === 'all' || providerScope === 'deepSeek') &&
+              deepSeekTotal.amount !== null && (
+                <span className="glass-pill tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-semibold text-foreground">
+                  <DeepSeek.Color size={13} />
+                  <span>{formatProviderCreditsTotal(deepSeekTotal)}</span>
+                </span>
+              )}
+          </div>
 
-        {/* Provider total balance badges (visible in both All and single-provider scopes) */}
-        <div className="workbench-hide-narrow items-center gap-1.5 text-[11.5px]">
-          {(providerScope === 'all' || providerScope === 'openRouter') &&
-            openRouterTotal.amount !== null && (
-              <span className="tabular inline-flex items-center gap-1 rounded-md border border-border/70 bg-card px-2 py-1 font-medium">
-                <OpenRouter size={12} />
-                <span>{formatProviderCreditsTotal(openRouterTotal)}</span>
-              </span>
+          <div className="ml-auto flex items-center gap-1.5">
+            {unauthorizedIds.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 border-status-dead/35 bg-status-dead/[0.06] text-[12px] text-status-dead hover:bg-status-dead/12"
+                onClick={requestDeleteUnauthorized}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                <span>
+                  {t('keys.deleteUnauthorized')} · {unauthorizedIds.length}
+                </span>
+              </Button>
             )}
-          {(providerScope === 'all' || providerScope === 'deepSeek') &&
-            deepSeekTotal.amount !== null && (
-              <span className="tabular inline-flex items-center gap-1 rounded-md border border-border/70 bg-card px-2 py-1 font-medium">
-                <DeepSeek.Color size={12} />
-                <span>{formatProviderCreditsTotal(deepSeekTotal)}</span>
-              </span>
-            )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-1.5">
-          {unauthorizedIds.length > 0 && (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5 border-status-dead/40 text-[12px] text-status-dead hover:bg-status-dead/10"
-              onClick={requestDeleteUnauthorized}
+              disabled={creditTask.isBusy || filteredKeys.length === 0}
+              onClick={() =>
+                creditTask.refreshCredits(
+                  filteredKeys.map((k) => k.id),
+                  'all',
+                )
+              }
+              className="h-8 gap-1.5 text-[12px]"
             >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden />
-              <span>
-                {t('keys.deleteUnauthorized', { count: unauthorizedIds.length })}
+              <RefreshCw
+                className={cn(
+                  'h-3.5 w-3.5',
+                  creditTask.isBusy && 'animate-spin',
+                )}
+                aria-hidden
+              />
+              <span className="workbench-label-wide">
+                {t('keys.refreshCredits')}
               </span>
             </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={creditTask.isBusy || filteredKeys.length === 0}
-            onClick={() =>
-              creditTask.refreshCredits(
-                filteredKeys.map((k) => k.id),
-                'all',
-              )
-            }
-            className="h-8 gap-1.5 text-[12px]"
-          >
-            <RefreshCw
-              className={cn(
-                'h-3.5 w-3.5',
-                creditTask.isBusy && 'animate-spin',
-              )}
-              aria-hidden
-            />
-            <span className="workbench-label-wide">
-              {t('keys.refreshCredits')}
-            </span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={probeTask.isBusy || filteredKeys.length === 0}
-            onClick={() =>
-              probeTask.runProbe(
-                filteredKeys.map((k) => k.id),
-                'all',
-              )
-            }
-            className="h-8 gap-1.5 text-[12px]"
-          >
-            <Stethoscope className="h-3.5 w-3.5" aria-hidden />
-            <span className="workbench-label-wide">{t('keys.probeAll')}</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Full-dataset Virtualized Table (no 50-row pagination) */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {keysQuery.isLoading ? (
-          <div className="p-5">
-            <TableSkeleton label={t('keys.loading')} rows={10} />
-          </div>
-        ) : keysQuery.isError ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <AlertCircle className="h-7 w-7 text-status-dead" />
-            <p className="text-[13px] font-medium">{keysQuery.error.message}</p>
-          </div>
-        ) : filteredKeys.length === 0 ? (
-          <EmptyState
-            title={t('keys.empty.title')}
-            description={t('keys.empty.desc')}
-            action={
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => wb.openImportDialog()}
-              >
-                {t('keys.import')}
-              </Button>
-            }
-          />
-        ) : (
-          <>
-            {/* Sortable Header Row */}
-            <div
-              role="row"
-              className={cn(
-                'grid shrink-0 items-center gap-3 border-b border-border/70 bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground',
-                showClaudeCol
-                  ? 'grid-cols-[24px_minmax(180px,2.2fr)_110px_110px_96px_76px_100px_108px]'
-                  : 'grid-cols-[24px_minmax(180px,2.4fr)_110px_120px_84px_104px_108px]',
-              )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={probeTask.isBusy || filteredKeys.length === 0}
+              onClick={() =>
+                probeTask.runProbe(
+                  filteredKeys.map((k) => k.id),
+                  'all',
+                )
+              }
+              className="h-8 gap-1.5 text-[12px]"
             >
-              <div className="flex items-center justify-center">
-                <input
-                  type="checkbox"
-                  checked={allSelected}
-                  onChange={toggleAllFiltered}
-                  aria-label={t('keys.selectAll')}
-                  className="h-3.5 w-3.5 rounded border-input accent-primary"
-                />
-              </div>
-              <SortHeader
-                label={t('keys.col.key')}
-                colKey="label"
-                activeKey={keysFilter.sortKey}
-                dir={keysFilter.sortDir}
-                onSort={handleSort}
+              <Stethoscope
+                className={cn(
+                  'h-3.5 w-3.5',
+                  probeTask.isBusy && 'animate-pulse text-primary',
+                )}
+                aria-hidden
               />
-              <SortHeader
-                label={t('keys.col.status')}
-                colKey="status"
-                activeKey={keysFilter.sortKey}
-                dir={keysFilter.sortDir}
-                onSort={handleSort}
-              />
-              <SortHeader
-                label={t('keys.col.remaining')}
-                colKey="creditsRemaining"
-                activeKey={keysFilter.sortKey}
-                dir={keysFilter.sortDir}
-                align="right"
-                onSort={handleSort}
-              />
-              {showClaudeCol && (
+              <span className="workbench-label-wide">{t('keys.probeAll')}</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Tier 2 Quick-Filter Pill Strip with Live Counts */}
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/45 px-4 py-2 text-[11.5px]">
+          {visibleStatusPills.map((pill) => {
+            const active = keysFilter.view === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() =>
+                  setKeysFilter((prev) => ({ ...prev, view: pill.id }))
+                }
+                className={cn(
+                  'inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 font-medium transition-all duration-150',
+                  active
+                    ? 'border-primary/40 bg-primary/12 text-foreground shadow-[inset_0_1px_0_hsl(0_0%_100%/0.45)]'
+                    : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
+                )}
+              >
+                {pill.dotClass && (
+                  <span
+                    className={cn('h-1.5 w-1.5 rounded-full', pill.dotClass)}
+                    aria-hidden
+                  />
+                )}
+                <span>{pill.label}</span>
+                <span
+                  className={cn(
+                    'tabular text-[10.5px]',
+                    active ? 'text-primary' : 'text-muted-foreground/80',
+                  )}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
+
+          {visibleCapPills.length > 0 && (
+            <span className="mx-0.5 h-3.5 w-px bg-border/60" aria-hidden />
+          )}
+
+          {visibleCapPills.map((pill) => {
+            const active = keysFilter.view === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() =>
+                  setKeysFilter((prev) => ({
+                    ...prev,
+                    view: prev.view === pill.id ? 'all' : pill.id,
+                  }))
+                }
+                className={cn(
+                  'inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 font-medium transition-all duration-150',
+                  active
+                    ? pill.danger
+                      ? 'border-status-dead/45 bg-status-dead/14 text-status-dead'
+                      : 'border-primary/40 bg-primary/12 text-foreground shadow-[inset_0_1px_0_hsl(0_0%_100%/0.45)]'
+                    : pill.danger
+                      ? 'border-status-dead/20 bg-status-dead/[0.06] text-status-dead/90 hover:bg-status-dead/12'
+                      : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
+                )}
+              >
+                {pill.claudeIcon && <Claude.Color size={11} />}
+                {pill.danger && (
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden />
+                )}
+                <span>{pill.label}</span>
+                <span
+                  className={cn(
+                    'tabular text-[10.5px]',
+                    active
+                      ? pill.danger
+                        ? 'text-status-dead'
+                        : 'text-primary'
+                      : pill.danger
+                        ? 'text-status-dead/80'
+                        : 'text-muted-foreground/80',
+                  )}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
+
+          {providerScope === 'deepSeek' && availableCurrencies.length > 1 && (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-border/60" aria-hidden />
+              {availableCurrencies.map((cur) => {
+                const active = keysFilter.currency === cur;
+                return (
+                  <button
+                    key={cur}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setKeysFilter((prev) => ({
+                        ...prev,
+                        currency: prev.currency === cur ? 'all' : cur,
+                      }))
+                    }
+                    className={cn(
+                      'inline-flex h-6 items-center rounded-full border px-2.5 font-mono text-[11px] font-medium transition-all',
+                      active
+                        ? 'border-primary/40 bg-primary/12 text-primary'
+                        : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
+                    )}
+                  >
+                    {cur}
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="ml-auto inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden />
+              <span>{t('keys.resetFilters')}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Full-dataset Virtualized Table */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {keysQuery.isLoading ? (
+            <div className="p-5">
+              <TableSkeleton label={t('keys.loading')} rows={10} />
+            </div>
+          ) : keysQuery.isError ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+              <AlertCircle className="h-7 w-7 text-status-dead" />
+              <p className="text-[13px] font-medium">
+                {keysQuery.error.message}
+              </p>
+            </div>
+          ) : filteredKeys.length === 0 ? (
+            <EmptyState
+              title={t('keys.empty.title')}
+              description={t('keys.empty.desc')}
+              action={
+                hasActiveFilters && providerKeys.length > 0 ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={resetAllFilters}
+                    className="gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                    <span>{t('keys.resetFilters')}</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => wb.openImportDialog()}
+                  >
+                    {t('keys.import')}
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <>
+              {/* Sortable Header Row */}
+              <div
+                role="row"
+                className={cn(
+                  'grid shrink-0 items-center gap-3 border-b border-border/45 bg-foreground/[0.02] px-4 py-2 text-[11px] font-medium text-muted-foreground',
+                  gridColsClass,
+                )}
+              >
+                <div className="flex items-center justify-center">
+                  <GlassCheckbox
+                    checked={allSelected}
+                    indeterminate={someSelected}
+                    onChange={toggleAllFiltered}
+                    ariaLabel={t('keys.selectAll')}
+                  />
+                </div>
                 <SortHeader
-                  label="Claude"
-                  colKey="claude"
+                  label={t('keys.col.key')}
+                  colKey="label"
                   activeKey={keysFilter.sortKey}
                   dir={keysFilter.sortDir}
                   onSort={handleSort}
                 />
-              )}
-              <SortHeader
-                label={t('keys.col.requests')}
-                colKey="requests"
-                activeKey={keysFilter.sortKey}
-                dir={keysFilter.sortDir}
-                align="right"
-                onSort={handleSort}
-              />
-              <SortHeader
-                label={t('keys.col.lastUsed')}
-                colKey="lastUsed"
-                activeKey={keysFilter.sortKey}
-                dir={keysFilter.sortDir}
-                align="right"
-                onSort={handleSort}
-              />
-              <div className="text-right">{t('keys.col.actions')}</div>
-            </div>
+                <SortHeader
+                  label={t('keys.col.status')}
+                  colKey="status"
+                  activeKey={keysFilter.sortKey}
+                  dir={keysFilter.sortDir}
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label={t('keys.col.remaining')}
+                  colKey="creditsRemaining"
+                  activeKey={keysFilter.sortKey}
+                  dir={keysFilter.sortDir}
+                  align="right"
+                  onSort={handleSort}
+                />
+                {showClaudeCol && (
+                  <SortHeader
+                    label="Claude"
+                    colKey="claude"
+                    activeKey={keysFilter.sortKey}
+                    dir={keysFilter.sortDir}
+                    onSort={handleSort}
+                    className="pl-3"
+                  />
+                )}
+                <SortHeader
+                  label={t('keys.col.requests')}
+                  colKey="requests"
+                  activeKey={keysFilter.sortKey}
+                  dir={keysFilter.sortDir}
+                  align="right"
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label={t('keys.col.lastUsed')}
+                  colKey="lastUsed"
+                  activeKey={keysFilter.sortKey}
+                  dir={keysFilter.sortDir}
+                  align="right"
+                  onSort={handleSort}
+                />
+                <div className="pr-1 text-right">{t('keys.col.actions')}</div>
+              </div>
 
-            {/* Virtualized Scroll Viewport */}
-            <div
-              ref={scrollParentRef}
-              className="min-h-0 flex-1 overflow-y-auto"
-            >
+              {/* Virtualized Scroll Viewport */}
               <div
-                style={{
-                  height: `${rowVirtualizer.getTotalSize()}px`,
-                  position: 'relative',
-                  width: '100%',
-                }}
+                ref={scrollParentRef}
+                className="min-h-0 flex-1 overflow-y-auto py-1"
               >
-                {(() => {
-                  const virtualItems = rowVirtualizer.getVirtualItems();
-                  const rendered =
-                    virtualItems.length > 0
-                      ? virtualItems
-                      : filteredKeys.slice(0, 50).map((_, index) => ({
-                          index,
-                          size: ROW_HEIGHT,
-                          start: index * ROW_HEIGHT,
-                        }));
-                  return rendered.map((virtualRow) => {
-                  const key = filteredKeys[virtualRow.index]!;
-                  const isSelected = selected.has(key.id);
-                  const isInspected = wb.inspectedKeyId === key.id;
-                  const isProbingRow =
-                    probeTask.run?.pendingIds.has(key.id) ?? false;
-                  const isRefreshingRow = creditTask.pendingIds.has(key.id);
-                  const claudeState =
-                    key.provider === 'openRouter'
-                      ? isProbingRow
-                        ? 'checking'
-                        : persistedClaudeProbeState(key, probeModel)
-                      : null;
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    position: 'relative',
+                    width: '100%',
+                  }}
+                >
+                  {(() => {
+                    const virtualItems = rowVirtualizer.getVirtualItems();
+                    const rendered =
+                      virtualItems.length > 0
+                        ? virtualItems
+                        : filteredKeys.slice(0, 50).map((_, index) => ({
+                            index,
+                            size: ROW_HEIGHT,
+                            start: index * ROW_HEIGHT,
+                          }));
+                    return rendered.map((virtualRow) => {
+                      const key = filteredKeys[virtualRow.index]!;
+                      const isSelected = selected.has(key.id);
+                      const isInspected = wb.inspectedKeyId === key.id;
+                      const isProbingRow =
+                        probeTask.run?.pendingIds.has(key.id) ?? false;
+                      const isRefreshingRow = creditTask.pendingIds.has(key.id);
+                      const isCopied = copiedId === key.id;
+                      const claudeState =
+                        key.provider === 'openRouter'
+                          ? isProbingRow
+                            ? 'checking'
+                            : persistedClaudeProbeState(key, probeModel)
+                          : null;
 
-                  const lowBalance =
-                    key.provider === 'openRouter' &&
-                    key.creditsRemaining !== null &&
-                    key.creditsRemaining > 0 &&
-                    key.creditsRemaining <= CLAUDE_ROUTABLE_CREDITS_MINIMUM;
+                      const lowBalance =
+                        key.provider === 'openRouter' &&
+                        key.creditsRemaining !== null &&
+                        key.creditsRemaining > 0 &&
+                        key.creditsRemaining <= CLAUDE_ROUTABLE_CREDITS_MINIMUM;
+                      const ratio = balanceRatio(key);
+                      const rowError = key.creditsError || key.lastError;
 
-                  return (
-                    <div
-                      key={key.id}
-                      role="row"
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        height: `${virtualRow.size}px`,
-                        transform: `translateY(${virtualRow.start}px)`,
-                      }}
-                      onClick={() => wb.setInspectedKeyId(key.id)}
-                      className={cn(
-                        'grid cursor-pointer items-center gap-3 border-b border-border/50 px-5 text-[12px] transition-colors hover:bg-foreground/[0.03]',
-                        showClaudeCol
-                          ? 'grid-cols-[24px_minmax(180px,2.2fr)_110px_110px_96px_76px_100px_108px]'
-                          : 'grid-cols-[24px_minmax(180px,2.4fr)_110px_120px_84px_104px_108px]',
-                        isSelected && 'bg-primary/[0.06]',
-                        isInspected && 'bg-primary/[0.09]',
-                      )}
-                    >
-                      <div
-                        className="flex items-center justify-center"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleRow(key.id)}
-                          aria-label={key.keyMasked}
-                          className="h-3.5 w-3.5 rounded border-input accent-primary"
-                        />
-                      </div>
-
-                      {/* Key + Label cell */}
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="shrink-0">
-                          {key.provider === 'openRouter' ? (
-                            <OpenRouter size={14} />
-                          ) : (
-                            <DeepSeek.Color size={14} />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          {key.label ? (
-                            <>
-                              <div className="truncate text-[12.5px] font-medium leading-tight text-foreground">
-                                {key.label}
-                              </div>
-                              <div className="truncate font-mono text-[11px] leading-tight text-muted-foreground">
-                                {key.keyMasked}
-                              </div>
-                            </>
-                          ) : (
-                            <div className="truncate font-mono text-[12px] text-foreground/90">
-                              {key.keyMasked}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Status */}
-                      <div>
-                        <StatusBadge
-                          status={key.status}
-                          cooldownUntil={key.cooldownUntil}
-                          creditsHttpStatus={creditsHttpStatus(key.creditsError)}
-                        />
-                      </div>
-
-                      {/* Remaining credits */}
-                      <div className="tabular text-right">
-                        {isRefreshingRow ? (
-                          <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                        ) : (
-                          <span
+                      return (
+                        <div
+                          key={key.id}
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: 0,
+                            width: '100%',
+                            height: `${virtualRow.size}px`,
+                            transform: `translateY(${virtualRow.start}px)`,
+                          }}
+                          className="px-2 py-[2px]"
+                        >
+                          <div
+                            role="row"
+                            onClick={() => wb.setInspectedKeyId(key.id)}
                             className={cn(
-                              'font-medium',
-                              key.creditsRemaining !== null &&
-                                key.creditsRemaining <= 0
-                                ? 'text-status-dead'
-                                : lowBalance
-                                  ? 'text-status-cooling'
-                                  : 'text-foreground',
+                              'group relative grid h-full cursor-pointer items-center gap-3 rounded-xl px-2 text-[12px] transition-all duration-150',
+                              gridColsClass,
+                              isInspected
+                                ? 'bg-primary/[0.09] shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.25)]'
+                                : isSelected
+                                  ? 'bg-primary/[0.06] shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.16)]'
+                                  : 'hover:bg-foreground/[0.035] dark:hover:bg-white/[0.04]',
                             )}
                           >
-                            {formatMoney(
-                              key.creditsRemaining,
-                              key.creditsCurrency,
+                            {/* Subtle inset bottom divider between resting rows */}
+                            {!isSelected && !isInspected && (
+                              <span
+                                aria-hidden
+                                className="pointer-events-none absolute inset-x-3 -bottom-[2px] h-px bg-border/35 transition-opacity group-hover:opacity-0"
+                              />
                             )}
-                          </span>
-                        )}
-                      </div>
 
-                      {/* Claude status (OpenRouter) */}
-                      {showClaudeCol && (
-                        <div>
-                          {key.provider === 'deepSeek' ? (
-                            <span className="text-[11px] text-muted-foreground/50">
-                              —
-                            </span>
-                          ) : claudeState === 'checking' ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-primary">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            </span>
-                          ) : claudeState === 'available' ? (
-                            <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-status-active">
-                              <Claude.Color size={12} />
-                              <span>{t('keys.claude.usable')}</span>
-                            </span>
-                          ) : claudeState === 'unavailable' ? (
-                            <span className="text-[11.5px] text-status-dead">
-                              {t('keys.claude.unavailable')}
-                            </span>
-                          ) : (
-                            <span className="text-[11.5px] text-muted-foreground">
-                              {t('keys.claude.unknown')}
-                            </span>
-                          )}
+                            {/* Checkbox with Shift+Click range selection */}
+                            <div
+                              className="flex items-center justify-center"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <GlassCheckbox
+                                checked={isSelected}
+                                onClick={(e) => {
+                                  shiftPressedRef.current = e.shiftKey;
+                                }}
+                                onChange={() => {
+                                  const shift = shiftPressedRef.current;
+                                  shiftPressedRef.current = false;
+                                  toggleRow(key.id, virtualRow.index, shift);
+                                }}
+                                ariaLabel={key.keyMasked}
+                              />
+                            </div>
+
+                            {/* Key + Provider Badge + Label + Error Indicator */}
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] border border-border/50 bg-background/70 shadow-soft dark:bg-white/[0.05]">
+                                {key.provider === 'openRouter' ? (
+                                  <OpenRouter size={14} />
+                                ) : (
+                                  <DeepSeek.Color size={14} />
+                                )}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  {key.label ? (
+                                    <span className="truncate text-[12.5px] font-semibold leading-tight text-foreground">
+                                      {key.label}
+                                    </span>
+                                  ) : (
+                                    <span className="truncate font-mono text-[12.5px] font-medium leading-tight text-foreground/95">
+                                      {key.keyMasked}
+                                    </span>
+                                  )}
+                                  {rowError && (
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <span
+                                          onClick={(e) => e.stopPropagation()}
+                                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-status-dead/12 text-status-dead"
+                                        >
+                                          <AlertTriangle className="h-2.5 w-2.5" />
+                                        </span>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        {rowError}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  )}
+                                </div>
+                                {key.label ? (
+                                  <div className="mt-0.5 truncate font-mono text-[11px] leading-tight text-muted-foreground">
+                                    {key.keyMasked}
+                                  </div>
+                                ) : providerScope === 'all' ? (
+                                  <div className="mt-0.5 truncate text-[10.5px] leading-tight text-muted-foreground/80">
+                                    {t(`providers.${key.provider}`)}
+                                  </div>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            {/* Status Badge */}
+                            <div>
+                              <StatusBadge
+                                status={key.status}
+                                cooldownUntil={key.cooldownUntil}
+                                creditsHttpStatus={creditsHttpStatus(
+                                  key.creditsError,
+                                )}
+                              />
+                            </div>
+
+                            {/* Remaining Credits + Micro Balance Ratio Bar */}
+                            <div className="flex flex-col items-end justify-center">
+                              {isRefreshingRow ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                              ) : (
+                                <>
+                                  <span
+                                    className={cn(
+                                      'tabular text-[12.5px] font-semibold leading-tight',
+                                      key.creditsRemaining !== null &&
+                                        key.creditsRemaining <= 0
+                                        ? 'text-status-dead'
+                                        : lowBalance
+                                          ? 'text-status-cooling'
+                                          : 'text-foreground',
+                                    )}
+                                  >
+                                    {formatMoney(
+                                      key.creditsRemaining,
+                                      key.creditsCurrency,
+                                    )}
+                                  </span>
+                                  {ratio !== null && (
+                                    <div
+                                      className="credit-bar-track mt-1.5"
+                                      aria-hidden
+                                    >
+                                      <span
+                                        className={cn(
+                                          'credit-bar-fill',
+                                          ratio <= 0
+                                            ? 'credit-bar-fill--dead'
+                                            : lowBalance || ratio < 20
+                                              ? 'credit-bar-fill--low'
+                                              : undefined,
+                                        )}
+                                        style={{
+                                          width: `${Math.max(ratio, ratio > 0 ? 6 : 0)}%`,
+                                        }}
+                                      />
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            {/* Claude Capability Pill (OpenRouter) */}
+                            {showClaudeCol && (
+                              <div className="pl-3">
+                                {key.provider === 'deepSeek' ? (
+                                  <span className="text-[11px] text-muted-foreground/45">
+                                    —
+                                  </span>
+                                ) : claudeState === 'checking' ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  </span>
+                                ) : claudeState === 'available' ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-status-active/20 bg-status-active/10 px-2 py-[3px] text-[11px] font-medium leading-none text-status-active">
+                                    <Claude.Color size={11} />
+                                    <span>{t('keys.claude.usable')}</span>
+                                  </span>
+                                ) : claudeState === 'unavailable' ? (
+                                  <span className="inline-flex items-center rounded-full border border-status-dead/20 bg-status-dead/10 px-2 py-[3px] text-[11px] font-medium leading-none text-status-dead">
+                                    {t('keys.claude.unavailable')}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-[3px] text-[11px] leading-none text-muted-foreground">
+                                    {t('keys.claude.unknown')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Requests */}
+                            <div className="tabular text-right font-medium text-muted-foreground">
+                              {formatNumber(key.totalRequests)}
+                            </div>
+
+                            {/* Last used */}
+                            <div className="tabular truncate text-right text-[11.5px] text-muted-foreground">
+                              {formatRelative(t, key.lastUsedAt)}
+                            </div>
+
+                            {/* Quick Row Action Cluster */}
+                            <div
+                              className="flex items-center justify-end gap-0.5 opacity-65 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className={cn(
+                                  'h-7 w-7 text-muted-foreground hover:text-foreground',
+                                  isCopied && 'text-status-active hover:text-status-active',
+                                )}
+                                onClick={() => handleCopyOne(key)}
+                                aria-label={t('keys.copyKey')}
+                                title={t('keys.copyKey')}
+                              >
+                                {isCopied ? (
+                                  <Check className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                disabled={isRefreshingRow || creditTask.isBusy}
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                onClick={() =>
+                                  creditTask.refreshCredits([key.id], 'row')
+                                }
+                                aria-label={t('keys.refreshCredits')}
+                                title={t('keys.refreshCredits')}
+                              >
+                                <RefreshCw
+                                  className={cn(
+                                    'h-3.5 w-3.5',
+                                    isRefreshingRow && 'animate-spin text-primary',
+                                  )}
+                                />
+                              </Button>
+                              {key.provider === 'openRouter' && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={isProbingRow || probeTask.isBusy}
+                                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                  onClick={() =>
+                                    probeTask.runProbe([key.id], 'row')
+                                  }
+                                  aria-label={t('keys.probeThis')}
+                                  title={t('keys.probeThis')}
+                                >
+                                  <Stethoscope
+                                    className={cn(
+                                      'h-3.5 w-3.5',
+                                      isProbingRow &&
+                                        'animate-pulse text-primary',
+                                    )}
+                                  />
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                onClick={() => handleToggleEnabled(key)}
+                                aria-label={
+                                  key.status === 'disabled'
+                                    ? t('keys.enable')
+                                    : t('keys.disable')
+                                }
+                                title={
+                                  key.status === 'disabled'
+                                    ? t('keys.enable')
+                                    : t('keys.disable')
+                                }
+                              >
+                                <Power
+                                  className={cn(
+                                    'h-3.5 w-3.5',
+                                    key.status === 'disabled'
+                                      ? 'text-muted-foreground/45'
+                                      : 'text-status-active/80',
+                                  )}
+                                />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                onClick={() => requestDeleteOne(key)}
+                                aria-label={t('common.delete')}
+                                title={t('common.delete')}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
                         </div>
-                      )}
-
-                      {/* Requests */}
-                      <div className="tabular text-right text-muted-foreground">
-                        {formatNumber(key.totalRequests)}
-                      </div>
-
-                      {/* Last used */}
-                      <div className="tabular truncate text-right text-[11.5px] text-muted-foreground">
-                        {formatRelative(t, key.lastUsedAt)}
-                      </div>
-
-                      {/* Quick row actions */}
-                      <div
-                        className="flex items-center justify-end gap-0.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                          onClick={() => handleCopyOne(key)}
-                          aria-label={t('keys.copyKey')}
-                          title={t('keys.copyKey')}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                          onClick={() => handleToggleEnabled(key)}
-                          aria-label={
-                            key.status === 'disabled'
-                              ? t('keys.enable')
-                              : t('keys.disable')
-                          }
-                          title={
-                            key.status === 'disabled'
-                              ? t('keys.enable')
-                              : t('keys.disable')
-                          }
-                        >
-                          <Power
-                            className={cn(
-                              'h-3.5 w-3.5',
-                              key.status === 'disabled' &&
-                                'text-muted-foreground/50',
-                            )}
-                          />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          onClick={() => requestDeleteOne(key)}
-                          aria-label={t('common.delete')}
-                          title={t('common.delete')}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                });
-                })()}
+                      );
+                    });
+                  })()}
+                </div>
               </div>
-            </div>
 
-            {/* Compact Status Bar */}
-            <footer className="flex shrink-0 items-center justify-between border-t border-border/70 bg-background px-5 py-1.5 text-[11.5px] text-muted-foreground">
-              <span className="tabular">
-                {filteredKeys.length} / {providerKeys.length} {t('app.nav.keys')}
-              </span>
-              {effectiveSelectedIds.length > 0 && (
-                <span className="tabular font-medium text-primary">
-                  {t('keys.bulk.selected', {
-                    count: effectiveSelectedIds.length,
-                  })}
-                </span>
-              )}
-            </footer>
-          </>
-        )}
+              {/* Translucent Glass Footer Status Bar */}
+              <footer className="flex shrink-0 items-center justify-between border-t border-border/45 bg-foreground/[0.02] px-4 py-2 text-[11.5px] text-muted-foreground">
+                <div className="flex items-center gap-3">
+                  <span className="tabular font-medium text-foreground/80">
+                    {filteredKeys.length} / {providerKeys.length}{' '}
+                    {t('app.nav.keys')}
+                  </span>
+                  {effectiveSelectedIds.length > 0 ? (
+                    <span className="tabular font-medium text-primary">
+                      {t('keys.bulk.selected', {
+                        count: effectiveSelectedIds.length,
+                      })}
+                    </span>
+                  ) : (
+                    <span className="workbench-hide-narrow text-[11px] text-muted-foreground/75">
+                      {t('keys.shiftSelectHint')}
+                    </span>
+                  )}
+                </div>
+
+                {keysFilter.sortKey !== 'default' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setKeysFilter((prev) => ({
+                        ...prev,
+                        sortKey: 'default',
+                        sortDir: 'desc',
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <span>{t('keys.resetSort')}</span>
+                    <X className="h-3 w-3" aria-hidden />
+                  </button>
+                )}
+              </footer>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Floating Bulk Action Bar (no collision with task center — tasks live in TopBar now) */}
+      {/* Floating Bulk Action Bar (centered cleanly above footer over the table) */}
       {effectiveSelectedIds.length > 0 && (
-        <div className="animate-rise-in fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1.5 shadow-float backdrop-blur-md">
-          <span className="tabular px-2 text-[12px] font-semibold">
+        <div className="glass-elevated animate-rise-in absolute bottom-12 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5">
+          <span className="tabular rounded-full bg-primary/12 px-2.5 py-0.5 text-[12px] font-semibold text-primary">
             {t('keys.bulk.selected', { count: effectiveSelectedIds.length })}
           </span>
-          <div className="h-4 w-px bg-border" />
+          <div className="h-4 w-px bg-border/60" />
           <Button
             type="button"
             variant="ghost"
@@ -1022,7 +1503,7 @@ export function KeysScreen() {
             <Copy className="h-3.5 w-3.5" />
             <span>{t('keys.copySelected')}</span>
           </Button>
-          <div className="h-4 w-px bg-border" />
+          <div className="h-4 w-px bg-border/60" />
           <Button
             type="button"
             variant="ghost"
@@ -1046,7 +1527,7 @@ export function KeysScreen() {
         </div>
       )}
 
-      {/* Key Detail Inspector Drawer (with inline label editing & View Logs drill-down) */}
+      {/* Key Detail Inspector Drawer */}
       <KeyDetailSheet
         apiKey={inspectedKey}
         onOpenChange={(open) => {

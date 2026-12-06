@@ -61,10 +61,10 @@ export function TopBar() {
   return (
     <header
       data-tauri-drag-region
-      className="titlebar-drag flex h-[3.25rem] shrink-0 select-none items-center justify-between gap-3 border-b border-border/70 bg-background/85 px-5 backdrop-blur-md"
+      className="titlebar-drag flex h-[3.75rem] shrink-0 select-none items-center justify-between gap-3 px-5 pb-1 pt-2.5"
     >
-      <div className="titlebar-no-drag flex min-w-0 items-center gap-3">
-        <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
+      <div className="titlebar-no-drag flex min-w-0 items-center gap-3.5">
+        <h1 className="truncate text-[16px] font-semibold tracking-tight text-foreground">
           {t(`app.nav.${wb.screen}`)}
         </h1>
 
@@ -91,9 +91,9 @@ export function TopBar() {
                   <span>{opt.labelKey ? t(opt.labelKey) : opt.label}</span>
                   <span
                     className={cn(
-                      'tabular rounded px-1 text-[10.5px]',
+                      'tabular rounded-full px-1.5 text-[10.5px]',
                       active
-                        ? 'bg-foreground/[0.07] text-foreground/80'
+                        ? 'bg-primary/12 text-primary'
                         : 'text-muted-foreground/80',
                     )}
                   >
@@ -111,7 +111,7 @@ export function TopBar() {
           <button
             type="button"
             onClick={() => wb.navigate('keys')}
-            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/15"
+            className="glass-pill inline-flex h-8 items-center gap-1.5 rounded-full border-primary/35 px-3 text-[11.5px] font-medium text-primary transition-all hover:brightness-[1.04]"
             title={t('tasks.title')}
           >
             <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
@@ -124,13 +124,13 @@ export function TopBar() {
         <button
           type="button"
           onClick={() => wb.setCommandPaletteOpen(true)}
-          className="inline-flex h-7 items-center gap-2 rounded-lg border border-border/80 bg-card/80 px-2.5 text-[12px] text-muted-foreground shadow-soft transition-colors hover:border-border hover:text-foreground"
+          className="glass-pill inline-flex h-8 items-center gap-2 rounded-full px-3 text-[12px] text-muted-foreground transition-all hover:text-foreground hover:brightness-[1.03] active:scale-[0.985]"
         >
           <Search className="h-3.5 w-3.5" aria-hidden />
           <span className="workbench-label-wide">
             {t('workbench.command.trigger')}
           </span>
-          <kbd className="rounded border border-border/70 bg-muted/60 px-1 py-0.5 font-mono text-[10px]">
+          <kbd className="rounded-full border border-border/60 bg-foreground/[0.05] px-1.5 py-0.5 font-mono text-[10px]">
             ⌘K
           </kbd>
         </button>
@@ -138,7 +138,7 @@ export function TopBar() {
         <Button
           type="button"
           size="sm"
-          className="h-7 gap-1.5 px-2.5 text-[12px]"
+          className="h-8 gap-1.5 rounded-full px-3.5 text-[12px]"
           onClick={() => wb.openImportDialog()}
         >
           <Upload className="h-3.5 w-3.5" aria-hidden />
