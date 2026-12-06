@@ -360,8 +360,7 @@ mod tests {
         assert_eq!(injected.get("http-referer").unwrap(), "http://localhost");
         assert_eq!(injected.get("x-title").unwrap(), "Keypool");
 
-        let kept =
-            upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", OPENROUTER_POLICY);
+        let kept = upstream_request_headers(&hm(&[("x-title", "my-app")]), "k", OPENROUTER_POLICY);
         assert_eq!(kept.get("x-title").unwrap(), "my-app");
     }
     #[test]

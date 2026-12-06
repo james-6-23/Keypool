@@ -8,8 +8,7 @@ pub mod routing;
 pub mod server;
 
 pub use keysource::{
-    EnvKeySource, KeyCapability, KeyLease, KeySelection, KeySource, SelectionQuery,
-    StaticKeySource,
+    EnvKeySource, KeyCapability, KeyLease, KeySelection, KeySource, SelectionQuery, StaticKeySource,
 };
 pub use observer::{
     KeyObserver, RecordingKeyObserver, RecordingObserver, RequestObserver, TracingKeyObserver,

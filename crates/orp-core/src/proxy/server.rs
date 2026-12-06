@@ -197,12 +197,7 @@ pub async fn spawn_live(
     let deepseek_keys = pool.count_for(KeyProvider::DeepSeek);
 
     let (async_observer, log_handle) = AsyncLogObserver::spawn(observer);
-    let state = AppState::build_live(
-        config.clone(),
-        pool.clone(),
-        async_observer,
-        proxy_http,
-    )?;
+    let state = AppState::build_live(config.clone(), pool.clone(), async_observer, proxy_http)?;
 
     if !state
         .keys

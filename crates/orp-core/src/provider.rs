@@ -247,7 +247,10 @@ mod tests {
 
     #[test]
     fn error_dialect_matches_messages_routes_only() {
-        assert_eq!(error_dialect_for_path("/v1/messages"), ErrorDialect::Anthropic);
+        assert_eq!(
+            error_dialect_for_path("/v1/messages"),
+            ErrorDialect::Anthropic
+        );
         assert_eq!(
             error_dialect_for_path("/deepseek/v1/messages"),
             ErrorDialect::Anthropic

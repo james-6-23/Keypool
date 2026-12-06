@@ -33,4 +33,4 @@ keys.txt
 !.vscode/extensions.json
 .idea
 .gstack/
-Keypool*
+/Keypool*.dmg

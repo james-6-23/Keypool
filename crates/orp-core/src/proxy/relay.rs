@@ -311,11 +311,7 @@ where
 impl<S> Drop for UsageTeeStream<S> {
     fn drop(&mut self) {
         if let Some(pending) = self.pending.take() {
-            let usage = self
-                .parser
-                .take()
-                .map(|p| p.snapshot())
-                .unwrap_or_default();
+            let usage = self.parser.take().map(|p| p.snapshot()).unwrap_or_default();
             // Client closed the connection before upstream EOF; finalize the
             // paired `request:done` so the UI never leaves an orphaned
             // in-flight row.

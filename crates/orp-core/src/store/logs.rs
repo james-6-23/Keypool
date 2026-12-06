@@ -427,7 +427,8 @@ impl Store {
         let (lo, hi) = (encode_ts(from), encode_ts(to));
         let conn = self.reader();
 
-        let mut base_args: Vec<SqlValue> = vec![SqlValue::Text(lo.clone()), SqlValue::Text(hi.clone())];
+        let mut base_args: Vec<SqlValue> =
+            vec![SqlValue::Text(lo.clone()), SqlValue::Text(hi.clone())];
         let provider_clause = if let Some(provider) = provider {
             let paths = provider_client_paths(provider);
             let placeholders: Vec<String> = paths

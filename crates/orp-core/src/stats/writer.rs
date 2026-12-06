@@ -84,11 +84,7 @@ impl AsyncLogHandle {
     /// Close the queue and wait for every buffered `RequestLog` to be written.
     pub async fn flush(self) {
         {
-            let mut guard = self
-                .observer
-                .tx
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.observer.tx.lock().unwrap_or_else(|e| e.into_inner());
             guard.take();
         }
         let _ = self.worker.await;

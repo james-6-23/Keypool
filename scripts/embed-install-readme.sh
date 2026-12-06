@@ -13,14 +13,17 @@ if [[ ! -f "$README_SRC" ]]; then
   exit 1
 fi
 
-if [[ ! -d "$DMG_DIR" ]]; then
-  echo "embed-install-readme: no dmg dir at $DMG_DIR (skip)" >&2
-  exit 0
-fi
-
 # shellcheck disable=SC2012
-SRC_DMG="$(ls -t "$DMG_DIR"/*.dmg 2>/dev/null | head -n 1 || true)"
-if [[ -z "$SRC_DMG" ]]; then
+if [[ -n "${1:-}" ]]; then
+  SRC_DMG="$1"
+else
+  if [[ ! -d "$DMG_DIR" ]]; then
+    echo "embed-install-readme: no dmg dir at $DMG_DIR (skip)" >&2
+    exit 0
+  fi
+  SRC_DMG="$(ls -t "$DMG_DIR"/*.dmg 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$SRC_DMG" || ! -f "$SRC_DMG" ]]; then
   echo "embed-install-readme: no .dmg to patch (skip)" >&2
   exit 0
 fi
@@ -67,7 +70,18 @@ cp -f "$README_SRC" "$VOL_PATH/$README_NAME"
 xattr -cr "$VOL_PATH/$README_NAME" 2>/dev/null || true
 sync
 
-hdiutil detach "$DEVICE" -quiet
+# Spotlight / mds on macOS CI runners can briefly hold the volume busy right after copy.
+detached=0
+for _ in 1 2 3 4 5; do
+  if hdiutil detach "$DEVICE" -quiet 2>/dev/null; then
+    detached=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$detached" -eq 0 ]]; then
+  hdiutil detach "$DEVICE" -force -quiet
+fi
 DEVICE=""
 
 OUT_DMG="$WORK/out.dmg"

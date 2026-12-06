@@ -132,10 +132,10 @@ fn extract_usage_from_value(format: ApiFormat, v: &Value) -> Option<TokenUsage> 
         ApiFormat::Models => None,
         ApiFormat::ChatCompletions => {
             let usage = v.get("usage")?;
-            let prompt = u64_field(usage, "prompt_tokens")
-                .or_else(|| u64_field(usage, "input_tokens"));
-            let completion = u64_field(usage, "completion_tokens")
-                .or_else(|| u64_field(usage, "output_tokens"));
+            let prompt =
+                u64_field(usage, "prompt_tokens").or_else(|| u64_field(usage, "input_tokens"));
+            let completion =
+                u64_field(usage, "completion_tokens").or_else(|| u64_field(usage, "output_tokens"));
             (prompt.is_some() || completion.is_some()).then_some(TokenUsage {
                 prompt_tokens: prompt,
                 completion_tokens: completion,
@@ -149,10 +149,10 @@ fn extract_usage_from_value(format: ApiFormat, v: &Value) -> Option<TokenUsage> 
                 .get("response")
                 .and_then(|r| r.get("usage"))
                 .or_else(|| v.get("usage"))?;
-            let prompt = u64_field(usage, "input_tokens")
-                .or_else(|| u64_field(usage, "prompt_tokens"));
-            let completion = u64_field(usage, "output_tokens")
-                .or_else(|| u64_field(usage, "completion_tokens"));
+            let prompt =
+                u64_field(usage, "input_tokens").or_else(|| u64_field(usage, "prompt_tokens"));
+            let completion =
+                u64_field(usage, "output_tokens").or_else(|| u64_field(usage, "completion_tokens"));
             (prompt.is_some() || completion.is_some()).then_some(TokenUsage {
                 prompt_tokens: prompt,
                 completion_tokens: completion,
@@ -170,11 +170,7 @@ fn extract_usage_from_value(format: ApiFormat, v: &Value) -> Option<TokenUsage> 
             let cache_read = u64_field(usage, "cache_read_input_tokens");
             let cache_create = u64_field(usage, "cache_creation_input_tokens");
             let prompt = if base_input.is_some() || cache_read.is_some() || cache_create.is_some() {
-                Some(
-                    base_input.unwrap_or(0)
-                        + cache_read.unwrap_or(0)
-                        + cache_create.unwrap_or(0),
-                )
+                Some(base_input.unwrap_or(0) + cache_read.unwrap_or(0) + cache_create.unwrap_or(0))
             } else {
                 None
             };
@@ -229,7 +225,8 @@ mod tests {
 
     #[test]
     fn buffered_parser_skips_openrouter_keepalive_whitespace() {
-        let body = b"\n  \n\t\n{\"id\":\"x\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20}}";
+        let body =
+            b"\n  \n\t\n{\"id\":\"x\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20}}";
         let usage = extract_usage_from_body(ApiFormat::ChatCompletions, body);
         assert_eq!(usage.prompt_tokens, Some(10));
         assert_eq!(usage.completion_tokens, Some(20));

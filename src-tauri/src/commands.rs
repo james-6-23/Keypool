@@ -248,7 +248,10 @@ pub async fn keys_copy(shared: State<'_, Arc<Shared>>, id: String) -> Result<(),
 
 /// Copy selected plaintext keys in caller-provided order, one key per line.
 #[tauri::command(rename_all = "camelCase")]
-pub async fn keys_copy_bulk(shared: State<'_, Arc<Shared>>, ids: Vec<String>) -> Result<(), String> {
+pub async fn keys_copy_bulk(
+    shared: State<'_, Arc<Shared>>,
+    ids: Vec<String>,
+) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -333,7 +336,10 @@ pub async fn settings_update(
     let next = crate::settings::apply_patch(&current, &patch)?;
     let data_dir = shared.data_dir.clone();
     let next_for_disk = next.clone();
-    run_blocking(&shared, move || crate::settings::save(&data_dir, &next_for_disk)).await?;
+    run_blocking(&shared, move || {
+        crate::settings::save(&data_dir, &next_for_disk)
+    })
+    .await?;
 
     // Publish live config via ArcSwap: proxy_api_key, upstreams, retries,
     // cooldowns, concurrency, probe interval, and Claude probe model all take
