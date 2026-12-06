@@ -13,6 +13,7 @@ import {
   ArrowUpCircle,
   BarChart3,
   FlaskConical,
+  History,
   KeyRound,
   Languages,
   Loader2,
@@ -78,6 +79,11 @@ const EndpointLabScreen = lazy(() =>
     default: m.EndpointLabScreen,
   })),
 );
+const ProbeHistoryScreen = lazy(() =>
+  import('@/screens/ProbeHistoryScreen').then((m) => ({
+    default: m.ProbeHistoryScreen,
+  })),
+);
 const LogsScreen = lazy(() =>
   import('@/screens/LogsScreen').then((m) => ({ default: m.LogsScreen })),
 );
@@ -100,6 +106,7 @@ const NAV_SECTIONS: ReadonlyArray<{
       { id: 'dashboard', icon: Activity },
       { id: 'keys', icon: KeyRound },
       { id: 'lab', icon: FlaskConical },
+      { id: 'history', icon: History },
       { id: 'logs', icon: ScrollText },
       { id: 'usage', icon: BarChart3 },
     ],
@@ -267,7 +274,7 @@ function AppShell() {
     persistSidebarCollapsed(next);
   };
 
-  // Global keyboard shortcuts: ⌘K command palette, ⌘1–⌘6 screens, ⌘B sidebar,
+  // Global keyboard shortcuts: ⌘K command palette, ⌘1–⌘7 screens, ⌘B sidebar,
   // ⌘I import, ⌘T Endpoint Lab, ⌘⇧V Lab + consume clipboard, ⌥1–⌥3 provider scope.
   // Registered once; the handler reads the latest actions through a ref.
   const actionsRef = useLatest(actions);
@@ -465,6 +472,7 @@ function AppShell() {
                   <Suspense fallback={<ScreenFallback />}>
                     {wb.screen === 'dashboard' && <DashboardScreen />}
                     {wb.screen === 'keys' && <KeysScreen />}
+                    {wb.screen === 'history' && <ProbeHistoryScreen />}
                     {wb.screen === 'logs' && <LogsScreen />}
                     {wb.screen === 'usage' && <UsageScreen />}
                     {wb.screen === 'settings' && <SettingsScreen />}

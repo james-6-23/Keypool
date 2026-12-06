@@ -131,6 +131,60 @@ describe('EndpointLabScreen', () => {
     expect(callArg.reportTemplateWithKeyPlaceholder).toContain('{{API_KEY}}');
   });
 
+  it('re-opens a history run with its preset, protocol, profile and models, and records the next run in full', async () => {
+    const user = userEvent.setup();
+    const detectSpy = vi.spyOn(ipc, 'testerDetectEndpoint');
+    const probeSpy = vi.spyOn(ipc, 'testerProbeModels');
+    const page = await ipc.testerHistoryQuery({});
+    const run = page.items.find((r) => r.id === 'run-seed-2')!;
+
+    function LoadRun() {
+      const wb = useWorkbench();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            wb.setPendingLabAction({
+              kind: 'loadHistoryRun',
+              run,
+              models: ['gpt-6-astra', 'gpt-5.6-sol'],
+            })
+          }
+        >
+          Load run
+        </button>
+      );
+    }
+    renderLab({ extra: <LoadRun /> });
+
+    await user.click(screen.getByRole('button', { name: 'Load run' }));
+    await waitFor(() => expect(detectSpy).toHaveBeenCalledTimes(1));
+    expect(detectSpy.mock.calls[0]![0]).toMatchObject({
+      baseUrl: 'https://jojocode.com/v1',
+      auth: { kind: 'preset', presetId: 'preset-newapi-demo' },
+      protocolHint: 'openaiChat',
+    });
+
+    await user.click(
+      await screen.findByRole('button', { name: /Test Selected \(2\)/i }),
+    );
+    await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
+    const args = probeSpy.mock.calls[0]![0];
+    expect(args.models).toEqual(['gpt-6-astra', 'gpt-5.6-sol']);
+    expect(args.profile).toBe('deep');
+    expect(args.activeCapabilities).toEqual(['vision', 'tools']);
+    expect(args.saveHistory).toBe(true);
+
+    const out = await probeSpy.mock.results[0]!.value;
+    const detail = await ipc.testerHistoryGet({ id: out.historyId! });
+    expect(detail!.run.hasDetails).toBe(true);
+    expect(detail!.run.profile).toBe('deep');
+    expect(detail!.results.map((r) => r.modelId)).toEqual([
+      'gpt-6-astra',
+      'gpt-5.6-sol',
+    ]);
+  });
+
   it('shows protocol recovery button on Responses-only model and retries with Responses', async () => {
     const user = userEvent.setup();
     const probeSpy = vi.spyOn(ipc, 'testerProbeModels');

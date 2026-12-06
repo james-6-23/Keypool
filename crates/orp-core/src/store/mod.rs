@@ -24,6 +24,9 @@
 mod keys;
 mod logs;
 mod observer;
+mod probe_history;
+
+pub use probe_history::{InsertProbeRunInput, MAX_UNPINNED_PROBE_RUNS};
 
 use std::path::Path;
 use std::str::FromStr;
@@ -34,7 +37,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::tester::{
-    mask_api_key, EndpointAuth, EndpointPresetSummary, ProbeRunSummary, ProtocolKind, SecretString,
+    mask_api_key, EndpointAuth, EndpointPresetSummary, ProtocolKind, SecretString,
 };
 use crate::{Error, Result};
 
@@ -181,6 +184,37 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE INDEX idx_endpoint_presets_updated ON endpoint_presets (updated_at DESC, id DESC);
     CREATE INDEX idx_probe_runs_created ON probe_runs (created_at DESC, id DESC);
+    "#,
+    // v11 — detailed Endpoint Lab history. Run-level parameters live on
+    // `probe_runs`; every model's full `ProbeModelResult` (reply, returned
+    // model, active probes, sanitised headers) is one `probe_run_models` row.
+    // Still no plaintext key anywhere.
+    r#"
+    ALTER TABLE probe_runs ADD COLUMN profile TEXT;
+    ALTER TABLE probe_runs ADD COLUMN custom_prompt TEXT;
+    ALTER TABLE probe_runs ADD COLUMN language TEXT;
+    ALTER TABLE probe_runs ADD COLUMN concurrency INTEGER;
+    ALTER TABLE probe_runs ADD COLUMN active_capabilities TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE probe_runs ADD COLUMN raw_url_mode INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE probe_runs ADD COLUMN started_at TEXT;
+    ALTER TABLE probe_runs ADD COLUMN duration_ms INTEGER;
+    ALTER TABLE probe_runs ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE probe_runs ADD COLUMN models_mismatch INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE probe_runs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE probe_runs ADD COLUMN balance_json TEXT;
+
+    CREATE TABLE probe_run_models (
+        run_id         TEXT NOT NULL REFERENCES probe_runs (id) ON DELETE CASCADE,
+        position       INTEGER NOT NULL,
+        model_id       TEXT NOT NULL,
+        status         TEXT NOT NULL,
+        model_mismatch INTEGER NOT NULL DEFAULT 0,
+        result_json    TEXT NOT NULL,
+        PRIMARY KEY (run_id, position)
+    );
+
+    CREATE INDEX idx_probe_run_models_model ON probe_run_models (model_id);
+    CREATE INDEX idx_probe_runs_pinned_created ON probe_runs (pinned, created_at DESC, id DESC);
     "#,
 ];
 
@@ -548,70 +582,6 @@ impl Store {
         }
         self.get_endpoint_preset_secret(id)
     }
-
-    /// List recent Endpoint Lab probe runs, newest first.
-    pub fn list_probe_runs(&self, limit: Option<usize>) -> Result<Vec<ProbeRunSummary>> {
-        let lim = limit.unwrap_or(50).clamp(1, 500) as i64;
-        let conn = self.reader();
-        let mut stmt = conn.prepare(
-            "SELECT id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
-                    models_total, models_passed, models_failed, summary_json, created_at
-             FROM probe_runs
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![lim], row_to_probe_run)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    /// Persist a new Endpoint Lab probe run summary (contains only masked key).
-    pub fn insert_probe_run(&self, input: InsertProbeRunInput) -> Result<ProbeRunSummary> {
-        let id = Uuid::new_v4().to_string();
-        let now = Utc::now();
-        let now_str = encode_ts(now);
-        let conn = self.lock();
-        conn.execute(
-            "INSERT INTO probe_runs (
-                id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
-                models_total, models_passed, models_failed, summary_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                &id,
-                &input.preset_id,
-                &input.host,
-                &input.base_url,
-                input.protocol.as_wire_str(),
-                &input.vendor_hint,
-                &input.key_masked,
-                input.models_total as i64,
-                input.models_passed as i64,
-                input.models_failed as i64,
-                &input.summary_json,
-                &now_str,
-            ],
-        )?;
-        Ok(ProbeRunSummary {
-            id,
-            preset_id: input.preset_id,
-            host: input.host,
-            base_url: input.base_url,
-            protocol: input.protocol,
-            vendor_hint: input.vendor_hint,
-            key_masked: input.key_masked,
-            models_total: input.models_total,
-            models_passed: input.models_passed,
-            models_failed: input.models_failed,
-            summary_json: input.summary_json,
-            created_at: now,
-        })
-    }
-
-    /// Delete a probe run history record by ID. Returns `true` if removed.
-    pub fn delete_probe_run(&self, id: &str) -> Result<bool> {
-        let conn = self.lock();
-        let affected = conn.execute("DELETE FROM probe_runs WHERE id = ?1", params![id])?;
-        Ok(affected > 0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -623,20 +593,6 @@ pub struct SaveEndpointPresetInput {
     pub protocol_hint: Option<ProtocolKind>,
     pub vendor_hint: Option<String>,
     pub auth: EndpointAuth,
-}
-
-#[derive(Debug, Clone)]
-pub struct InsertProbeRunInput {
-    pub preset_id: Option<String>,
-    pub host: String,
-    pub base_url: String,
-    pub protocol: ProtocolKind,
-    pub vendor_hint: Option<String>,
-    pub key_masked: Option<String>,
-    pub models_total: usize,
-    pub models_passed: usize,
-    pub models_failed: usize,
-    pub summary_json: String,
 }
 
 fn resolve_new_preset_key(
@@ -704,37 +660,6 @@ fn row_to_endpoint_preset(row: &Row<'_>) -> rusqlite::Result<EndpointPresetSumma
         has_key,
         created_at: decode_ts(&created_at).map_err(conv)?,
         updated_at: decode_ts(&updated_at).map_err(conv)?,
-    })
-}
-
-fn row_to_probe_run(row: &Row<'_>) -> rusqlite::Result<ProbeRunSummary> {
-    let protocol_raw: String = row.get(4)?;
-    let models_total: i64 = row.get(7)?;
-    let models_passed: i64 = row.get(8)?;
-    let models_failed: i64 = row.get(9)?;
-    let created_at: String = row.get(11)?;
-
-    let conv = |e: Error| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-    };
-
-    let protocol = ProtocolKind::from_str(&protocol_raw)
-        .map_err(Error::Config)
-        .map_err(conv)?;
-
-    Ok(ProbeRunSummary {
-        id: row.get(0)?,
-        preset_id: row.get(1)?,
-        host: row.get(2)?,
-        base_url: row.get(3)?,
-        protocol,
-        vendor_hint: row.get(5)?,
-        key_masked: row.get(6)?,
-        models_total: models_total.max(0) as usize,
-        models_passed: models_passed.max(0) as usize,
-        models_failed: models_failed.max(0) as usize,
-        summary_json: row.get(10)?,
-        created_at: decode_ts(&created_at).map_err(conv)?,
     })
 }
 

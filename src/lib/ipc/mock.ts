@@ -29,6 +29,7 @@ import {
 import type {
   ActiveProbeOutcome,
   ApiKey,
+  BalanceSnapshot,
   BulkImportResult,
   CapabilityKey,
   DetectedEndpoint,
@@ -51,6 +52,8 @@ import type {
   OpenRouterModel,
   ParsedEndpointInput,
   ProbeModelResult,
+  ProbeHistoryPage,
+  ProbeRunDetail,
   ProbeRunSummary,
   ProtocolDetection,
   ProtocolKind,
@@ -990,9 +993,103 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     'preset-newapi-demo',
     'sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
   );
+  const seedRunBase = {
+    profile: null,
+    customPrompt: null,
+    language: null,
+    concurrency: null,
+    activeCapabilities: [],
+    rawUrlMode: false,
+    startedAt: null,
+    durationMs: null,
+    cancelled: false,
+    modelsMismatch: 0,
+    pinned: false,
+    hasDetails: false,
+  } satisfies Partial<ProbeRunSummary>;
+  const seedResult = (
+    modelId: string,
+    overrides: Partial<ProbeModelResult> = {},
+  ): ProbeModelResult => ({
+    modelId,
+    protocol: 'openaiChat',
+    status: 'passed',
+    ttftMs: 420,
+    totalMs: 1_380,
+    outputTokens: 28,
+    inputTokens: 21,
+    tokensPerSec: 29.8,
+    replyPreview: `I am ${modelId}.`,
+    fullReply: `I am ${modelId}, a large language model.`,
+    returnedModel: modelId,
+    modelMismatch: false,
+    repetitionWarning: false,
+    httpStatus: 200,
+    errorCategory: null,
+    errorDetail: null,
+    suggestedProtocol: null,
+    activeProbes: [],
+    responseHeaders: { 'content-type': 'text/event-stream' },
+    ...overrides,
+  });
+  const testerHistoryDetails = new Map<
+    string,
+    { results: ProbeModelResult[]; balance: BalanceSnapshot | null }
+  >();
+  testerHistoryDetails.set('run-seed-2', {
+    balance: {
+      source: 'newApi',
+      totalUsd: 50,
+      usedUsd: 12.4,
+      remainingUsd: 37.6,
+      currency: 'USD',
+      rawText: null,
+    },
+    results: [
+      seedResult('gpt-6-astra', {
+        returnedModel: 'gpt-6-astra-mini',
+        modelMismatch: true,
+        activeProbes: [
+          { capability: 'tools', passed: true, latencyMs: 820, detail: null },
+          {
+            capability: 'vision',
+            passed: false,
+            latencyMs: 640,
+            detail: 'I cannot see images.',
+          },
+        ],
+      }),
+      seedResult('gpt-5.6-sol'),
+      seedResult('codex-auto-review', {
+        status: 'failed',
+        ttftMs: null,
+        totalMs: 210,
+        outputTokens: null,
+        inputTokens: null,
+        tokensPerSec: null,
+        replyPreview: null,
+        fullReply: null,
+        returnedModel: null,
+        httpStatus: 403,
+        errorCategory: 'permissionOrQuota',
+        errorDetail: 'model codex-auto-review is not available for this group',
+      }),
+    ],
+  });
+  testerHistoryDetails.set('run-seed-3', {
+    balance: null,
+    results: [
+      seedResult('claude-sonnet-4-5', {
+        protocol: 'anthropicMessages',
+        ttftMs: 910,
+        totalMs: 2_240,
+      }),
+    ],
+  });
   let testerHistory: ProbeRunSummary[] = [
     {
-      id: 'run-seed-1',
+      ...seedRunBase,
+      id: 'run-seed-2',
       presetId: 'preset-newapi-demo',
       host: 'jojocode.com',
       baseUrl: 'https://jojocode.com/v1',
@@ -1006,6 +1103,65 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         models: ['gpt-6-astra', 'gpt-5.6-sol', 'codex-auto-review'],
       }),
       createdAt: new Date(now - 1_800_000).toISOString(),
+      profile: 'deep',
+      language: 'zh-CN',
+      concurrency: 3,
+      activeCapabilities: ['vision', 'tools'],
+      startedAt: new Date(now - 1_806_500).toISOString(),
+      durationMs: 6_500,
+      modelsMismatch: 1,
+      pinned: true,
+      hasDetails: true,
+    },
+    {
+      ...seedRunBase,
+      id: 'run-seed-3',
+      presetId: null,
+      host: 'api.anthropic.com',
+      baseUrl: 'https://api.anthropic.com',
+      protocol: 'anthropicMessages',
+      vendorHint: 'Anthropic',
+      keyMasked: 'sk-ant-…9012',
+      modelsTotal: 1,
+      modelsPassed: 1,
+      modelsFailed: 0,
+      summaryJson: JSON.stringify({ models: ['claude-sonnet-4-5'] }),
+      createdAt: new Date(now - 26 * 3_600_000).toISOString(),
+      profile: 'identity',
+      language: 'zh-CN',
+      concurrency: 3,
+      startedAt: new Date(now - 26 * 3_600_000 - 2_300).toISOString(),
+      durationMs: 2_300,
+      hasDetails: true,
+    },
+    {
+      ...seedRunBase,
+      id: 'run-seed-1',
+      presetId: 'preset-newapi-demo',
+      host: 'jojocode.com',
+      baseUrl: 'https://jojocode.com/v1',
+      protocol: 'openaiChat',
+      vendorHint: 'New API',
+      keyMasked: 'sk-z8kGc…hmlc',
+      modelsTotal: 1,
+      modelsPassed: 0,
+      modelsFailed: 1,
+      summaryJson: JSON.stringify({
+        models: ['gpt-6-astra'],
+        results: [
+          {
+            modelId: 'gpt-6-astra',
+            protocol: 'openaiChat',
+            status: 'failed',
+            ttftMs: null,
+            totalMs: 80,
+            tokensPerSec: null,
+            httpStatus: 429,
+            errorCategory: 'rateLimited',
+          },
+        ],
+      }),
+      createdAt: new Date(now - 4 * 86_400_000).toISOString(),
     },
   ];
 
@@ -2137,6 +2293,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const results: ProbeModelResult[] = [];
       const total = input.models.length;
       const isZh = input.language === 'zh-CN';
+      const runStartedAt = Date.now();
 
       try {
         for (let i = 0; i < total; i += 1) {
@@ -2327,8 +2484,25 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             models: results.map((r) => r.modelId),
           }),
           createdAt: new Date().toISOString(),
+          profile: input.profile,
+          customPrompt:
+            input.profile === 'custom' ? (input.customPrompt ?? null) : null,
+          language: input.language,
+          concurrency: Math.min(8, Math.max(1, input.concurrency)),
+          activeCapabilities: [...input.activeCapabilities],
+          rawUrlMode: input.rawUrlMode,
+          startedAt: new Date(runStartedAt).toISOString(),
+          durationMs: Date.now() - runStartedAt,
+          cancelled: results.some((r) => r.errorCategory === 'cancelled'),
+          modelsMismatch: results.filter((r) => r.modelMismatch).length,
+          pinned: false,
+          hasDetails: true,
         };
-        testerHistory = [summary, ...testerHistory].slice(0, 50);
+        testerHistoryDetails.set(historyId, {
+          results: results.map((r) => ({ ...r })),
+          balance: input.balance ?? null,
+        });
+        testerHistory = [summary, ...testerHistory];
       }
 
       return { runId, results, historyId };
@@ -2524,7 +2698,118 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
     async testerHistoryDelete(input): Promise<{ ok: true }> {
       testerHistory = testerHistory.filter((h) => h.id !== input.id);
+      testerHistoryDetails.delete(input.id);
       return { ok: true };
+    },
+
+    async testerHistoryQuery(input): Promise<ProbeHistoryPage> {
+      await lag();
+      const term = input.search?.trim().toLowerCase() ?? '';
+      const since = input.since ? Date.parse(input.since) : null;
+      const matches = testerHistory.filter((run) => {
+        if (term) {
+          const models =
+            testerHistoryDetails.get(run.id)?.results.map((r) => r.modelId) ??
+            [run.summaryJson];
+          const haystack = [
+            run.host,
+            run.baseUrl,
+            run.vendorHint ?? '',
+            run.keyMasked ?? '',
+            ...models,
+          ];
+          if (!haystack.some((v) => v.toLowerCase().includes(term))) {
+            return false;
+          }
+        }
+        switch (input.outcome ?? 'all') {
+          case 'allPassed':
+            if (run.modelsFailed > 0 || run.modelsPassed === 0) return false;
+            break;
+          case 'hasFailed':
+            if (run.modelsFailed === 0) return false;
+            break;
+          case 'hasMismatch':
+            if (run.modelsMismatch === 0) return false;
+            break;
+          default:
+            break;
+        }
+        if (input.protocol && run.protocol !== input.protocol) return false;
+        if (since !== null && Date.parse(run.createdAt) < since) return false;
+        if (input.pinnedOnly && !run.pinned) return false;
+        return true;
+      });
+      const offset = input.offset ?? 0;
+      const limit = Math.min(500, Math.max(1, input.limit ?? 50));
+      return {
+        items: matches.slice(offset, offset + limit).map((h) => ({ ...h })),
+        total: matches.length,
+        stats: {
+          runs: matches.length,
+          modelsTotal: matches.reduce((n, r) => n + r.modelsTotal, 0),
+          modelsPassed: matches.reduce((n, r) => n + r.modelsPassed, 0),
+          modelsFailed: matches.reduce((n, r) => n + r.modelsFailed, 0),
+          modelsMismatch: matches.reduce((n, r) => n + r.modelsMismatch, 0),
+        },
+      };
+    },
+
+    async testerHistoryGet(input): Promise<ProbeRunDetail | null> {
+      await lag();
+      const run = testerHistory.find((h) => h.id === input.id);
+      if (!run) return null;
+      const stored = testerHistoryDetails.get(run.id);
+      if (stored) {
+        return {
+          run: { ...run },
+          results: stored.results.map((r) => ({ ...r })),
+          balance: stored.balance,
+        };
+      }
+      // Pre-v11 rows: only the compact summary survives.
+      let legacy: ProbeModelResult[] = [];
+      try {
+        const doc = JSON.parse(run.summaryJson) as {
+          results?: Array<Partial<ProbeModelResult> & { modelId: string }>;
+        };
+        legacy = (doc.results ?? []).map((r) => ({
+          ...seedResult(r.modelId),
+          replyPreview: null,
+          fullReply: null,
+          returnedModel: null,
+          outputTokens: null,
+          inputTokens: null,
+          responseHeaders: {},
+          ...r,
+        }));
+      } catch {
+        legacy = [];
+      }
+      return { run: { ...run }, results: legacy, balance: null };
+    },
+
+    async testerHistorySetPinned(input): Promise<{ ok: boolean }> {
+      let found = false;
+      testerHistory = testerHistory.map((h) => {
+        if (h.id !== input.id) return h;
+        found = true;
+        return { ...h, pinned: input.pinned };
+      });
+      return { ok: found };
+    },
+
+    async testerHistoryClear(input): Promise<{ deleted: number }> {
+      const before = testerHistory.length;
+      testerHistory = testerHistory.filter(
+        (h) => !input.includePinned && h.pinned,
+      );
+      for (const id of [...testerHistoryDetails.keys()]) {
+        if (!testerHistory.some((h) => h.id === id)) {
+          testerHistoryDetails.delete(id);
+        }
+      }
+      return { deleted: before - testerHistory.length };
     },
 
     async listen<E extends IpcEventName>(

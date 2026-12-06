@@ -19,6 +19,9 @@ import type {
   LogsListArgs,
   LogsListResult,
   OpenRouterModel,
+  ProbeHistoryPage,
+  ProbeHistoryQuery,
+  ProbeRunDetail,
   ServerStatus,
   Settings,
   UsageSummary,
@@ -33,6 +36,12 @@ export const queryKeys = {
   logs: (args: LogsListArgs, token: number) => ['logs', args, token] as const,
   usage: (args: UsageSummaryArgs, token: number) =>
     ['usage', args, token] as const,
+  /** Prefix shared by every verification-history query. */
+  probeHistoryAll: ['probeHistory'] as const,
+  probeHistory: (query: ProbeHistoryQuery) =>
+    ['probeHistory', 'page', query] as const,
+  probeRunDetail: (id: string | null) =>
+    ['probeHistory', 'detail', id] as const,
 };
 
 // --- server ----------------------------------------------------------------
@@ -270,5 +279,87 @@ export function useUsageSummary(
     queryKey: queryKeys.usage(args, refreshToken),
     queryFn: () => getIpc().usageSummary(args),
     placeholderData: (prev) => prev,
+  });
+}
+
+// --- verification history ---------------------------------------------------
+
+export function useProbeHistory(
+  query: ProbeHistoryQuery,
+): UseQueryResult<ProbeHistoryPage> {
+  return useQuery({
+    queryKey: queryKeys.probeHistory(query),
+    queryFn: () => getIpc().testerHistoryQuery(query),
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useProbeRunDetail(
+  id: string | null,
+): UseQueryResult<ProbeRunDetail | null> {
+  return useQuery({
+    queryKey: queryKeys.probeRunDetail(id),
+    queryFn: () => (id ? getIpc().testerHistoryGet({ id }) : null),
+    enabled: id !== null,
+    // A recorded run never changes except for its pin.
+    staleTime: 60_000,
+  });
+}
+
+/** Refetch every history list and detail (after a run, pin, delete…). */
+export function useInvalidateProbeHistory(): () => Promise<void> {
+  const qc = useQueryClient();
+  return () => qc.invalidateQueries({ queryKey: queryKeys.probeHistoryAll });
+}
+
+export function useSetProbeRunPinned(): UseMutationResult<
+  { ok: boolean },
+  Error,
+  { id: string; pinned: boolean }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => getIpc().testerHistorySetPinned(input),
+    onSettled: () =>
+      qc.invalidateQueries({ queryKey: queryKeys.probeHistoryAll }),
+  });
+}
+
+export function useDeleteProbeRun(): UseMutationResult<
+  { ok: true },
+  Error,
+  string
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id) => getIpc().testerHistoryDelete({ id }),
+    onSettled: () =>
+      qc.invalidateQueries({ queryKey: queryKeys.probeHistoryAll }),
+  });
+}
+
+export function useClearProbeHistory(): UseMutationResult<
+  { deleted: number },
+  Error,
+  { includePinned: boolean }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => getIpc().testerHistoryClear(input),
+    onSettled: () =>
+      qc.invalidateQueries({ queryKey: queryKeys.probeHistoryAll }),
+  });
+}
+
+/**
+ * Copy text through the Rust clipboard (same path as the Lab report copy).
+ * Only ever pass text that is already safe to share — no plaintext keys.
+ */
+export function copyTextViaBackend(text: string): Promise<{ ok: true }> {
+  return getIpc().testerCopyReport({
+    reportMasked: text,
+    reportTemplateWithKeyPlaceholder: null,
+    includeFullKey: false,
+    auth: { kind: 'none' },
   });
 }

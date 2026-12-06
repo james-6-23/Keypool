@@ -4,6 +4,7 @@
       "dashboard": "总览",
       "keys": "密钥",
       "lab": "接口验真",
+      "history": "验真历史",
       "logs": "日志",
       "usage": "用量",
       "settings": "设置"
@@ -1178,7 +1179,9 @@
       "emptyRuns": "暂无测活历史记录。",
       "loadPreset": "载入预设",
       "renamePreset": "重命名预设",
-      "rerun": "载入并复测"
+      "rerun": "载入并复测",
+      "viewDetail": "查看完整记录",
+      "openFullHistory": "打开验真历史"
     },
     "actionBar": {
       "modelsCount": "共 {{count}} 个模型",
@@ -1204,7 +1207,124 @@
       "importedToKeypool": "已导入 {{count}} 个 Key 到 {{provider}} 池",
       "alreadyInKeypool": "该 Key 已存在于 Keypool 代理池中",
       "autoMatchedProvider": "已按 Key 前缀自动匹配 {{vendor}}",
-      "savedListsFailed": "无法加载已保存的预设与历史记录"
+      "savedListsFailed": "无法加载已保存的预设与历史记录",
+      "runRecorded": "测试完成：{{passed}}/{{total}} 通过，已记录到验真历史",
+      "viewRecord": "查看记录",
+      "historyKeyNeeded": "历史记录不保存明文 Key（当时使用 {{key}}），请重新粘贴 Key 后复测"
+    }
+  },
+  "history": {
+    "newTest": "新建验真",
+    "pinned": "已星标",
+    "mismatchCount": "{{count}} 个假模型",
+    "cancelled": "已中止",
+    "listAria": "验真记录列表",
+    "today": "今天",
+    "yesterday": "昨天",
+    "runsCount": "{{count}} 次",
+    "stats": {
+      "runs": "验真次数",
+      "filtered": "当前筛选",
+      "models": "测试模型数",
+      "passedFailed": "通过 {{passed}} · 失败 {{failed}}",
+      "passRate": "模型通过率",
+      "mismatches": "假模型告警",
+      "mismatchHint": "返回模型与请求不符"
+    },
+    "searchPlaceholder": "搜索地址、供应商、Key 或模型 ID…",
+    "rangeAria": "时间范围",
+    "range": {
+      "all": "全部",
+      "24h": "24 小时",
+      "7d": "7 天",
+      "30d": "30 天"
+    },
+    "outcomeAria": "结果筛选",
+    "outcome": {
+      "all": "全部结果",
+      "allPassed": "全部通过",
+      "hasFailed": "有失败",
+      "hasMismatch": "有假模型"
+    },
+    "protocolAria": "协议筛选",
+    "allProtocols": "全部协议",
+    "pinnedOnly": "仅星标",
+    "resetFilters": "清除筛选",
+    "moreActions": "更多操作",
+    "clearUnpinned": "清空未星标记录",
+    "clearAll": "清空全部记录",
+    "loadFailed": "无法加载验真历史",
+    "loading": "正在加载验真历史…",
+    "empty": {
+      "title": "还没有验真记录",
+      "desc": "在「接口验真」里每测一次，都会在这里留下一份完整记录：参数、每个模型的回复、实际返回模型、能力实测与响应头。"
+    },
+    "noMatch": {
+      "title": "没有符合条件的记录",
+      "desc": "换个关键词或放宽筛选条件试试。"
+    },
+    "loadMore": "加载更多（{{shown}}/{{total}}）",
+    "keyboardHint": "↑ ↓ 切换记录 · 星标记录不会被自动清理",
+    "selectPrompt": "在左侧选择一条记录查看详情",
+    "detailFailed": "无法加载这条记录",
+    "runGone": "这条记录已被删除",
+    "confirm": {
+      "clearAllTitle": "清空全部验真记录？",
+      "clearAllDesc": "包括已星标的记录在内，所有验真历史都会被永久删除，无法恢复。",
+      "clearUnpinnedTitle": "清空未星标的记录？",
+      "clearUnpinnedDesc": "所有未星标的验真记录会被永久删除，已星标的记录会保留。",
+      "clearConfirm": "清空",
+      "deleteTitle": "删除这条验真记录？",
+      "deleteDesc": "{{host}} 的这次测试记录会被永久删除。"
+    },
+    "toast": {
+      "urlCopied": "已复制接口地址",
+      "reportCopied": "已复制验货报告（Key 已脱敏）",
+      "jsonCopied": "已复制完整记录 JSON（Key 已脱敏）",
+      "pinned": "已星标，这条记录不会被自动清理",
+      "unpinned": "已取消星标",
+      "deleted": "已删除记录",
+      "cleared": "已清空 {{count}} 条记录"
+    },
+    "detail": {
+      "mismatchBadge": "假模型",
+      "protocolUsed": "使用协议",
+      "suggested": "建议改用 {{protocol}}",
+      "copyUrl": "复制接口地址",
+      "retest": "在工作台复测",
+      "copy": "复制",
+      "copyJson": "完整记录 JSON",
+      "pin": "星标",
+      "unpin": "取消星标",
+      "legacyNotice": "这是升级前的旧记录，只保存了状态与耗时摘要，没有回复内容、响应头和能力实测详情。",
+      "passRate": "通过率",
+      "passedOfTotal": "通过 / 总数",
+      "mismatches": "假模型",
+      "avgTtft": "平均首字",
+      "avgTps": "平均吞吐",
+      "paramsTitle": "测试参数",
+      "profile": "探针模式",
+      "protocol": "协议",
+      "key": "Key（脱敏）",
+      "noKey": "无鉴权",
+      "startedAt": "开始时间",
+      "duration": "总耗时",
+      "concurrencyLang": "并发 · 提示语言",
+      "activeCapabilities": "能力实测项",
+      "balance": "测试时余额",
+      "balanceRemaining": "剩余 {{amount}} {{currency}}",
+      "balanceUsed": "已用 {{amount}}",
+      "customPrompt": "自定义提示词",
+      "resultsTitle": "模型结果",
+      "filter": {
+        "all": "全部",
+        "passed": "通过",
+        "failed": "失败",
+        "mismatch": "假模型"
+      },
+      "collapseAll": "全部收起",
+      "expandAll": "全部展开",
+      "noResults": "没有符合条件的模型结果"
     }
   },
   "errorBoundary": {

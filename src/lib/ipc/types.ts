@@ -658,7 +658,67 @@ export interface ProbeRunSummary {
   modelsPassed: number;
   modelsFailed: number;
   summaryJson: string;
+  /** When the run finished and was recorded. */
   createdAt: string;
+  // Detailed-history fields (migration v11). Runs recorded before v11 report
+  // null / false / [] here and `hasDetails: false`.
+  profile: ProbeProfile | null;
+  customPrompt: string | null;
+  language: string | null;
+  concurrency: number | null;
+  activeCapabilities: CapabilityKey[];
+  rawUrlMode: boolean;
+  startedAt: string | null;
+  durationMs: number | null;
+  /** The user stopped the run before every model finished. */
+  cancelled: boolean;
+  /** Models whose upstream answered as a different model. */
+  modelsMismatch: number;
+  /** Pinned runs are exempt from automatic retention pruning. */
+  pinned: boolean;
+  /** Full per-model results are stored. */
+  hasDetails: boolean;
+}
+
+/** One recorded run with every per-model result as the probe returned it. */
+export interface ProbeRunDetail {
+  run: ProbeRunSummary;
+  results: ProbeModelResult[];
+  /** Balance the Lab showed when the run started. */
+  balance: BalanceSnapshot | null;
+}
+
+export type ProbeHistoryOutcome =
+  | 'all'
+  | 'allPassed'
+  | 'hasFailed'
+  | 'hasMismatch';
+
+export interface ProbeHistoryQuery {
+  /** Host, base URL, vendor, masked key or any tested model ID. */
+  search?: string | null;
+  outcome?: ProbeHistoryOutcome;
+  protocol?: ProtocolKind | null;
+  /** RFC 3339; only runs recorded at or after this instant. */
+  since?: string | null;
+  pinnedOnly?: boolean;
+  limit?: number | null;
+  offset?: number | null;
+}
+
+export interface ProbeHistoryStats {
+  runs: number;
+  modelsTotal: number;
+  modelsPassed: number;
+  modelsFailed: number;
+  modelsMismatch: number;
+}
+
+export interface ProbeHistoryPage {
+  items: ProbeRunSummary[];
+  /** Runs matching the filter (all pages). */
+  total: number;
+  stats: ProbeHistoryStats;
 }
 
 export interface ChatMessage {
@@ -740,6 +800,8 @@ export type TesterProbeModelsArgs = {
   presetId: string | null;
   vendorHint: string | null;
   saveHistory: boolean;
+  /** Balance shown when the run started; recorded with the history. */
+  balance?: BalanceSnapshot | null;
   /**
    * Client-generated run id (`crypto.randomUUID()`), so the UI can filter
    * `tester:probe-progress` by run from the very first event and cancel
@@ -792,6 +854,20 @@ export type TesterHistoryListArgs = {
 
 export type TesterHistoryDeleteArgs = {
   id: string;
+};
+
+export type TesterHistoryGetArgs = {
+  id: string;
+};
+
+export type TesterHistorySetPinnedArgs = {
+  id: string;
+  pinned: boolean;
+};
+
+export type TesterHistoryClearArgs = {
+  /** Also delete pinned runs. Default false. */
+  includePinned: boolean;
 };
 
 export interface IpcEventMap {
@@ -877,6 +953,14 @@ export interface IpcApi {
   testerPresetsDelete(input: TesterPresetDeleteArgs): Promise<{ ok: true }>;
   testerHistoryList(input: TesterHistoryListArgs): Promise<ProbeRunSummary[]>;
   testerHistoryDelete(input: TesterHistoryDeleteArgs): Promise<{ ok: true }>;
+  testerHistoryQuery(input: ProbeHistoryQuery): Promise<ProbeHistoryPage>;
+  testerHistoryGet(input: TesterHistoryGetArgs): Promise<ProbeRunDetail | null>;
+  testerHistorySetPinned(
+    input: TesterHistorySetPinnedArgs,
+  ): Promise<{ ok: boolean }>;
+  testerHistoryClear(
+    input: TesterHistoryClearArgs,
+  ): Promise<{ deleted: number }>;
 
   listen<E extends IpcEventName>(
     event: E,

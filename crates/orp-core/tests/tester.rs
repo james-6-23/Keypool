@@ -1341,6 +1341,7 @@ fn sqlite_v10_presets_and_probe_runs_persistence_and_secret_hygiene() {
             models_passed: 7,
             models_failed: 1,
             summary_json: json!({ "passed": 7 }).to_string(),
+            ..InsertProbeRunInput::basic("", "", ProtocolKind::OpenAiChat)
         })
         .unwrap();
 
@@ -1356,6 +1357,7 @@ fn sqlite_v10_presets_and_probe_runs_persistence_and_secret_hygiene() {
             models_passed: 2,
             models_failed: 0,
             summary_json: json!({ "passed": 2 }).to_string(),
+            ..InsertProbeRunInput::basic("", "", ProtocolKind::OpenAiChat)
         })
         .unwrap();
 

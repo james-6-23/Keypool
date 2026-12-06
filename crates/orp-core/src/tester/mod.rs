@@ -414,6 +414,10 @@ pub struct EndpointPresetSummary {
 }
 
 /// Historical probe run summary; never persists or returns plaintext `api_key`.
+///
+/// Fields after `created_at` were added in migration v11 (detailed history).
+/// Rows written before v11 report them as `None` / `false` / empty and have
+/// `has_details == false`: only the compact `summary_json` survives for them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRunSummary {
@@ -428,7 +432,97 @@ pub struct ProbeRunSummary {
     pub models_passed: usize,
     pub models_failed: usize,
     pub summary_json: String,
+    /// When the run finished and was recorded.
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub profile: Option<ProbeProfile>,
+    #[serde(default)]
+    pub custom_prompt: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    #[serde(default)]
+    pub active_capabilities: Vec<CapabilityKey>,
+    #[serde(default)]
+    pub raw_url_mode: bool,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// The user stopped the run before every model finished.
+    #[serde(default)]
+    pub cancelled: bool,
+    /// Models whose upstream answered as a *different* model.
+    #[serde(default)]
+    pub models_mismatch: usize,
+    /// Pinned runs are exempt from automatic retention pruning.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Full per-model results are stored (every run since v11).
+    #[serde(default)]
+    pub has_details: bool,
+}
+
+/// One recorded run with every per-model result exactly as the probe
+/// returned it (reply text, returned model, active probes, headers…).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeRunDetail {
+    pub run: ProbeRunSummary,
+    pub results: Vec<ProbeModelResult>,
+    /// Balance seen by the Lab when the run started, if any.
+    pub balance: Option<BalanceSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProbeHistoryOutcome {
+    #[default]
+    All,
+    AllPassed,
+    HasFailed,
+    HasMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeHistoryQuery {
+    /// Matches host, base URL, vendor, masked key or any tested model ID.
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub outcome: ProbeHistoryOutcome,
+    #[serde(default)]
+    pub protocol: Option<ProtocolKind>,
+    /// Only runs recorded at or after this instant.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pinned_only: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeHistoryStats {
+    pub runs: usize,
+    pub models_total: usize,
+    pub models_passed: usize,
+    pub models_failed: usize,
+    pub models_mismatch: usize,
+}
+
+/// One page of runs plus totals for the whole filtered set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeHistoryPage {
+    pub items: Vec<ProbeRunSummary>,
+    pub total: usize,
+    pub stats: ProbeHistoryStats,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

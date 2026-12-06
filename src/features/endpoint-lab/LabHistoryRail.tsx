@@ -4,6 +4,8 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  History,
+  PanelRightOpen,
   Pencil,
   Play,
   Trash2,
@@ -36,6 +38,8 @@ interface LabHistoryRailProps {
   onDeletePreset: (id: string) => void;
   onLoadHistoryRun: (run: ProbeRunSummary) => void;
   onDeleteHistoryRun: (id: string) => void;
+  /** Open the Verification History screen, optionally focused on one run. */
+  onOpenHistoryRun: (id: string | null) => void;
 }
 
 export function LabHistoryRail({
@@ -48,6 +52,7 @@ export function LabHistoryRail({
   onDeletePreset,
   onLoadHistoryRun,
   onDeleteHistoryRun,
+  onOpenHistoryRun,
 }: LabHistoryRailProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<'presets' | 'history'>('presets');
@@ -264,6 +269,17 @@ export function LabHistoryRail({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      title={t('lab.history.viewDetail')}
+                      aria-label={t('lab.history.viewDetail')}
+                      onClick={() => onOpenHistoryRun(run.id)}
+                    >
+                      <PanelRightOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
                       title={t('lab.history.rerun')}
                       aria-label={t('lab.history.rerun')}
                       onClick={() => {
@@ -290,6 +306,20 @@ export function LabHistoryRail({
             ))
           )}
         </div>
+        {tab === 'history' && (
+          <div className="border-t border-border/60 p-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full gap-1.5"
+              onClick={() => onOpenHistoryRun(null)}
+            >
+              <History className="h-3.5 w-3.5" aria-hidden />
+              {t('lab.history.openFullHistory')}
+            </Button>
+          </div>
+        )}
       </SheetContent>
     </Sheet>
   );

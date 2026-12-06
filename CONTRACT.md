@@ -870,7 +870,52 @@ export interface ProbeRunSummary {
   modelsPassed: number;
   modelsFailed: number;
   summaryJson: string;
+  /** 记录完成（入库）时间。 */
   createdAt: string;
+  // —— Migration v11（详细验真历史）新增；v11 之前的旧记录为 null / false / [] 且 hasDetails = false ——
+  profile: ProbeProfile | null;
+  customPrompt: string | null; // 仅 profile === 'custom' 时记录
+  language: string | null;
+  concurrency: number | null; // 钳制后的实际并发
+  activeCapabilities: CapabilityKey[];
+  rawUrlMode: boolean;
+  startedAt: string | null;
+  durationMs: number | null;
+  cancelled: boolean; // 任一模型结果为 errorCategory === 'cancelled'
+  modelsMismatch: number; // modelMismatch === true 的模型数
+  pinned: boolean; // 星标记录不参与自动清理
+  hasDetails: boolean; // 是否保存了完整的逐模型结果
+}
+
+/** 单次验真的完整记录：逐模型 ProbeModelResult 原样保存（回复全文、实际返回模型、能力微探针、脱敏响应头）。 */
+export interface ProbeRunDetail {
+  run: ProbeRunSummary;
+  results: ProbeModelResult[]; // 旧记录回退为 summaryJson 中的精简字段
+  balance: BalanceSnapshot | null; // 测试开始时 Lab 显示的余额
+}
+
+export type ProbeHistoryOutcome = 'all' | 'allPassed' | 'hasFailed' | 'hasMismatch';
+
+export interface ProbeHistoryQuery {
+  search?: string | null; // 匹配 host / baseUrl / vendorHint / keyMasked / 任一模型 ID（LIKE 通配符按字面量处理）
+  outcome?: ProbeHistoryOutcome;
+  protocol?: ProtocolKind | null;
+  since?: string | null; // RFC 3339，仅返回 createdAt >= since
+  pinnedOnly?: boolean;
+  limit?: number | null; // 默认 50，钳制 1..=500
+  offset?: number | null;
+}
+
+export interface ProbeHistoryPage {
+  items: ProbeRunSummary[]; // createdAt DESC
+  total: number; // 符合筛选的总记录数
+  stats: {
+    runs: number;
+    modelsTotal: number;
+    modelsPassed: number;
+    modelsFailed: number;
+    modelsMismatch: number;
+  }; // 针对整个筛选集合（而非当前页）
 }
 
 export interface ChatMessage {
@@ -930,7 +975,7 @@ export interface TesterProbeProgress {
 |---|---|---|
 | `tester_parse_input` | `input: { text: string }` | `ParsedEndpointInput` |
 | `tester_detect_endpoint` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocolHint: ProtocolKind \| null; vendorHint: string \| null; candidateModels: string[] }` | `DetectedEndpoint` |
-| `tester_probe_models` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; models: string[]; profile: ProbeProfile; customPrompt: string \| null; concurrency: number; language: 'zh-CN' \| 'en'; activeCapabilities: CapabilityKey[]; presetId: string \| null; vendorHint: string \| null; saveHistory: boolean; runId?: string }` | `{ runId: string; results: ProbeModelResult[]; historyId: string \| null }` |
+| `tester_probe_models` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; models: string[]; profile: ProbeProfile; customPrompt: string \| null; concurrency: number; language: 'zh-CN' \| 'en'; activeCapabilities: CapabilityKey[]; presetId: string \| null; vendorHint: string \| null; saveHistory: boolean; balance?: BalanceSnapshot \| null; runId?: string }` | `{ runId: string; results: ProbeModelResult[]; historyId: string \| null }` |
 | `tester_cancel_probe` | `input: { runId: string }` | `{ cancelled: boolean }` |
 | `tester_chat_stream` | `input: { baseUrl: string; rawUrlMode: boolean; auth: EndpointAuth; protocol: ProtocolKind; model: string; messages: ChatMessage[]; temperature: number \| null; maxTokens: number \| null; enableReasoning: boolean }`, `onEvent: Channel<ChatStreamEvent>` | `{ runId: string }` |
 | `tester_peek_clipboard` | —（Rust 本地 `arboard` 嗅探；**绝不**返回剪贴板原文或明文 Key） | `{ detected: boolean; host: string \| null; keyCount: number; vendorHint: string \| null; protocolHint: ProtocolKind \| null }` |
@@ -941,6 +986,10 @@ export interface TesterProbeProgress {
 | `tester_presets_delete` | `input: { id: string }` | `{ ok: true }` |
 | `tester_history_list` | `input: { limit: number \| null }` | `ProbeRunSummary[]` |
 | `tester_history_delete` | `input: { id: string }` | `{ ok: true }` |
+| `tester_history_query` | `input: ProbeHistoryQuery` | `ProbeHistoryPage` |
+| `tester_history_get` | `input: { id: string }` | `ProbeRunDetail \| null` |
+| `tester_history_set_pinned` | `input: { id: string; pinned: boolean }` | `{ ok: boolean }`（记录不存在时 `ok: false`） |
+| `tester_history_clear` | `input: { includePinned: boolean }` | `{ deleted: number }` |
 
 **关键命令语义约束**：
 
@@ -965,6 +1014,12 @@ export interface TesterProbeProgress {
    `runId` 严格过滤事件，并可在命令返回前发起取消；返回值中的 `runId` 始终为实际使用的 id。
 5. **`tester_detect_endpoint` 零 Token 消耗**：只执行协议发现、`/models` 拉取与可选只读余额探测，
    不得自动触发任何计费对话/补全请求。
+6. **验真历史（Migration v11）**：`saveHistory: true` 时，一次 `tester_probe_models` 在同一事务内写入一行
+   `probe_runs`（运行参数、耗时、计数、余额快照 `balance_json`）与每个模型一行 `probe_run_models`
+   （`result_json` 为完整 `ProbeModelResult`，`ON DELETE CASCADE`）。两表均**无**明文 Key 列，仅存 `keyMasked`；
+   `errorDetail` 与响应头沿用探针层已脱敏的内容。每次写入后保留最新 1000 条未星标记录，其余删除；
+   星标记录只能由用户删除或 `tester_history_clear({ includePinned: true })` 清除。
+   从历史「在工作台复测」时，非预设记录没有可用 Key，前端需提示用户重新粘贴 Key。
 
 #### 3.4.3 Events 与 Streaming Channel
 

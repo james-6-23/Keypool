@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
-import { useAddKeys } from '@/hooks/useIpc';
+import { useAddKeys, useInvalidateProbeHistory } from '@/hooks/useIpc';
 import { useTauriEvent } from '@/hooks/useTauriEvent';
 import { getIpc } from '@/lib/ipc';
 import type {
+  BalanceSnapshot,
   CapabilityBadge,
   DetectedEndpoint,
   DiscoveredModel,
@@ -37,16 +38,17 @@ import {
   buildCopyReportPayload,
   type ReportFormat,
 } from '@/lib/tester/report';
-import { useWorkbench } from '@/stores/workbenchStore';
+import { useWorkbench, useWorkbenchActions } from '@/stores/workbenchStore';
 import { LabActionBar } from '@/features/endpoint-lab/LabActionBar';
 import { LabHistoryRail } from '@/features/endpoint-lab/LabHistoryRail';
 import { ModelInspectorDrawer } from '@/features/endpoint-lab/ModelInspectorDrawer';
 import { ModelList } from '@/features/endpoint-lab/ModelList';
 import { OmniPasteBar } from '@/features/endpoint-lab/OmniPasteBar';
 import { ProtocolStrip } from '@/features/endpoint-lab/ProtocolStrip';
-import type {
-  DeepProbeCapability,
-  ProtocolSelection,
+import {
+  DEEP_PROBE_CAPABILITIES,
+  type DeepProbeCapability,
+  type ProtocolSelection,
 } from '@/features/endpoint-lab/types';
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -157,6 +159,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     'pendingLabAction',
   );
   const addKeys = useAddKeys();
+  const wbActions = useWorkbenchActions();
+  const invalidateHistory = useInvalidateProbeHistory();
   const lang = currentLanguage(i18n.language);
 
   // Clipboard peek
@@ -397,6 +401,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         protocol?: ProtocolKind;
         presetId?: string | null;
         vendorHint?: string | null;
+        balance?: BalanceSnapshot | null;
       },
     ) => {
       if (modelIds.length === 0) return;
@@ -439,7 +444,12 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           presetId: targetPresetId,
           vendorHint: targetVendor,
           saveHistory: true,
+          balance:
+            overrides?.balance !== undefined
+              ? overrides.balance
+              : (detected?.balance ?? null),
         });
+        if (out.historyId) void invalidateHistory();
         // Cancelled by a new detect / session reset: the results belong to
         // a session the user has already left. History still refreshes.
         if (activeRunIdRef.current !== runId) {
@@ -460,6 +470,21 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         });
         if (out.historyId) {
           void refreshSavedLists();
+          const historyId = out.historyId;
+          const passed = out.results.filter((r) => r.status === 'passed').length;
+          toast.success(
+            t('lab.toast.runRecorded', {
+              passed,
+              total: out.results.length,
+            }),
+            {
+              id: 'lab-run-recorded',
+              action: {
+                label: t('lab.toast.viewRecord'),
+                onClick: () => wbActions.openHistoryRun(historyId),
+              },
+            },
+          );
         }
       } catch (err) {
         if (activeRunIdRef.current === runId) {
@@ -488,6 +513,10 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       lang,
       deepCapabilities,
       refreshSavedLists,
+      detected,
+      invalidateHistory,
+      t,
+      wbActions,
     ],
   );
 
@@ -501,6 +530,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       candidateModels: string[];
       presetId?: string | null;
       triggerAutoTest?: boolean;
+      /** Select exactly these models (e.g. re-testing a history run). */
+      preselectModels?: string[];
     }) => {
       const trimmedUrl = opts.baseUrl.trim();
       if (!trimmedUrl) return;
@@ -529,7 +560,24 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           .filter((m) => !m.skipBatchByDefault)
           .slice(0, 3)
           .map((m) => m.id);
-        setSelectedModels(new Set(defaultSelected));
+        const preselect = opts.preselectModels ?? [];
+        if (preselect.length > 0) {
+          // Models the catalog no longer lists come back as manual entries.
+          const known = new Set(res.models.map((m) => m.id));
+          const extras: DiscoveredModel[] = preselect
+            .filter((id) => !known.has(id))
+            .map((id) => ({
+              id,
+              ownedBy: null,
+              supportedProtocols: [opts.protocolHint ?? res.preferredProtocol],
+              capabilities: inferManualCapabilities(id),
+              skipBatchByDefault: false,
+            }));
+          if (extras.length > 0) setManualModels(extras);
+          setSelectedModels(new Set(preselect));
+        } else {
+          setSelectedModels(new Set(defaultSelected));
+        }
 
         if (opts.triggerAutoTest && defaultSelected.length > 0) {
           void runProbeForModels(defaultSelected, {
@@ -540,6 +588,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
               opts.protocolHint ?? res.preferredProtocol,
             presetId: opts.presetId ?? null,
             vendorHint: res.vendorHint ?? opts.vendorHint,
+            balance: res.balance,
           });
         }
       } catch (err) {
@@ -695,6 +744,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       void handleConsumeClipboard();
     } else if (action.kind === 'pasteText') {
       handlePasteRawText(action.text);
+    } else if (action.kind === 'loadHistoryRun') {
+      void handleLoadHistoryRunRef.current(action.run, action.models);
     }
   }, [wb, handleConsumeClipboard, handlePasteRawText]);
 
@@ -747,7 +798,10 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     void runProbeForModels([modelId], { protocol: nextProto });
   };
 
-  const handleLoadPreset = (preset: EndpointPresetSummary) => {
+  const handleLoadPreset = (
+    preset: EndpointPresetSummary,
+    fromRun?: { protocol: ProtocolKind; models: string[] },
+  ) => {
     setBaseUrl(preset.baseUrl);
     setRawUrlMode(preset.rawUrlMode);
     setApiKeys([]);
@@ -757,7 +811,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setPresetId(preset.id);
     setPresetLabel(preset.label);
     setPresetKeyMasked(preset.keyMasked);
-    setProtocolSelection(preset.protocolHint ?? 'auto');
+    const protocolHint = fromRun?.protocol ?? preset.protocolHint;
+    setProtocolSelection(protocolHint ?? 'auto');
 
     const auth: EndpointAuth = preset.hasKey
       ? { kind: 'preset', presetId: preset.id }
@@ -767,24 +822,57 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       baseUrl: preset.baseUrl,
       rawUrlMode: preset.rawUrlMode,
       auth,
-      protocolHint: preset.protocolHint,
+      protocolHint,
       vendorHint: preset.vendorHint,
       candidateModels: [],
       presetId: preset.id,
       triggerAutoTest: false,
+      preselectModels: fromRun?.models,
     });
   };
 
-  const handleLoadHistoryRun = (run: ProbeRunSummary) => {
-    const linkedPreset = run.presetId
-      ? presets.find((p) => p.id === run.presetId) ?? null
+  /**
+   * Re-open a recorded run: same endpoint, protocol, probe settings and model
+   * selection. History never stores a plaintext key, so a run made with a
+   * pasted (non-preset) key needs that key pasted again.
+   */
+  const handleLoadHistoryRun = async (
+    run: ProbeRunSummary,
+    models: string[] = [],
+  ) => {
+    if (run.profile) setProfile(run.profile);
+    if (run.profile === 'custom' && run.customPrompt) {
+      setCustomPrompt(run.customPrompt);
+    }
+    if (run.concurrency !== null) setConcurrency(run.concurrency);
+    if (run.profile === 'deep') {
+      const caps = run.activeCapabilities.filter(
+        (c): c is DeepProbeCapability =>
+          (DEEP_PROBE_CAPABILITIES as readonly string[]).includes(c),
+      );
+      if (caps.length > 0) setDeepCapabilities(caps);
+    }
+
+    let linkedPreset = run.presetId
+      ? (presets.find((p) => p.id === run.presetId) ?? null)
       : null;
+    if (!linkedPreset && run.presetId) {
+      // The Lab may have been mounted by this very action, before its
+      // preset list loaded.
+      try {
+        const list = await getIpc().testerPresetsList();
+        setPresets(list);
+        linkedPreset = list.find((p) => p.id === run.presetId) ?? null;
+      } catch {
+        /* fall through to a key-less reload */
+      }
+    }
     if (linkedPreset) {
-      handleLoadPreset(linkedPreset);
+      handleLoadPreset(linkedPreset, { protocol: run.protocol, models });
       return;
     }
     setBaseUrl(run.baseUrl);
-    setRawUrlMode(false);
+    setRawUrlMode(run.rawUrlMode);
     setApiKeys([]);
     setActiveKeyIndex(0);
     setVendorHint(run.vendorHint);
@@ -793,17 +881,26 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setPresetLabel(null);
     setPresetKeyMasked(null);
     setProtocolSelection(run.protocol);
+    if (run.keyMasked) {
+      toast.info(t('lab.toast.historyKeyNeeded', { key: run.keyMasked }), {
+        id: 'lab-history-key-needed',
+      });
+      window.setTimeout(() => apiKeyInputRef.current?.focus(), 0);
+    }
     void runDetect({
       baseUrl: run.baseUrl,
-      rawUrlMode: false,
+      rawUrlMode: run.rawUrlMode,
       auth: { kind: 'none' },
       protocolHint: run.protocol,
       vendorHint: run.vendorHint,
       candidateModels: [],
       presetId: null,
       triggerAutoTest: false,
+      preselectModels: models,
     });
   };
+  const handleLoadHistoryRunRef = useRef(handleLoadHistoryRun);
+  handleLoadHistoryRunRef.current = handleLoadHistoryRun;
 
   const handleSavePreset = async (label: string) => {
     if (!baseUrl.trim()) return;
@@ -1255,7 +1352,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           void handleRenamePreset(preset, nextLabel)
         }
         onDeletePreset={(id) => void handleDeletePreset(id)}
-        onLoadHistoryRun={handleLoadHistoryRun}
+        onLoadHistoryRun={(run) => void handleLoadHistoryRun(run)}
+        onOpenHistoryRun={(id) => wbActions.openHistoryRun(id)}
         onDeleteHistoryRun={(id) => void handleDeleteHistoryRun(id)}
       />
     </div>

@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use orp_core::store::{InsertProbeRunInput, SaveEndpointPresetInput, Store};
 use orp_core::tester::{
     chat_stream, detect_endpoint, extract_host, parse_endpoint_input, peek_clipboard_text,
-    run_probe_batch, BatchProbeOptions, CapabilityKey, ChatMessage, ChatStreamEvent,
-    ChatStreamRequest, DetectEndpointRequest, DetectedEndpoint, EndpointAuth,
-    EndpointPresetSummary, ParsedEndpointInput, ProbeModelResult, ProbeModelStatus, ProbeProfile,
+    run_probe_batch, BalanceSnapshot, BatchProbeOptions, CapabilityKey, ChatMessage,
+    ChatStreamEvent, ChatStreamRequest, DetectEndpointRequest, DetectedEndpoint, EndpointAuth,
+    EndpointPresetSummary, ParsedEndpointInput, ProbeErrorCategory, ProbeHistoryPage,
+    ProbeHistoryQuery, ProbeModelResult, ProbeModelStatus, ProbeProfile, ProbeRunDetail,
     ProbeRunSummary, ProtocolKind, SecretString, TesterClipboardPeek, TesterProbeModelsResult,
 };
 use serde::{Deserialize, Serialize};
@@ -200,6 +201,9 @@ pub struct TesterProbeModelsInput {
     pub vendor_hint: Option<String>,
     #[serde(default)]
     pub save_history: bool,
+    /// Balance the Lab showed when the run started; recorded with the history.
+    #[serde(default)]
+    pub balance: Option<BalanceSnapshot>,
     /// Client-generated run id, so the UI can filter `tester:probe-progress`
     /// events from the very first one. Ignored unless it is non-empty, at
     /// most 64 chars, and only `[A-Za-z0-9-]`; a server id is minted instead.
@@ -287,6 +291,26 @@ pub struct TesterIdInput {
 pub struct TesterHistoryListInput {
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterHistorySetPinnedInput {
+    pub id: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterHistoryClearInput {
+    #[serde(default)]
+    pub include_pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterHistoryClearResult {
+    pub deleted: usize,
 }
 
 // ── Pure helpers (unit-testable without a WebView or OS clipboard) ──────────
@@ -410,6 +434,15 @@ pub async fn tester_probe_models(
     let (guard, cancel_rx) = RunCleanupGuard::register(s.clone(), run_id.clone());
     let secret = resolve_auth(&s, input.auth, &input.base_url).await?;
     let key_masked = secret.as_ref().map(SecretString::masked);
+    let custom_prompt = input
+        .custom_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned);
+    let concurrency = input.concurrency.clamp(1, 8);
+    let started_at = chrono::Utc::now();
+    let started = std::time::Instant::now();
 
     let results = run_probe_batch(
         &s.tester_http,
@@ -421,15 +454,16 @@ pub async fn tester_probe_models(
             protocol: input.protocol,
             models: input.models,
             profile: input.profile,
-            custom_prompt: input.custom_prompt,
-            concurrency: input.concurrency,
-            language: input.language,
-            active_capabilities: input.active_capabilities,
+            custom_prompt: custom_prompt.clone(),
+            concurrency,
+            language: input.language.clone(),
+            active_capabilities: input.active_capabilities.clone(),
         },
         cancel_rx,
         EmitTesterProbeProgressObserver::new(app),
     )
     .await;
+    let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
     drop(guard);
 
@@ -457,6 +491,23 @@ pub async fn tester_probe_models(
             models_passed,
             models_failed,
             summary_json,
+            profile: Some(input.profile),
+            custom_prompt: if input.profile == ProbeProfile::Custom {
+                custom_prompt
+            } else {
+                None
+            },
+            language: Some(input.language),
+            concurrency: Some(concurrency),
+            active_capabilities: input.active_capabilities,
+            raw_url_mode: input.raw_url_mode,
+            started_at: Some(started_at),
+            duration_ms: Some(duration_ms),
+            cancelled: results
+                .iter()
+                .any(|r| r.error_category == Some(ProbeErrorCategory::Cancelled)),
+            balance: input.balance,
+            results: results.clone(),
         };
         let store_shared = s.clone();
         match run_blocking(&s, move || {
@@ -663,6 +714,74 @@ pub async fn tester_history_delete(
         move || {
             s.store.delete_probe_run(&input.id).map_err(|e| ui(&s, e))?;
             Ok(OkResult { ok: true })
+        }
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_history_query(
+    shared: State<'_, Arc<Shared>>,
+    input: ProbeHistoryQuery,
+) -> Result<ProbeHistoryPage, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || s.store.query_probe_runs(&input).map_err(|e| ui(&s, e))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_history_get(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterIdInput,
+) -> Result<Option<ProbeRunDetail>, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            s.store
+                .get_probe_run_detail(&input.id)
+                .map_err(|e| ui(&s, e))
+        }
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_history_set_pinned(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterHistorySetPinnedInput,
+) -> Result<OkResult, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let ok = s
+                .store
+                .set_probe_run_pinned(&input.id, input.pinned)
+                .map_err(|e| ui(&s, e))?;
+            Ok(OkResult { ok })
+        }
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_history_clear(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterHistoryClearInput,
+) -> Result<TesterHistoryClearResult, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let deleted = s
+                .store
+                .clear_probe_runs(input.include_pinned)
+                .map_err(|e| ui(&s, e))?;
+            Ok(TesterHistoryClearResult { deleted })
         }
     })
     .await

@@ -197,6 +197,10 @@ pub fn run() {
             tester_commands::tester_presets_delete,
             tester_commands::tester_history_list,
             tester_commands::tester_history_delete,
+            tester_commands::tester_history_query,
+            tester_commands::tester_history_get,
+            tester_commands::tester_history_set_pinned,
+            tester_commands::tester_history_clear,
         ])
         .build(tauri::generate_context!())
         .expect("Keypool failed to start")

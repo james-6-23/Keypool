@@ -7,15 +7,22 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type { ErrorKindFilter, KeyProvider } from '@/lib/ipc/types';
+import type {
+  ErrorKindFilter,
+  KeyProvider,
+  ProbeRunSummary,
+} from '@/lib/ipc/types';
 import type { KeyListView, KeyProviderFilter } from '@/lib/keyListView';
 
 export type ScreenId =
-  'dashboard' | 'keys' | 'lab' | 'logs' | 'usage' | 'settings';
+  'dashboard' | 'keys' | 'lab' | 'history' | 'logs' | 'usage' | 'settings';
 export type UsageRangeId = '1h' | '24h' | '7d' | '30d';
 
 export type PendingLabAction =
-  { kind: 'consumeClipboard' } | { kind: 'pasteText'; text: string };
+  | { kind: 'consumeClipboard' }
+  | { kind: 'pasteText'; text: string }
+  /** Re-open a recorded run in the Lab with its models pre-selected. */
+  | { kind: 'loadHistoryRun'; run: ProbeRunSummary; models: string[] };
 
 export interface LabSessionStatus {
   hasSession: boolean;
@@ -83,6 +90,9 @@ export interface WorkbenchState {
   labResetNonce: number;
   labStatus: LabSessionStatus;
 
+  // Verification history: the run to select when the screen opens.
+  historyFocusRunId: string | null;
+
   // Settings unsaved-changes guard
   unsavedPrompt: UnsavedNavPrompt | null;
 }
@@ -114,6 +124,8 @@ export interface WorkbenchActions {
   setLabHistoryOpen: Dispatch<boolean>;
   triggerLabReset: () => void;
   setLabStatus: Dispatch<LabSessionStatus>;
+  openHistoryRun: (runId: string | null) => void;
+  setHistoryFocusRunId: (runId: string | null) => void;
 
   registerDirtyGuard: (isDirtyFn: () => boolean) => () => void;
   dismissUnsavedPrompt: () => void;
@@ -152,6 +164,7 @@ const INITIAL_STATE: WorkbenchState = {
   labHistoryOpen: false,
   labResetNonce: 0,
   labStatus: { hasSession: false, isProbing: false, progress: null },
+  historyFocusRunId: null,
   unsavedPrompt: null,
 };
 
@@ -290,6 +303,13 @@ export function createWorkbenchStore(
     setLabHistoryOpen: dispatcher('labHistoryOpen'),
     triggerLabReset: () => setState({ labResetNonce: state.labResetNonce + 1 }),
     setLabStatus: dispatcher('labStatus'),
+    openHistoryRun: (runId) => {
+      navigateWithGuard('history', () => {
+        setState({ historyFocusRunId: runId, labHistoryOpen: false });
+      });
+    },
+    setHistoryFocusRunId: (historyFocusRunId) =>
+      setState({ historyFocusRunId }),
     registerDirtyGuard: (isDirtyFn) => {
       dirtyGuard = isDirtyFn;
       return () => {

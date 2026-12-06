@@ -30,6 +30,7 @@
 - **四协议零 Token 发现**：原生覆盖 **OpenAI Chat**、**OpenAI Responses**、**Anthropic Messages** 与 **Google Gemini Native**，一键完成协议探测、`/models` 目录拉取、Tier-1 能力推断与只读余额查询，不触发计费生成请求。
 - **可控并发测活、能力探针与流式试聊**：支持有界并发（`1..=8`，遇 `429` 自动降并发并遵守 `Retry-After`）、随时中止（`watch` 通道秒断）、TTFT / TPS / 假模型与复读检测、Tier-2 主动能力验证（Vision / Tools / Reasoning / Structured Output）以及基于 Tauri Channel 的多轮流式试聊。
 - **预设、历史与安全报告导出**：SQLite 本地持久化端点预设与测活历史（历史表绝不存明文 Key）；支持一键复制 Telegram / Markdown 测活报告，如需包含完整 Key 由 Rust 侧直接替换写入系统剪贴板。
+- **验真历史（侧边栏独立页面）**：每次测活完整记录测试参数（探针模式、协议、并发、能力实测项、自定义提示词、测试时余额）与每个模型的回复全文、实际返回模型、假模型/复读标记、能力微探针结果与脱敏响应头；支持按地址/Key/模型 ID 搜索、时间/结果/协议/星标筛选、汇总通过率与假模型告警，一键在工作台按原参数复测，或复制 Telegram / Markdown 报告与完整 JSON。星标记录永久保留，其余自动保留最近 1000 条。
 
 ### 2. 严格隔离的双 Provider 池与透明转发
 - **路径显式隔离**：`/v1/*` 严格路由至 OpenRouter 池，`/deepseek/v1/*` 严格路由至 DeepSeek 池；绝不根据模型名猜测上游，绝不跨池借用 Key。

@@ -7,6 +7,7 @@ import {
   ClipboardPaste,
   Copy,
   FlaskConical,
+  History,
   KeyRound,
   Languages,
   Moon,
@@ -115,9 +116,10 @@ export function CommandPalette() {
       { id: 'dashboard', icon: <Activity className="h-3.5 w-3.5" />, shortcut: '⌘1' },
       { id: 'keys', icon: <KeyRound className="h-3.5 w-3.5" />, shortcut: '⌘2' },
       { id: 'lab', icon: <FlaskConical className="h-3.5 w-3.5" />, shortcut: '⌘3' },
-      { id: 'logs', icon: <ScrollText className="h-3.5 w-3.5" />, shortcut: '⌘4' },
-      { id: 'usage', icon: <BarChart3 className="h-3.5 w-3.5" />, shortcut: '⌘5' },
-      { id: 'settings', icon: <Settings2 className="h-3.5 w-3.5" />, shortcut: '⌘6' },
+      { id: 'history', icon: <History className="h-3.5 w-3.5" />, shortcut: '⌘4' },
+      { id: 'logs', icon: <ScrollText className="h-3.5 w-3.5" />, shortcut: '⌘5' },
+      { id: 'usage', icon: <BarChart3 className="h-3.5 w-3.5" />, shortcut: '⌘6' },
+      { id: 'settings', icon: <Settings2 className="h-3.5 w-3.5" />, shortcut: '⌘7' },
     ];
 
     const rawTrimmed = query.trim();
@@ -170,7 +172,7 @@ export function CommandPalette() {
         group: 'nav' as const,
         label: t(`app.nav.${n.id}`),
         shortcut: n.shortcut,
-        keywords: `${n.id} ${t(`app.nav.${n.id}`)} ${n.id === 'lab' ? 'endpoint lab tester 验真 测活' : ''}`,
+        keywords: `${n.id} ${t(`app.nav.${n.id}`)} ${n.id === 'lab' ? 'endpoint lab tester 验真 测活' : n.id === 'history' ? 'probe history records 验真历史 记录' : ''}`,
         icon: n.icon,
         run: () => {
           wb.navigate(n.id);

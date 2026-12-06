@@ -1,5 +1,12 @@
 import { DeepSeek, OpenRouter } from '@lobehub/icons';
-import { History, Loader2, Search, Upload, X } from 'lucide-react';
+import {
+  FlaskConical,
+  History,
+  Loader2,
+  Search,
+  Upload,
+  X,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useKeys } from '@/hooks/useIpc';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
@@ -58,7 +65,9 @@ export function TopBar() {
   ].filter(Boolean) as Array<{ id: string; label: string }>;
 
   const isLab = wb.screen === 'lab';
-  const showScopeSwitcher = wb.screen !== 'settings' && !isLab;
+  const isHistory = wb.screen === 'history';
+  // Lab runs and their history are not tied to a key pool.
+  const showScopeSwitcher = wb.screen !== 'settings' && !isLab && !isHistory;
 
   return (
     <header
@@ -166,6 +175,16 @@ export function TopBar() {
               </Button>
             )}
           </>
+        ) : isHistory ? (
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 gap-1.5 rounded-full px-3.5 text-[12px]"
+            onClick={() => wb.navigate('lab')}
+          >
+            <FlaskConical className="h-3.5 w-3.5" aria-hidden />
+            <span className="workbench-label-wide">{t('history.newTest')}</span>
+          </Button>
         ) : (
           <Button
             type="button"

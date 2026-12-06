@@ -36,8 +36,14 @@ import type {
   TesterClipboardPeek,
   TesterCopyReportArgs,
   TesterDetectEndpointArgs,
+  ProbeHistoryPage,
+  ProbeHistoryQuery,
+  ProbeRunDetail,
+  TesterHistoryClearArgs,
   TesterHistoryDeleteArgs,
+  TesterHistoryGetArgs,
   TesterHistoryListArgs,
+  TesterHistorySetPinnedArgs,
   TesterParseInputArgs,
   TesterPresetDeleteArgs,
   TesterPresetSaveArgs,
@@ -128,6 +134,14 @@ export function createRealIpc(): IpcApi {
       invoke<ProbeRunSummary[]>('tester_history_list', { input }),
     testerHistoryDelete: (input: TesterHistoryDeleteArgs) =>
       invoke<{ ok: true }>('tester_history_delete', { input }),
+    testerHistoryQuery: (input: ProbeHistoryQuery) =>
+      invoke<ProbeHistoryPage>('tester_history_query', { input }),
+    testerHistoryGet: (input: TesterHistoryGetArgs) =>
+      invoke<ProbeRunDetail | null>('tester_history_get', { input }),
+    testerHistorySetPinned: (input: TesterHistorySetPinnedArgs) =>
+      invoke<{ ok: boolean }>('tester_history_set_pinned', { input }),
+    testerHistoryClear: (input: TesterHistoryClearArgs) =>
+      invoke<{ deleted: number }>('tester_history_clear', { input }),
 
     listen: async <E extends IpcEventName>(
       event: E,
