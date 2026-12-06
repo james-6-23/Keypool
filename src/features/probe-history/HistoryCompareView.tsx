@@ -21,10 +21,7 @@ import {
   formatLatencyMs,
   protocolShortLabelKey,
 } from '@/features/endpoint-lab/types';
-import {
-  compareRunDetails,
-  type ModelDiffChange,
-} from './historyFormat';
+import { compareRunDetails, type ModelDiffChange } from './historyFormat';
 
 function RunSideBadge({
   side,
@@ -82,8 +79,8 @@ function RunSideBadge({
             {t('history.compare.passRate')}{' '}
           </span>
           <span className="tabular font-semibold text-foreground">
-            {passRateVal === null ? '—' : `${passRateVal}%`} (
-            {run.modelsPassed}/{run.modelsTotal})
+            {passRateVal === null ? '—' : `${passRateVal}%`} ({run.modelsPassed}
+            /{run.modelsTotal})
           </span>
         </div>
         <div>
@@ -227,9 +224,9 @@ export function HistoryCompareView({
   );
 
   return (
-    <div className="space-y-4 pb-4">
+    <div className="history-compare-container space-y-4 pb-4">
       {/* Sticky compare header */}
-      <header className="sticky top-0 z-10 -mx-5 flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-background/85 px-5 py-3 backdrop-blur-md">
+      <header className="sticky top-0 z-10 -mx-5 flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-background/85 px-5 py-2.5 backdrop-blur-md">
         <div className="flex items-center gap-2">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/12 text-primary">
             <GitCompareArrows className="h-4 w-4" aria-hidden />
@@ -271,8 +268,8 @@ export function HistoryCompareView({
         </div>
       </header>
 
-      {/* A vs B Summary Cards */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+      {/* A vs B Summary Cards (container-query responsive) */}
+      <div className="history-compare-cards">
         <RunSideBadge
           side="A"
           detail={base}
@@ -331,24 +328,22 @@ export function HistoryCompareView({
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-border/60 bg-card/55 divide-y divide-border/45">
-          <div className="grid grid-cols-[minmax(160px,1.4fr)_minmax(110px,0.9fr)_minmax(110px,0.9fr)_minmax(110px,0.85fr)_minmax(90px,0.7fr)] items-center gap-3 bg-foreground/[0.03] px-3.5 py-2 text-[10.5px] font-medium text-muted-foreground">
+          <div className="history-compare-matrix-row items-center gap-3 bg-foreground/[0.03] px-3.5 py-2 text-[10.5px] font-medium text-muted-foreground">
             <span>{t('history.detail.resultsTitle')}</span>
             <span>{t('history.compare.baseline')}</span>
             <span>{t('history.compare.target')}</span>
-            <span>TTFT Δ</span>
+            <span className="history-compare-col-delta">TTFT Δ</span>
             <span className="text-right">{t('lab.drawer.status')}</span>
           </div>
 
           {visibleRows.map((row) => {
-            const faster =
-              row.ttftDeltaMs !== null && row.ttftDeltaMs < -20;
-            const slower =
-              row.ttftDeltaMs !== null && row.ttftDeltaMs > 20;
+            const faster = row.ttftDeltaMs !== null && row.ttftDeltaMs < -20;
+            const slower = row.ttftDeltaMs !== null && row.ttftDeltaMs > 20;
             return (
               <div
                 key={row.modelId}
                 className={cn(
-                  'grid grid-cols-[minmax(160px,1.4fr)_minmax(110px,0.9fr)_minmax(110px,0.9fr)_minmax(110px,0.85fr)_minmax(90px,0.7fr)] items-center gap-3 px-3.5 py-2.5 text-[12px]',
+                  'history-compare-matrix-row items-center gap-3 px-3.5 py-2.5 text-[12px]',
                   row.change === 'regressed' && 'bg-status-dead/[0.03]',
                   row.change === 'drift' && 'bg-status-cooling/[0.03]',
                   row.change === 'recovered' && 'bg-status-active/[0.03]',
@@ -359,7 +354,7 @@ export function HistoryCompareView({
                 </code>
                 <SideCell res={row.base} />
                 <SideCell res={row.target} />
-                <div className="tabular font-mono text-[11px]">
+                <div className="history-compare-col-delta tabular font-mono text-[11px]">
                   {row.ttftDeltaMs !== null ? (
                     <span
                       className={cn(

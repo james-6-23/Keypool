@@ -22,6 +22,8 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelTopClose,
+  PanelTopOpen,
   Pin,
   RefreshCw,
   Rows2,
@@ -88,7 +90,10 @@ import {
 } from '@/lib/preferences';
 import { HistoryCardsView } from '@/features/probe-history/HistoryCardsView';
 import { HistoryCompareView } from '@/features/probe-history/HistoryCompareView';
-import { HistoryRunDetail } from '@/features/probe-history/HistoryRunDetail';
+import {
+  HistoryRunDetail,
+  type DetailDrawerNav,
+} from '@/features/probe-history/HistoryRunDetail';
 import { HistoryRunList } from '@/features/probe-history/HistoryRunList';
 import { HistoryTableView } from '@/features/probe-history/HistoryTableView';
 import { useWorkbench } from '@/stores/workbenchStore';
@@ -126,7 +131,10 @@ export function ProbeHistoryScreen() {
 
   const [splitWidth, setSplitWidth] = useState(uiPrefs.historySplitWidth);
   const [splitCollapsed, setSplitCollapsed] = useState(false);
-  const [stackedTopHeight, setStackedTopHeight] = useState(224);
+  const [stackedTopHeight, setStackedTopHeight] = useState(
+    uiPrefs.historyStackedHeight,
+  );
+  const [stackedCollapsed, setStackedCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [isDraggingStacked, setIsDraggingStacked] = useState(false);
@@ -134,6 +142,10 @@ export function ProbeHistoryScreen() {
   useEffect(() => {
     setSplitWidth(uiPrefs.historySplitWidth);
   }, [uiPrefs.historySplitWidth]);
+
+  useEffect(() => {
+    setStackedTopHeight(uiPrefs.historyStackedHeight);
+  }, [uiPrefs.historyStackedHeight]);
 
   const [searchInput, setSearchInput] = useState('');
   const search = useDebouncedValue(searchInput.trim(), 250);
@@ -313,18 +325,19 @@ export function ProbeHistoryScreen() {
       e.preventDefault();
       const startY = e.clientY;
       const startHeight = stackedTopHeight;
+      let latest = startHeight;
       setIsDraggingStacked(true);
 
       const onMove = (ev: PointerEvent) => {
-        setStackedTopHeight(
-          Math.max(
-            140,
-            Math.min(380, Math.round(startHeight + (ev.clientY - startY))),
-          ),
+        latest = Math.max(
+          140,
+          Math.min(380, Math.round(startHeight + (ev.clientY - startY))),
         );
+        setStackedTopHeight(latest);
       };
       const onUp = () => {
         setIsDraggingStacked(false);
+        updateUiPreferences({ historyStackedHeight: latest });
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
       };
@@ -495,9 +508,7 @@ export function ProbeHistoryScreen() {
     if (chosen.length === 0) return;
     try {
       await copyTextViaBackend(buildBatchMarkdownSummary(chosen, language));
-      toast.success(
-        t('history.toast.batchExported', { count: chosen.length }),
-      );
+      toast.success(t('history.toast.batchExported', { count: chosen.length }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -566,7 +577,32 @@ export function ProbeHistoryScreen() {
     { id: 'stacked', label: t('history.layout.stacked'), icon: Rows2 },
   ];
 
-  const renderDetailBody = () =>
+  const selectedIndex = useMemo(
+    () => (selectedId ? items.findIndex((r) => r.id === selectedId) : -1),
+    [items, selectedId],
+  );
+
+  const drawerNav = useMemo<DetailDrawerNav | undefined>(() => {
+    if (!drawerOpen || isCompareReady) return undefined;
+    return {
+      index: Math.max(0, selectedIndex),
+      total: items.length,
+      onPrev:
+        selectedIndex > 0
+          ? () => setSelectedId(items[selectedIndex - 1]!.id)
+          : undefined,
+      onNext:
+        selectedIndex >= 0 && selectedIndex < items.length - 1
+          ? () => setSelectedId(items[selectedIndex + 1]!.id)
+          : undefined,
+      onClose: () => setDrawerOpen(false),
+    };
+  }, [drawerOpen, isCompareReady, items, selectedIndex]);
+
+  const renderDetailBody = (opts?: {
+    compact?: boolean;
+    inDrawer?: boolean;
+  }) =>
     isCompareReady ? (
       <HistoryCompareView
         base={detailQuery.data!}
@@ -589,12 +625,36 @@ export function ProbeHistoryScreen() {
     ) : detailQuery.isLoading ||
       (compareTargetId !== null && compareTargetQuery.isLoading) ? (
       <div className="space-y-3 py-4">
+        {opts?.inDrawer && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label={t('common.close')}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         <Skeleton className="h-10 w-2/3" />
         <Skeleton className="h-14 w-full" />
         <Skeleton className="h-44 w-full" />
       </div>
     ) : detailQuery.isError ? (
       <div className="py-8">
+        {opts?.inDrawer && (
+          <div className="mb-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label={t('common.close')}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         <ErrorState
           title={t('history.detailFailed')}
           description={detailQuery.error.message}
@@ -605,6 +665,8 @@ export function ProbeHistoryScreen() {
         key={detailQuery.data.run.id}
         detail={detailQuery.data}
         language={language}
+        compact={opts?.compact}
+        drawerNav={opts?.inDrawer ? drawerNav : undefined}
         onRetest={handleRetest}
         onStartCompare={() => handleQuickCompare(detailQuery.data!.run.id)}
         onSaveAsPreset={() => void handleSaveAsPreset()}
@@ -866,7 +928,7 @@ export function ProbeHistoryScreen() {
             </button>
           </div>
 
-          {/* 4-Layout Switcher + Split Collapse Toggle */}
+          {/* 4-Layout Switcher + Split/Stacked Pane Collapse Toggle */}
           <div className="flex items-center gap-1.5">
             {layout === 'split' && (
               <button
@@ -893,6 +955,35 @@ export function ProbeHistoryScreen() {
                   <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden />
                 ) : (
                   <PanelLeftClose className="h-3.5 w-3.5" aria-hidden />
+                )}
+              </button>
+            )}
+
+            {layout === 'stacked' && (
+              <button
+                type="button"
+                onClick={() => setStackedCollapsed((v) => !v)}
+                aria-pressed={stackedCollapsed}
+                title={
+                  stackedCollapsed
+                    ? t('history.layout.expandTop')
+                    : t('history.layout.collapseTop')
+                }
+                aria-label={
+                  stackedCollapsed
+                    ? t('history.layout.expandTop')
+                    : t('history.layout.collapseTop')
+                }
+                className={cn(
+                  'inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground',
+                  stackedCollapsed &&
+                    'border-primary/30 bg-primary/10 text-primary',
+                )}
+              >
+                {stackedCollapsed ? (
+                  <PanelTopOpen className="h-3.5 w-3.5" aria-hidden />
+                ) : (
+                  <PanelTopClose className="h-3.5 w-3.5" aria-hidden />
                 )}
               </button>
             )}
@@ -925,9 +1016,9 @@ export function ProbeHistoryScreen() {
           </div>
         </div>
 
-        {/* Band 2: Compact Filter Toolbar */}
-        <div className="toolbar flex-wrap gap-1.5 px-3.5 py-1.5">
-          <div className="relative min-w-[11.5rem] max-w-[18rem] flex-1">
+        {/* Band 2: Unified Filter & View Toolbar (consistent controls across all 4 layouts) */}
+        <div className="toolbar flex-wrap items-center gap-1.5 px-3.5 py-1.5">
+          <div className="relative min-w-[10.5rem] max-w-[15rem] flex-1">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden
@@ -977,7 +1068,7 @@ export function ProbeHistoryScreen() {
             onValueChange={(v) => setOutcome(v as ProbeHistoryOutcome)}
           >
             <SelectTrigger
-              className="h-[30px] w-[8.5rem] rounded-full text-[11.5px]"
+              className="h-[30px] w-[7.25rem] rounded-full text-[11.5px]"
               aria-label={t('history.outcomeAria')}
             >
               <SelectValue />
@@ -996,7 +1087,7 @@ export function ProbeHistoryScreen() {
             onValueChange={(v) => setProtocol(v as ProtocolKind | 'all')}
           >
             <SelectTrigger
-              className="h-[30px] w-[7.75rem] rounded-full text-[11.5px]"
+              className="h-[30px] w-[6.75rem] rounded-full text-[11.5px]"
               aria-label={t('history.protocolAria')}
             >
               <SelectValue />
@@ -1029,8 +1120,13 @@ export function ProbeHistoryScreen() {
             {t('history.pinnedOnly')}
           </Button>
 
-          {/* In non-split layouts, expose Timeline/By Host (for Cards) & Batch Select directly in toolbar */}
-          {layout === 'cards' && (
+          <div
+            className="mx-0.5 hidden h-4 w-px bg-border/55 sm:block"
+            aria-hidden
+          />
+
+          {/* Consistent Grouping Toggle (Split & Cards) */}
+          {(layout === 'split' || layout === 'cards') && (
             <div
               role="tablist"
               aria-label={t('history.viewModeAria')}
@@ -1061,29 +1157,28 @@ export function ProbeHistoryScreen() {
             </div>
           )}
 
-          {layout !== 'split' && (
-            <button
-              type="button"
-              aria-pressed={batchMode}
-              onClick={() => {
-                setBatchMode((v) => {
-                  const next = !v;
-                  if (!next) setBatchSelectedIds(new Set());
-                  if (next) exitCompare();
-                  return next;
-                });
-              }}
-              className={cn(
-                'inline-flex h-[30px] items-center gap-1 rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors',
-                batchMode
-                  ? 'border-primary/35 bg-primary/12 text-primary'
-                  : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
-              )}
-            >
-              <CheckSquare className="h-3 w-3" aria-hidden />
-              <span>{t('history.batchMode')}</span>
-            </button>
-          )}
+          {/* Consistent Batch Selection Toggle across all 4 layouts */}
+          <button
+            type="button"
+            aria-pressed={batchMode}
+            onClick={() => {
+              setBatchMode((v) => {
+                const next = !v;
+                if (!next) setBatchSelectedIds(new Set());
+                if (next) exitCompare();
+                return next;
+              });
+            }}
+            className={cn(
+              'inline-flex h-[30px] items-center gap-1 rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors',
+              batchMode
+                ? 'border-primary/35 bg-primary/12 text-primary'
+                : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+            )}
+          >
+            <CheckSquare className="h-3 w-3" aria-hidden />
+            <span>{t('history.batchMode')}</span>
+          </button>
 
           <div className="ml-auto flex items-center gap-1">
             {filtersActive && (
@@ -1181,60 +1276,6 @@ export function ProbeHistoryScreen() {
                   style={{ width: `${splitWidth}px` }}
                   className="flex shrink-0 flex-col"
                 >
-                  {/* Left Rail Mode Header: Timeline / By Host + Batch Select */}
-                  <div className="flex items-center justify-between gap-2 border-b border-border/45 px-2.5 py-1.5">
-                    <div
-                      role="tablist"
-                      aria-label={t('history.viewModeAria')}
-                      className="seg-track"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={groupMode === 'timeline'}
-                        data-active={groupMode === 'timeline'}
-                        onClick={() => setGroupMode('timeline')}
-                        className="seg-item gap-1 px-2 text-[11px]"
-                      >
-                        <Clock className="h-3 w-3" aria-hidden />
-                        <span>{t('history.viewTimeline')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={groupMode === 'host'}
-                        data-active={groupMode === 'host'}
-                        onClick={() => setGroupMode('host')}
-                        className="seg-item gap-1 px-2 text-[11px]"
-                      >
-                        <Globe className="h-3 w-3" aria-hidden />
-                        <span>{t('history.viewByHost')}</span>
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      aria-pressed={batchMode}
-                      onClick={() => {
-                        setBatchMode((v) => {
-                          const next = !v;
-                          if (!next) setBatchSelectedIds(new Set());
-                          if (next) exitCompare();
-                          return next;
-                        });
-                      }}
-                      className={cn(
-                        'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors',
-                        batchMode
-                          ? 'bg-primary/14 text-primary'
-                          : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
-                      )}
-                    >
-                      <CheckSquare className="h-3 w-3" aria-hidden />
-                      <span>{t('history.batchMode')}</span>
-                    </button>
-                  </div>
-
                   {renderComparePickBanner()}
                   {renderBatchBar()}
 
@@ -1261,12 +1302,12 @@ export function ProbeHistoryScreen() {
                     )}
                   </div>
 
-                  <div className="border-t border-border/50 px-3 py-1.5 text-[10.5px] text-muted-foreground/85">
+                  <div className="truncate border-t border-border/50 px-3 py-1.5 text-[10.5px] text-muted-foreground/85">
                     {t('history.keyboardHint')}
                   </div>
                 </aside>
 
-                {/* Draggable Vertical Resize Handle */}
+                {/* Draggable Vertical Resize Handle with subtle macOS grip pill */}
                 <div
                   role="separator"
                   aria-orientation="vertical"
@@ -1277,14 +1318,23 @@ export function ProbeHistoryScreen() {
                     setSplitWidth(300);
                     updateUiPreferences({ historySplitWidth: 300 });
                   }}
-                  className="group relative flex w-1.5 shrink-0 cursor-col-resize items-center justify-center select-none"
+                  className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center select-none"
                 >
                   <span
                     className={cn(
                       'h-full w-px transition-colors',
                       isDraggingSplit
                         ? 'bg-primary'
-                        : 'bg-border/55 group-hover:bg-primary/60',
+                        : 'bg-border/55 group-hover:bg-primary/50',
+                    )}
+                  />
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'pointer-events-none absolute h-8 w-[3px] rounded-full transition-all',
+                      isDraggingSplit
+                        ? 'bg-primary opacity-100'
+                        : 'bg-foreground/20 opacity-45 group-hover:bg-primary/75 group-hover:opacity-100',
                     )}
                   />
                 </div>
@@ -1306,61 +1356,78 @@ export function ProbeHistoryScreen() {
             {renderComparePickBanner()}
             {renderBatchBar()}
 
-            <div
-              style={{ height: `${stackedTopHeight}px` }}
-              className="shrink-0 overflow-y-auto"
-            >
-              {items.length === 0 ? (
-                renderEmptyFiltered()
-              ) : (
-                <>
-                  <HistoryTableView
-                    runs={items}
-                    selectedId={selectedId}
-                    compact
-                    compareBaseId={compareBaseId}
-                    compareTargetId={compareTargetId}
-                    batchMode={batchMode}
-                    batchSelectedIds={batchSelectedIds}
-                    onSelect={handleSelectRun}
-                    onToggleBatch={handleToggleBatchId}
-                    onQuickPin={handlePinRun}
-                    onQuickCompare={handleQuickCompare}
-                  />
-                  {renderLoadMore()}
-                </>
-              )}
-            </div>
+            {!stackedCollapsed && (
+              <>
+                <div
+                  style={{ height: `${stackedTopHeight}px` }}
+                  className="shrink-0 overflow-y-auto"
+                >
+                  {items.length === 0 ? (
+                    renderEmptyFiltered()
+                  ) : (
+                    <>
+                      <HistoryTableView
+                        runs={items}
+                        selectedId={selectedId}
+                        compact
+                        compareBaseId={compareBaseId}
+                        compareTargetId={compareTargetId}
+                        batchMode={batchMode}
+                        batchSelectedIds={batchSelectedIds}
+                        onSelect={handleSelectRun}
+                        onToggleBatch={handleToggleBatchId}
+                        onQuickPin={handlePinRun}
+                        onQuickCompare={handleQuickCompare}
+                      />
+                      {renderLoadMore()}
+                    </>
+                  )}
+                </div>
 
-            {/* Horizontal Drag Resizer */}
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label={t('history.layout.resizeStacked')}
-              onPointerDown={startStackedResize}
-              onDoubleClick={() => setStackedTopHeight(224)}
-              className="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center select-none"
-            >
-              <span
-                className={cn(
-                  'h-px w-full transition-colors',
-                  isDraggingStacked
-                    ? 'bg-primary'
-                    : 'bg-border/60 group-hover:bg-primary/60',
-                )}
-              />
-            </div>
+                {/* Horizontal Drag Resizer with visible macOS grip pill + persisted height */}
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label={t('history.layout.resizeStacked')}
+                  title={t('history.layout.resizeStackedHint')}
+                  onPointerDown={startStackedResize}
+                  onDoubleClick={() => {
+                    setStackedTopHeight(224);
+                    updateUiPreferences({ historyStackedHeight: 224 });
+                  }}
+                  className="group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center select-none"
+                >
+                  <span
+                    className={cn(
+                      'h-px w-full transition-colors',
+                      isDraggingStacked
+                        ? 'bg-primary'
+                        : 'bg-border/60 group-hover:bg-primary/50',
+                    )}
+                  />
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'pointer-events-none absolute h-[3px] w-10 rounded-full transition-all',
+                      isDraggingStacked
+                        ? 'bg-primary opacity-100'
+                        : 'bg-foreground/20 opacity-55 group-hover:bg-primary/75 group-hover:opacity-100',
+                    )}
+                  />
+                </div>
+              </>
+            )}
 
             <section
               style={{ overflowAnchor: 'none' }}
               className="min-h-0 flex-1 overflow-y-auto px-5"
               aria-live="polite"
             >
-              {renderDetailBody()}
+              {renderDetailBody({ compact: !stackedCollapsed })}
             </section>
           </div>
         ) : (
-          /* ── LAYOUT 2 & 3: BENTO CARDS OR FULL-WIDTH TABLE + SLIDE-OVER DRAWER ── */
+          /* ── LAYOUT 2 & 3: BENTO CARDS OR FULL-WIDTH TABLE + INTEGRATED SLIDE-OVER DRAWER ── */
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {renderComparePickBanner()}
             {renderBatchBar()}
@@ -1385,7 +1452,7 @@ export function ProbeHistoryScreen() {
                   <>
                     <HistoryCardsView
                       runs={items}
-                      selectedId={selectedId}
+                      selectedId={drawerOpen ? selectedId : null}
                       groupMode={groupMode}
                       compareBaseId={compareBaseId}
                       compareTargetId={compareTargetId}
@@ -1402,7 +1469,7 @@ export function ProbeHistoryScreen() {
                   <>
                     <HistoryTableView
                       runs={items}
-                      selectedId={selectedId}
+                      selectedId={drawerOpen ? selectedId : null}
                       compareBaseId={compareBaseId}
                       compareTargetId={compareTargetId}
                       batchMode={batchMode}
@@ -1418,7 +1485,7 @@ export function ProbeHistoryScreen() {
               </div>
             )}
 
-            {/* Slide-Over Detail Drawer for Cards & Table Modes */}
+            {/* Slide-Over Detail Drawer (header integrated into HistoryRunDetail — no duplicate title bar) */}
             {drawerOpen && !isCompareReady && (
               <>
                 <div
@@ -1429,27 +1496,13 @@ export function ProbeHistoryScreen() {
                 <aside
                   role="dialog"
                   aria-label={t('history.layout.detailDrawerAria')}
-                  className="absolute inset-y-0 right-0 z-30 flex w-[min(820px,86%)] flex-col border-l border-border/60 bg-background/95 shadow-elevated backdrop-blur-xl"
+                  className="animate-sheet-in absolute inset-y-0 right-0 z-30 flex w-[min(820px,88%)] flex-col border-l border-border/60 bg-background/95 shadow-elevated backdrop-blur-xl"
                 >
-                  <div className="flex shrink-0 items-center justify-between border-b border-border/45 px-4 py-2 text-[11.5px] text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {detailQuery.data?.run.host ??
-                        t('history.layout.detailDrawerTitle')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setDrawerOpen(false)}
-                      aria-label={t('common.close')}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
                   <div
                     style={{ overflowAnchor: 'none' }}
                     className="min-h-0 flex-1 overflow-y-auto px-5"
                   >
-                    {renderDetailBody()}
+                    {renderDetailBody({ inDrawer: true })}
                   </div>
                 </aside>
               </>

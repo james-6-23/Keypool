@@ -19,6 +19,7 @@ export interface UiPreferences {
   labClipboardPeek: boolean;
   historyLayout: HistoryLayoutMode;
   historySplitWidth: number;
+  historyStackedHeight: number;
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
@@ -32,6 +33,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   labClipboardPeek: true,
   historyLayout: 'split',
   historySplitWidth: 300,
+  historyStackedHeight: 224,
 };
 
 const STORAGE_KEY = 'keypool:ui-preferences:v1';
@@ -70,6 +72,11 @@ function normalizePreferences(raw: unknown): UiPreferences {
     Number.isFinite(obj.historySplitWidth)
       ? Math.max(240, Math.min(440, Math.round(obj.historySplitWidth)))
       : DEFAULT_UI_PREFERENCES.historySplitWidth;
+  const stackedHeight =
+    typeof obj.historyStackedHeight === 'number' &&
+    Number.isFinite(obj.historyStackedHeight)
+      ? Math.max(140, Math.min(380, Math.round(obj.historyStackedHeight)))
+      : DEFAULT_UI_PREFERENCES.historyStackedHeight;
 
   return {
     defaultScreen: VALID_SCREENS.has(obj.defaultScreen as DefaultScreenPref)
@@ -110,6 +117,7 @@ function normalizePreferences(raw: unknown): UiPreferences {
       ? (obj.historyLayout as HistoryLayoutMode)
       : DEFAULT_UI_PREFERENCES.historyLayout,
     historySplitWidth: splitWidth,
+    historyStackedHeight: stackedHeight,
   };
 }
 

@@ -1,11 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Claude,
-  DeepSeek,
-  Gemini,
-  Ollama,
-  OpenAI,
-} from '@lobehub/icons';
+import { Claude, DeepSeek, Gemini, Ollama, OpenAI } from '@lobehub/icons';
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -14,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardCopy,
   Clock,
@@ -26,6 +21,7 @@ import {
   GitCompareArrows,
   Info,
   KeyRound,
+  MoreHorizontal,
   Pin,
   PinOff,
   Repeat2,
@@ -41,6 +37,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -140,7 +137,7 @@ function MetaItem({
   wide?: boolean;
 }) {
   return (
-    <div className={cn('min-w-0', wide && 'col-span-2 xl:col-span-3')}>
+    <div className={cn('min-w-0', wide && 'history-detail-meta-wide')}>
       <dt className="text-[10.5px] text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 min-w-0 break-words text-[12px] text-foreground/90">
         {children}
@@ -262,9 +259,9 @@ function ResultRow({
             </div>
           </div>
 
-          {/* Active capability badges */}
+          {/* Active capability badges (container-query responsive) */}
           {result.activeProbes.length > 0 && (
-            <span className="hidden shrink-0 items-center gap-1 xl:flex">
+            <span className="history-detail-caps shrink-0 items-center gap-1">
               {result.activeProbes.map((ap) => (
                 <span
                   key={ap.capability}
@@ -289,8 +286,8 @@ function ResultRow({
             </span>
           )}
 
-          {/* Latency + Relative TTFT Speed Bar */}
-          <div className="tabular hidden w-[11.5rem] shrink-0 text-right font-mono text-[10.5px] text-muted-foreground lg:block">
+          {/* Latency + Relative TTFT Speed Bar (container-query responsive) */}
+          <div className="history-detail-latency tabular w-[11.5rem] shrink-0 text-right font-mono text-[10.5px] text-muted-foreground">
             <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
               <span className="text-foreground/85">
                 {formatLatencyMs(result.ttftMs)}
@@ -349,7 +346,7 @@ function ResultRow({
 
       {expanded && (
         <div className="space-y-3 border-t border-border/50 bg-foreground/[0.015] px-4 py-3 text-[12px]">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-5">
+          <dl className="history-detail-row-dl gap-x-4 gap-y-2">
             <MetaItem label={t('lab.drawer.status')}>
               {result.httpStatus ?? '—'} ·{' '}
               {passed
@@ -409,7 +406,9 @@ function ResultRow({
                     </h4>
                     <button
                       type="button"
-                      onClick={() => onCopy(body, t('history.toast.replyCopied'))}
+                      onClick={() =>
+                        onCopy(body, t('history.toast.replyCopied'))
+                      }
                       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
                     >
                       <Copy className="h-3 w-3" />
@@ -500,9 +499,19 @@ function ResultRow({
   );
 }
 
+export interface DetailDrawerNav {
+  index: number;
+  total: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onClose: () => void;
+}
+
 export function HistoryRunDetail({
   detail,
   language,
+  compact = false,
+  drawerNav,
   onRetest,
   onStartCompare,
   onSaveAsPreset,
@@ -515,6 +524,8 @@ export function HistoryRunDetail({
 }: {
   detail: ProbeRunDetail;
   language: Language;
+  compact?: boolean;
+  drawerNav?: DetailDrawerNav;
   onRetest: (subsetModels?: string[]) => void;
   onStartCompare: () => void;
   onSaveAsPreset: () => void;
@@ -565,15 +576,11 @@ export function HistoryRunDetail({
   const avgTps = average(passedResults.map((r) => r.tokensPerSec));
   const maxTtftMs = useMemo(
     () =>
-      passedResults.reduce(
-        (max, r) => Math.max(max, r.ttftMs ?? r.totalMs),
-        0,
-      ),
+      passedResults.reduce((max, r) => Math.max(max, r.ttftMs ?? r.totalMs), 0),
     [passedResults],
   );
 
-  const rowKey = (r: ProbeModelResult) =>
-    `${r.modelId}|${results.indexOf(r)}`;
+  const rowKey = (r: ProbeModelResult) => `${r.modelId}|${results.indexOf(r)}`;
 
   const allExpanded =
     visible.length > 0 && visible.every((r) => expanded.has(rowKey(r)));
@@ -588,8 +595,7 @@ export function HistoryRunDetail({
   };
 
   const handleCopyClientConfig = (target: ClientSnippetTarget) => {
-    const firstModel =
-      passedModels[0] ?? results[0]?.modelId ?? 'gpt-5';
+    const firstModel = passedModels[0] ?? results[0]?.modelId ?? 'gpt-5';
     const snippet = buildClientSnippet(target, {
       baseUrl: run.baseUrl,
       rawUrlMode: run.rawUrlMode,
@@ -629,21 +635,41 @@ export function HistoryRunDetail({
     (passedModels.length > 0 && passedModels.length < results.length);
 
   return (
-    <div className="space-y-3.5 pb-4">
-      {/* Sticky Liquid Glass Header: Identity + Actions */}
-      <header className="sticky top-0 z-10 -mx-5 border-b border-border/50 bg-background/85 px-5 py-3 backdrop-blur-md">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/65 bg-card/80 shadow-soft">
+    <div
+      className={cn(
+        'history-detail-container pb-4',
+        compact ? 'space-y-2.5' : 'space-y-3.5',
+      )}
+    >
+      {/* Sticky Liquid Glass Header: Identity + Consolidated Actions (+ Drawer Nav when in slide-over) */}
+      <header
+        className={cn(
+          'sticky top-0 z-10 -mx-5 border-b border-border/50 bg-background/85 px-5 backdrop-blur-md',
+          compact ? 'py-2' : 'py-2.5',
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              className={cn(
+                'flex shrink-0 items-center justify-center rounded-xl border border-border/65 bg-card/80 shadow-soft',
+                compact ? 'h-8 w-8' : 'h-9 w-9',
+              )}
+            >
               <VendorIcon
                 vendorHint={run.vendorHint}
                 baseUrl={run.baseUrl}
-                size={18}
+                size={compact ? 16 : 18}
               />
             </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h2 className="truncate text-[15px] font-semibold tracking-tight text-foreground">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <h2
+                  className={cn(
+                    'truncate font-semibold tracking-tight text-foreground',
+                    compact ? 'text-[14px]' : 'text-[15px]',
+                  )}
+                >
                   {run.host}
                 </h2>
                 {run.vendorHint && (
@@ -652,7 +678,7 @@ export function HistoryRunDetail({
                   </span>
                 )}
                 {run.pinned && (
-                  <span className="inline-flex items-center gap-0.5 rounded-full bg-primary/12 px-2 py-px text-[10.5px] font-medium text-primary">
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/12 px-2 py-px text-[10.5px] font-medium text-primary">
                     <Pin className="h-2.5 w-2.5 fill-current" aria-hidden />
                     {t('history.pinned')}
                   </span>
@@ -672,8 +698,8 @@ export function HistoryRunDetail({
             </div>
           </div>
 
-          {/* Action Toolbar */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Consolidated Action Toolbar (stays single-row on narrow detail panes) */}
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* Split Smart Re-test button */}
             <div className="inline-flex items-center overflow-hidden rounded-full border border-primary/35 bg-primary text-primary-foreground shadow-sm">
               <button
@@ -700,9 +726,7 @@ export function HistoryRunDetail({
                       {t('history.detail.retestAll', { count: results.length })}
                     </DropdownMenuItem>
                     {failedModels.length > 0 && (
-                      <DropdownMenuItem
-                        onSelect={() => onRetest(failedModels)}
-                      >
+                      <DropdownMenuItem onSelect={() => onRetest(failedModels)}>
                         <XCircle className="h-3.5 w-3.5 text-status-dead" />
                         {t('history.detail.retestFailed', {
                           count: failedModels.length,
@@ -739,27 +763,39 @@ export function HistoryRunDetail({
               type="button"
               variant="outline"
               size="sm"
+              aria-label={t('history.detail.compare')}
+              title={t('history.detail.compare')}
               className="h-[30px] gap-1.5 rounded-full px-2.5 text-[11.5px]"
               onClick={onStartCompare}
             >
               <GitCompareArrows className="h-3.5 w-3.5" aria-hidden />
-              {t('history.detail.compare')}
+              <span className="history-detail-action-label">
+                {t('history.detail.compare')}
+              </span>
             </Button>
 
+            {/* Unified Export / Copy Menu (Reports + JSON + Client Config Snippets) */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
+                  aria-label={t('history.detail.export')}
+                  title={t('history.detail.export')}
                   className="h-[30px] gap-1 rounded-full px-2.5 text-[11.5px]"
                 >
                   <ClipboardCopy className="h-3.5 w-3.5" aria-hidden />
-                  <span>{t('history.detail.copy')}</span>
+                  <span className="history-detail-action-label">
+                    {t('history.detail.export')}
+                  </span>
                   <ChevronDown className="h-3 w-3 opacity-65" aria-hidden />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel>
+                  {t('history.detail.exportReports')}
+                </DropdownMenuLabel>
                 <DropdownMenuItem
                   onSelect={() =>
                     void copy(
@@ -768,6 +804,7 @@ export function HistoryRunDetail({
                     )
                   }
                 >
+                  <ClipboardCopy className="h-3.5 w-3.5" aria-hidden />
                   {t('lab.actionBar.formatTelegram')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -778,9 +815,9 @@ export function HistoryRunDetail({
                     )
                   }
                 >
+                  <ClipboardCopy className="h-3.5 w-3.5" aria-hidden />
                   {t('lab.actionBar.formatMarkdown')}
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   onSelect={() =>
                     void copy(
@@ -792,62 +829,36 @@ export function HistoryRunDetail({
                   <FileJson className="h-3.5 w-3.5" aria-hidden />
                   {t('history.detail.copyJson')}
                 </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-[30px] gap-1 rounded-full px-2.5 text-[11.5px]"
-                >
-                  <Code2 className="h-3.5 w-3.5" aria-hidden />
-                  <span className="hidden xl:inline">
-                    {t('history.detail.copyConfig')}
-                  </span>
-                  <ChevronDown className="h-3 w-3 opacity-65" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>
+                  {t('history.detail.exportConfigs')}
+                </DropdownMenuLabel>
                 <DropdownMenuItem
                   onSelect={() => handleCopyClientConfig('claudeCode')}
                 >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden />
                   Claude Code (.env)
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => handleCopyClientConfig('openaiCodex')}
                 >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden />
                   OpenAI / Codex (.env)
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => handleCopyClientConfig('cherryStudio')}
                 >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden />
                   Cherry Studio (JSON)
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => handleCopyClientConfig('curl')}
                 >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden />
                   cURL
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={savingPreset}
-              onClick={onSaveAsPreset}
-              className="h-[30px] gap-1 rounded-full px-2.5 text-[11.5px]"
-              title={t('history.detail.saveAsPreset')}
-            >
-              <BookmarkPlus className="h-3.5 w-3.5" aria-hidden />
-              <span className="hidden 2xl:inline">
-                {t('history.detail.saveAsPreset')}
-              </span>
-            </Button>
 
             <Button
               type="button"
@@ -873,17 +884,81 @@ export function HistoryRunDetail({
               )}
             </Button>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title={t('common.delete')}
-              aria-label={t('common.delete')}
-              className="h-[30px] w-[30px] rounded-full text-muted-foreground hover:text-destructive"
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden />
-            </Button>
+            {/* Secondary actions menu (Save Preset + Delete) */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('history.moreActions')}
+                  title={t('history.moreActions')}
+                  className="h-[30px] w-[30px] rounded-full text-muted-foreground hover:text-foreground"
+                >
+                  <MoreHorizontal className="h-4 w-4" aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem
+                  disabled={savingPreset}
+                  onSelect={onSaveAsPreset}
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" aria-hidden />
+                  {t('history.detail.saveAsPreset')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  destructive
+                  onSelect={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                  {t('common.delete')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* Integrated Drawer Controls (Prev/Next + Close) — eliminates duplicate drawer top bar */}
+            {drawerNav && (
+              <>
+                <div className="mx-0.5 h-4 w-px bg-border/60" aria-hidden />
+                {drawerNav.total > 1 && (
+                  <div className="inline-flex items-center rounded-full border border-border/55 bg-foreground/[0.03] px-0.5 py-0.5 text-[10.5px] text-muted-foreground">
+                    <button
+                      type="button"
+                      disabled={!drawerNav.onPrev}
+                      onClick={drawerNav.onPrev}
+                      title={t('history.layout.prevRun')}
+                      aria-label={t('history.layout.prevRun')}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-foreground/[0.07] hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                    <span className="tabular px-1 font-mono text-[10.5px]">
+                      {drawerNav.index + 1}/{drawerNav.total}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!drawerNav.onNext}
+                      onClick={drawerNav.onNext}
+                      title={t('history.layout.nextRun')}
+                      aria-label={t('history.layout.nextRun')}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-foreground/[0.07] hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={drawerNav.onClose}
+                  title={t('common.close')}
+                  aria-label={t('common.close')}
+                  className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -897,14 +972,20 @@ export function HistoryRunDetail({
 
       {/* Unified Liquid Glass Hero Summary Card (KPI + Meta + Collapsible Run Parameters) */}
       <section className="overflow-hidden rounded-2xl border border-border/55 bg-background/45 shadow-soft">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5">
+        <div
+          className={cn(
+            'flex flex-wrap items-center gap-x-4 gap-y-1',
+            compact ? 'px-3.5 py-1.5' : 'px-4 py-2.5',
+          )}
+        >
           <div className="flex items-baseline gap-2">
             <span className="text-[11px] text-muted-foreground">
               {t('history.detail.passRate')}
             </span>
             <span
               className={cn(
-                'tabular text-[17px] font-semibold tracking-tight',
+                'tabular font-semibold tracking-tight',
+                compact ? 'text-[15px]' : 'text-[17px]',
                 rate === 100
                   ? 'text-status-active'
                   : rate !== null && rate < 50
@@ -973,7 +1054,12 @@ export function HistoryRunDetail({
         </div>
 
         {/* Integrated Single-Row Meta Sub-bar with Pinned Right Toggle */}
-        <div className="flex items-center justify-between gap-2 border-t border-border/45 bg-foreground/[0.015] px-4 py-1.5 text-[11px]">
+        <div
+          className={cn(
+            'flex items-center justify-between gap-2 border-t border-border/45 bg-foreground/[0.015] text-[11px]',
+            compact ? 'px-3.5 py-1' : 'px-4 py-1.5',
+          )}
+        >
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="inline-flex items-center rounded-md bg-foreground/[0.06] px-2 py-[2px] font-medium text-foreground/85">
               {t(protocolShortLabelKey(run.protocol))}
@@ -1027,7 +1113,7 @@ export function HistoryRunDetail({
         </div>
 
         {paramsExpanded && (
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-border/50 bg-foreground/[0.015] p-3 xl:grid-cols-3">
+          <dl className="history-detail-params-grid gap-x-4 gap-y-2.5 border-t border-border/50 bg-foreground/[0.015] p-3">
             <MetaItem label={t('history.detail.profile')}>
               {run.profile ? t(`lab.profile.${run.profile}`) : '—'}
             </MetaItem>

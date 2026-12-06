@@ -54,7 +54,9 @@ describe('ProbeHistoryScreen', () => {
     expect(await screen.findByText('Run parameters')).toBeInTheDocument();
     expect(screen.getByText('gpt-6-astra')).toBeInTheDocument();
     expect(screen.getByText('Returned: gpt-6-astra-mini')).toBeInTheDocument();
-    expect(screen.getByText(/37\.60 USD left · 12\.40 used/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/37\.60 USD left · 12\.40 used/),
+    ).toBeInTheDocument();
 
     // Expanding a row reveals the stored reply.
     fireEvent.click(screen.getByText('gpt-5.6-sol'));
@@ -144,9 +146,7 @@ describe('ProbeHistoryScreen', () => {
     await screen.findByText('Run parameters');
 
     // Collapse & expand sidebar in Split mode
-    fireEvent.click(
-      screen.getByRole('button', { name: /Collapse sidebar/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /Collapse sidebar/i }));
     expect(
       screen.queryByRole('listbox', { name: 'Verification runs' }),
     ).toBeNull();
@@ -155,7 +155,7 @@ describe('ProbeHistoryScreen', () => {
       await screen.findByRole('listbox', { name: 'Verification runs' }),
     ).toBeInTheDocument();
 
-    // Switch to Cards layout -> clicking a card opens the slide-over detail drawer
+    // Switch to Cards layout -> no card is highlighted while drawer is closed
     fireEvent.click(screen.getByRole('button', { name: /^Cards$/i }));
     expect(getUiPreferences().historyLayout).toBe('cards');
     const cardsList = await screen.findByRole('listbox', {
@@ -163,21 +163,51 @@ describe('ProbeHistoryScreen', () => {
     });
     const cards = within(cardsList).getAllByRole('option');
     expect(cards).toHaveLength(3);
-    fireEvent.click(cards[0]!);
     expect(
-      await screen.findByRole('dialog', {
+      cards.every((c) => c.getAttribute('aria-selected') === 'false'),
+    ).toBe(true);
+
+    // Clicking a card opens the integrated slide-over detail drawer with prev/next stepping & close
+    fireEvent.click(cards[0]!);
+    const drawer = await screen.findByRole('dialog', {
+      name: /Verification run detail drawer/i,
+    });
+    expect(within(drawer).getByText('1/3')).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: /Next run/i }));
+    expect(await within(drawer).findByText('2/3')).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: /^Close$/i }));
+    expect(
+      screen.queryByRole('dialog', {
         name: /Verification run detail drawer/i,
       }),
-    ).toBeInTheDocument();
+    ).toBeNull();
 
-    // Switch to Table layout
+    // Switch to Table layout -> pinned run floats first & full-row option is unselected until opened
     fireEvent.click(screen.getByRole('button', { name: /^Table$/i }));
     expect(getUiPreferences().historyLayout).toBe('table');
     expect(screen.getByText('Protocol / Profile')).toBeInTheDocument();
+    const tableList = screen.getByRole('listbox', {
+      name: 'Verification runs',
+    });
+    const tableRows = within(tableList).getAllByRole('option');
+    expect(tableRows).toHaveLength(3);
+    expect(
+      tableRows.every((r) => r.getAttribute('aria-selected') === 'false'),
+    ).toBe(true);
 
-    // Switch to Stacked layout (table on top + detail below)
+    // Switch to Stacked layout (table on top + detail below) + collapse/expand top table
     fireEvent.click(screen.getByRole('button', { name: /^Stacked$/i }));
     expect(getUiPreferences().historyLayout).toBe('stacked');
     expect(await screen.findByText('Run parameters')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /Collapse top table/i }),
+    );
+    expect(
+      screen.queryByRole('listbox', { name: 'Verification runs' }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Expand top table/i }));
+    expect(
+      await screen.findByRole('listbox', { name: 'Verification runs' }),
+    ).toBeInTheDocument();
   });
 });
