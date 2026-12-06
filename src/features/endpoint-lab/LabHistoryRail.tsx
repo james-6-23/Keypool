@@ -2,11 +2,13 @@ import { useState } from 'react';
 import {
   Bookmark,
   Check,
+  CheckCircle2,
   Clock,
   Pencil,
   Play,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -238,12 +240,14 @@ export function LabHistoryRail({
                       {run.baseUrl}
                     </div>
                     <div className="tabular mt-1.5 flex items-center gap-2 text-[11px]">
-                      <span className="text-status-active">
-                        ✅ {run.modelsPassed}
+                      <span className="inline-flex items-center gap-1 font-medium text-status-active">
+                        <CheckCircle2 className="h-3 w-3" />
+                        {run.modelsPassed}
                       </span>
                       {run.modelsFailed > 0 && (
-                        <span className="text-status-dead">
-                          ❌ {run.modelsFailed}
+                        <span className="inline-flex items-center gap-1 font-medium text-status-dead">
+                          <XCircle className="h-3 w-3" />
+                          {run.modelsFailed}
                         </span>
                       )}
                       <span className="text-muted-foreground">

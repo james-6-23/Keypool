@@ -4,7 +4,9 @@ import { toast } from 'sonner';
 import { useAddKeys } from '@/hooks/useIpc';
 import { getIpc } from '@/lib/ipc';
 import type {
+  CapabilityBadge,
   DetectedEndpoint,
+  DiscoveredModel,
   EndpointAuth,
   EndpointPresetSummary,
   KeyProvider,
@@ -73,7 +75,69 @@ function detectKeypoolImportProvider(
   return null;
 }
 
-export function EndpointLabScreen() {
+function inferManualCapabilities(modelId: string): CapabilityBadge[] {
+  const lower = modelId.toLowerCase();
+  const caps: CapabilityBadge[] = [];
+  const add = (capability: CapabilityBadge['capability']) =>
+    caps.push({ capability, source: 'inferred', detail: null });
+
+  if (
+    lower.includes('claude-3') ||
+    lower.includes('claude-4') ||
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4') ||
+    lower.includes('claude-haiku-4') ||
+    lower.includes('gpt-4o') ||
+    lower.includes('gpt-4.1') ||
+    lower.includes('gpt-5') ||
+    lower.includes('gemini-2') ||
+    lower.includes('gemini-1.5') ||
+    lower.includes('vision') ||
+    lower.includes('vl')
+  ) {
+    add('vision');
+  }
+  if (
+    lower.includes('claude') ||
+    lower.includes('gpt-') ||
+    lower.includes('gemini') ||
+    lower.includes('deepseek') ||
+    lower.includes('qwen')
+  ) {
+    add('tools');
+  }
+  if (
+    /^o[134]/.test(lower) ||
+    lower.includes('r1') ||
+    lower.includes('reasoner') ||
+    lower.includes('thinking') ||
+    lower.includes('gpt-5') ||
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4') ||
+    lower.includes('claude-3-7') ||
+    lower.includes('gemini-2.5')
+  ) {
+    add('reasoning');
+  }
+  if (
+    lower.includes('claude-3') ||
+    lower.includes('claude-4') ||
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4') ||
+    lower.includes('gemini-2') ||
+    lower.includes('gpt-5')
+  ) {
+    add('files');
+  }
+  return caps;
+}
+
+export interface EndpointLabScreenProps {
+  /** True when the Lab tab is currently visible; kept mounted in background when false. */
+  isActive?: boolean;
+}
+
+export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const { t, i18n } = useTranslation();
   const wb = useWorkbench();
   const addKeys = useAddKeys();
@@ -112,6 +176,7 @@ export function EndpointLabScreen() {
   const [autoTestTop3, setAutoTestTop3] = useState(false);
 
   const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set());
+  const [manualModels, setManualModels] = useState<DiscoveredModel[]>([]);
   const [results, setResults] = useState<Record<string, ProbeModelResult>>({});
   const [testedOrder, setTestedOrder] = useState<string[]>([]);
   const [runningModels, setRunningModels] = useState<Set<string>>(new Set());
@@ -138,6 +203,7 @@ export function EndpointLabScreen() {
   const [savingPreset, setSavingPreset] = useState(false);
 
   const activeRunIdRef = useRef<string | null>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const lastResetNonceRef = useRef(wb.labResetNonce);
 
   const activeKey = apiKeys[activeKeyIndex] ?? '';
@@ -193,14 +259,18 @@ export function EndpointLabScreen() {
   }, []);
 
   useEffect(() => {
-    void refreshClipboardPeek();
     void refreshSavedLists();
+  }, [refreshSavedLists]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    void refreshClipboardPeek();
     const onFocus = () => {
       void refreshClipboardPeek();
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refreshClipboardPeek, refreshSavedLists]);
+  }, [isActive, refreshClipboardPeek]);
 
   // Subscribe to streaming probe progress events
   useEffect(() => {
@@ -269,6 +339,7 @@ export function EndpointLabScreen() {
     setPresetLabel(null);
     setPresetKeyMasked(null);
     setDetected(null);
+    setManualModels([]);
     setProtocolSelection('auto');
     setSelectedModels(new Set());
     setResults({});
@@ -378,6 +449,7 @@ export function EndpointLabScreen() {
       const trimmedUrl = opts.baseUrl.trim();
       if (!trimmedUrl) return;
       setDetecting(true);
+      setManualModels([]);
       setResults({});
       setTestedOrder([]);
       try {
@@ -489,8 +561,9 @@ export function EndpointLabScreen() {
     }
   }, [wb, handleConsumeClipboard, handlePasteRawText]);
 
-  // Document-level paste listener when Endpoint Lab is active and focus is NOT in an input
+  // Document-level paste listener ONLY when Endpoint Lab is actively visible and focus is NOT in an input
   useEffect(() => {
+    if (!isActive) return;
     const onPaste = (e: ClipboardEvent) => {
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
         return;
@@ -505,7 +578,7 @@ export function EndpointLabScreen() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [applyParsedInput]);
+  }, [isActive, applyParsedInput]);
 
   const handleManualDetect = () => {
     void runDetect({
@@ -680,7 +753,7 @@ export function EndpointLabScreen() {
         vendorHint: vendorHint ?? detected.vendorHint,
         baseUrl: baseUrl || detected.normalizedBaseUrl,
         protocol: effectiveProtocol,
-        models: detected.models,
+        models,
         results,
         testedOrder,
         language: lang,
@@ -756,7 +829,72 @@ export function EndpointLabScreen() {
   };
 
   const hasSession = Boolean(baseUrl.trim() || detected);
-  const models = detected?.models ?? [];
+  const manualModelIds = useMemo(
+    () => new Set(manualModels.map((m) => m.id)),
+    [manualModels],
+  );
+  const models = useMemo(() => {
+    const discovered = detected?.models ?? [];
+    if (manualModels.length === 0) return discovered;
+    const seen = new Set(discovered.map((m) => m.id));
+    const extras = manualModels.filter((m) => !seen.has(m.id));
+    return [...discovered, ...extras];
+  }, [detected, manualModels]);
+
+  const handleAddManualModels = useCallback(
+    (ids: string[], autoProbe: boolean) => {
+      if (ids.length === 0) return;
+      const existing = new Set(models.map((m) => m.id));
+      const created: DiscoveredModel[] = [];
+      for (const id of ids) {
+        if (existing.has(id)) continue;
+        existing.add(id);
+        created.push({
+          id,
+          ownedBy: null,
+          supportedProtocols: [effectiveProtocol],
+          capabilities: inferManualCapabilities(id),
+          skipBatchByDefault: false,
+        });
+      }
+      if (created.length > 0) {
+        setManualModels((prev) => [...prev, ...created]);
+        toast.success(
+          t('lab.models.addedManualToast', { count: created.length }),
+        );
+      }
+      setSelectedModels((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      if (autoProbe) {
+        void runProbeForModels(ids);
+      }
+    },
+    [effectiveProtocol, models, runProbeForModels, t],
+  );
+
+  const handleRemoveManualModel = useCallback((modelId: string) => {
+    setManualModels((prev) => prev.filter((m) => m.id !== modelId));
+    setSelectedModels((prev) => {
+      if (!prev.has(modelId)) return prev;
+      const next = new Set(prev);
+      next.delete(modelId);
+      return next;
+    });
+  }, []);
+
+  const hasAnyAuth = Boolean(
+    activeKey.trim() || (presetId !== null && presetKeyMasked !== null),
+  );
+  const needsKeyHint = Boolean(
+    detected &&
+      models.length === 0 &&
+      !hasAnyAuth &&
+      detected.protocols.some((p) => p.status === 'partial'),
+  );
+
   const passedCount = Object.values(results).filter(
     (r) => r.status === 'passed',
   ).length;
@@ -764,6 +902,16 @@ export function EndpointLabScreen() {
     (r) => r.status === 'failed',
   ).length;
   const isProbing = runningModels.size > 0 || probeProgress !== null;
+
+  // Report live session / background-probing state to TopBar and Sidebar
+  const setLabStatus = wb.setLabStatus;
+  useEffect(() => {
+    setLabStatus({
+      hasSession,
+      isProbing,
+      progress: probeProgress,
+    });
+  }, [setLabStatus, hasSession, isProbing, probeProgress]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -789,6 +937,8 @@ export function EndpointLabScreen() {
               return next;
             });
           }}
+          apiKeyInputRef={apiKeyInputRef}
+          needsKeyHint={needsKeyHint}
           presetId={presetId}
           presetLabel={presetLabel}
           presetKeyMasked={presetKeyMasked}
@@ -797,9 +947,12 @@ export function EndpointLabScreen() {
             setApiKeys(['']);
             setActiveKeyIndex(0);
           }}
+          presets={presets}
+          onLoadPreset={handleLoadPreset}
           vendorHint={vendorHint}
           balance={detected?.balance ?? null}
           warnings={detected?.warnings ?? []}
+          modelsCount={models.length}
           autoTestTop3={autoTestTop3}
           onAutoTestTop3Change={setAutoTestTop3}
           detecting={detecting}
@@ -819,10 +972,13 @@ export function EndpointLabScreen() {
               effectiveProtocol={effectiveProtocol}
               detections={detected.protocols}
               onSelect={setProtocolSelection}
+              autoTestTop3={autoTestTop3}
+              onAutoTestTop3Change={setAutoTestTop3}
             />
 
             <ModelList
               models={models}
+              manualModelIds={manualModelIds}
               results={results}
               runningModels={runningModels}
               selectedModels={selectedModels}
@@ -835,6 +991,11 @@ export function EndpointLabScreen() {
                 })
               }
               onSelectModels={(ids) => setSelectedModels(new Set(ids))}
+              effectiveProtocol={effectiveProtocol}
+              needsKeyHint={needsKeyHint}
+              onFocusApiKey={() => apiKeyInputRef.current?.focus()}
+              onAddManualModels={handleAddManualModels}
+              onRemoveManualModel={handleRemoveManualModel}
               profile={profile}
               onProfileChange={setProfile}
               deepCapabilities={deepCapabilities}
@@ -912,9 +1073,9 @@ export function EndpointLabScreen() {
       </div>
 
       <ModelInspectorDrawer
-        open={inspectedModelId !== null}
+        open={isActive && inspectedModelId !== null}
         onOpenChange={(open) => {
-          if (!open) setInspectedModelId(null);
+          if (!open && isActive) setInspectedModelId(null);
         }}
         modelId={inspectedModelId}
         initialTab={inspectorTab}
@@ -932,8 +1093,10 @@ export function EndpointLabScreen() {
       />
 
       <LabHistoryRail
-        open={wb.labHistoryOpen}
-        onOpenChange={wb.setLabHistoryOpen}
+        open={isActive && wb.labHistoryOpen}
+        onOpenChange={(open) => {
+          if (isActive || !open) wb.setLabHistoryOpen(open);
+        }}
         presets={presets}
         history={history}
         onLoadPreset={handleLoadPreset}

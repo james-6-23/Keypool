@@ -31,9 +31,9 @@ import type {
   ProtocolKind,
 } from '@/lib/ipc/types';
 import { buildClientSnippet } from '@/lib/tester/clientSnippets';
-import { CAPABILITY_EMOJI } from '@/lib/tester/report';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { CapabilityIcon } from './CapabilityIcon';
 import {
   capabilityLabelKey,
   errorCategoryLabelKey,
@@ -110,13 +110,13 @@ export function ModelInspectorDrawer({
   }, [modelId]);
 
   useEffect(() => {
-    if (!open && activeRunRef.current) {
+    if (modelId === null && activeRunRef.current) {
       void getIpc().testerCancelProbe({ runId: activeRunRef.current });
       activeRunRef.current = null;
       setActiveRunId(null);
       setStreaming(false);
     }
-  }, [open]);
+  }, [modelId]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -600,9 +600,14 @@ export function ModelInspectorDrawer({
                             className="flex items-start justify-between gap-2 px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <div className="font-medium">
-                                {CAPABILITY_EMOJI[ap.capability]}{' '}
-                                {t(capabilityLabelKey(ap.capability))}
+                              <div className="inline-flex items-center gap-1.5 font-medium">
+                                <CapabilityIcon
+                                  capability={ap.capability}
+                                  className="h-3.5 w-3.5"
+                                />
+                                <span>
+                                  {t(capabilityLabelKey(ap.capability))}
+                                </span>
                               </div>
                               {ap.detail && (
                                 <div className="text-[11px] text-muted-foreground">

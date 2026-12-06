@@ -1,5 +1,5 @@
 import { DeepSeek, OpenRouter } from '@lobehub/icons';
-import { History, Loader2, Plus, Search, Upload } from 'lucide-react';
+import { History, Loader2, Search, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useKeys } from '@/hooks/useIpc';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
@@ -68,12 +68,6 @@ export function TopBar() {
         <h1 className="truncate text-[16px] font-semibold tracking-tight text-foreground">
           {t(`app.nav.${wb.screen}`)}
         </h1>
-
-        {isLab && (
-          <span className="hidden truncate text-[12px] text-muted-foreground md:inline">
-            {t('lab.topbar.subtitle')}
-          </span>
-        )}
 
         {showScopeSwitcher && (
           <div
@@ -156,17 +150,20 @@ export function TopBar() {
                 {t('lab.topbar.history')}
               </span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              className="h-8 gap-1.5 rounded-full px-3.5 text-[12px]"
-              onClick={() => wb.triggerLabReset()}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-              <span className="workbench-label-wide">
-                {t('lab.topbar.newSession')}
-              </span>
-            </Button>
+            {wb.labStatus.hasSession && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 rounded-full px-3 text-[12px] text-muted-foreground hover:border-status-dead/40 hover:text-status-dead"
+                onClick={() => wb.triggerLabReset()}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden />
+                <span className="workbench-label-wide">
+                  {t('lab.topbar.closeSession')}
+                </span>
+              </Button>
+            )}
           </>
         ) : (
           <Button

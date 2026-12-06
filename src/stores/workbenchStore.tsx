@@ -23,6 +23,12 @@ export type PendingLabAction =
   | { kind: 'consumeClipboard' }
   | { kind: 'pasteText'; text: string };
 
+export interface LabSessionStatus {
+  hasSession: boolean;
+  isProbing: boolean;
+  progress: { completed: number; total: number } | null;
+}
+
 export interface KeysFilterState {
   search: string;
   view: KeyListView;
@@ -92,6 +98,8 @@ interface WorkbenchContextValue {
   setLabHistoryOpen: React.Dispatch<React.SetStateAction<boolean>>;
   labResetNonce: number;
   triggerLabReset: () => void;
+  labStatus: LabSessionStatus;
+  setLabStatus: React.Dispatch<React.SetStateAction<LabSessionStatus>>;
 
   // Settings unsaved-changes guard
   registerDirtyGuard: (isDirtyFn: () => boolean) => () => void;
@@ -136,6 +144,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     useState<PendingLabAction | null>(null);
   const [labHistoryOpen, setLabHistoryOpen] = useState(false);
   const [labResetNonce, setLabResetNonce] = useState(0);
+  const [labStatus, setLabStatus] = useState<LabSessionStatus>({
+    hasSession: false,
+    isProbing: false,
+    progress: null,
+  });
 
   const dirtyGuardRef = useRef<(() => boolean) | null>(null);
   const [unsavedPrompt, setUnsavedPrompt] = useState<UnsavedNavPrompt | null>(
@@ -314,6 +327,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setLabHistoryOpen,
       labResetNonce,
       triggerLabReset,
+      labStatus,
+      setLabStatus,
       registerDirtyGuard,
       unsavedPrompt,
       dismissUnsavedPrompt,
@@ -341,6 +356,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       labHistoryOpen,
       labResetNonce,
       triggerLabReset,
+      labStatus,
       registerDirtyGuard,
       unsavedPrompt,
       dismissUnsavedPrompt,

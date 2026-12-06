@@ -146,4 +146,51 @@ describe('App workbench shell', () => {
 
     expect(await screen.findByText('gpt-6-astra')).toBeInTheDocument();
   });
+
+  it('preserves Endpoint Lab session when switching to Logs and back until explicitly closed', async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole('heading', { name: 'Dashboard' });
+    await user.keyboard('{Meta>}t{/Meta}');
+    expect(
+      await screen.findByRole('heading', { name: 'Endpoint Lab' }),
+    ).toBeInTheDocument();
+
+    const textarea = await screen.findByPlaceholderText(
+      /Paste chat snippet, URL \+ Key/i,
+    );
+    await user.type(
+      textarea,
+      'https://jojocode.com/v1\nsk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+    );
+    await user.click(screen.getByRole('button', { name: /Parse & Detect/i }));
+    expect(await screen.findByText('gpt-6-astra')).toBeInTheDocument();
+
+    // Switch away to Logs via sidebar navigation
+    const nav = screen.getByRole('navigation');
+    const logsBtn = Array.from(nav.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Logs'),
+    )!;
+    await user.click(logsBtn);
+    expect(
+      await screen.findByRole('heading', { name: 'Logs' }),
+    ).toBeInTheDocument();
+
+    // Switch back to Endpoint Lab: detected models MUST still be preserved
+    const labBtn = Array.from(nav.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Endpoint Lab'),
+    )!;
+    await user.click(labBtn);
+    expect(
+      await screen.findByRole('heading', { name: 'Endpoint Lab' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('gpt-6-astra')).toBeVisible();
+
+    // Explicitly close session -> returns to fresh paste screen
+    await user.click(screen.getByRole('button', { name: /Close Session/i }));
+    expect(
+      await screen.findByPlaceholderText(/Paste chat snippet, URL \+ Key/i),
+    ).toBeInTheDocument();
+  });
 });

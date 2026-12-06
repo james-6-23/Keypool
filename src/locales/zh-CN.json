@@ -980,7 +980,8 @@
     "topbar": {
       "subtitle": "5 秒粘贴即测 · 多协议自动识别与真假模型验真",
       "history": "预设与历史",
-      "newSession": "新建会话"
+      "newSession": "新建会话",
+      "closeSession": "退出当前会话"
     },
     "clipboard": {
       "bannerAria": "剪贴板接口检测",
@@ -992,7 +993,11 @@
       "title": "粘贴任意接口文本，立即零消耗识别",
       "subtitle": "支持 Telegram/微信聊天片段（自动拼接折行 Key）、cURL、.env 或 Cherry Studio 的 # 原始地址。",
       "placeholder": "粘贴任意聊天内容、URL + Key、cURL 或 .env… ⌘V",
+      "orManual": "或直接输入接口地址与 Key",
+      "recentPresets": "快速载入收藏",
       "autoTestTop3": "粘贴后自动测前 3 个",
+      "autoTestShort": "自动测前 3 个",
+      "autoTestHelp": "粘贴新接口识别完成后，自动对前 3 个模型发起测活（默认关闭以保持零消耗）",
       "zeroCostNote": "默认仅探测协议与模型列表，不消耗 Token",
       "parseAndDetect": "解析并探测",
       "shortcutHint": "任意空白处 ⌘V 可直接粘贴新接口",
@@ -1006,13 +1011,21 @@
       "rawUrlActive": "已启用 # 原始路径",
       "apiKeyAria": "API Key",
       "apiKeyOptional": "API Key（本机服务可留空）",
+      "apiKeyNeeded": "填入 API Key 后按回车即可拉取模型…",
       "revealKey": "显示 Key",
       "hideKey": "隐藏 Key",
       "overrideKey": "覆盖 Key",
       "switchKeyHint": "点击切换下一个已提取的 Key",
       "balanceSource": "余额来源：{{source}}",
+      "unlimitedBalance": "无限额度",
       "detect": "重新探测",
+      "detectInitial": "开始探测",
       "pasteNew": "粘贴新文本"
+    },
+    "warnings": {
+      "noModels": "未从 /models 拉取到模型列表，可在下方直接输入模型 ID 手动测试。",
+      "fallbackCandidates": "未从 /models 拉取到模型列表，已自动载入粘贴文本中的候选模型。",
+      "geminiCycle": "Gemini 模型分页出现重复游标，已提前停止以避免循环。"
     },
     "detecting": "正在识别协议、拉取模型列表与余额…",
     "empty": {
@@ -1028,7 +1041,8 @@
       "geminiNative": "Gemini",
       "status": {
         "verified": "已验证可用",
-        "partial": "部分支持",
+        "partial": "需鉴权 / 部分支持",
+        "authRequired": "需 API Key",
         "unsupported": "不支持",
         "untested": "未探测"
       }
@@ -1076,6 +1090,19 @@
       "selectTop5": "选前 5 个",
       "selectFiltered": "全选筛选",
       "emptyFiltered": "没有匹配当前筛选条件的模型",
+      "addManual": "手动添加",
+      "manualPlaceholder": "输入模型 ID（支持逗号/空格批量添加，如 claude-sonnet-4-5）…",
+      "addModel": "添加",
+      "addAndTest": "添加并测活",
+      "manualBadge": "手动",
+      "removeManual": "移除手动模型",
+      "emptyNoModelsTitle": "未从 /models 拉取到模型列表",
+      "emptyNoModelsDesc": "部分中转站关闭了模型目录接口，你可以直接输入或点选常用模型 ID 立即开始验真。",
+      "emptyNeedsKeyTitle": "接口已连通，尚未提供 API Key",
+      "emptyNeedsKeyDesc": "填入 API Key 后重新探测即可自动拉取模型列表；也可以在下方直接输入模型 ID 手动测试。",
+      "focusApiKey": "去填 API Key",
+      "quickPickLabel": "常用 {{protocol}} 模型：",
+      "addedManualToast": "已添加 {{count}} 个模型",
       "selectModelAria": "选择模型 {{model}}",
       "clickToCopy": "点击复制模型 ID",
       "copiedId": "已复制模型 ID：{{model}}",

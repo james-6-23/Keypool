@@ -982,7 +982,8 @@
     "topbar": {
       "subtitle": "Paste & verify any AI endpoint across 4 protocols in seconds",
       "history": "Presets & History",
-      "newSession": "New Session"
+      "newSession": "New Session",
+      "closeSession": "Close Session"
     },
     "clipboard": {
       "bannerAria": "Clipboard endpoint detected",
@@ -994,7 +995,11 @@
       "title": "Paste any endpoint snippet for zero-cost detection",
       "subtitle": "Supports Telegram/chat text (stitches wrapped keys), cURL, .env, or Cherry Studio # raw URLs.",
       "placeholder": "Paste chat snippet, URL + Key, cURL, or .env… ⌘V",
+      "orManual": "Or enter URL & Key directly",
+      "recentPresets": "Quick load presets",
       "autoTestTop3": "Auto-test top 3 after paste",
+      "autoTestShort": "Auto-test top 3",
+      "autoTestHelp": "Automatically probe the top 3 models after pasting a new endpoint (off by default for zero token spend)",
       "zeroCostNote": "Zero token spend by default (models & protocol only)",
       "parseAndDetect": "Parse & Detect",
       "shortcutHint": "Press ⌘V anywhere to paste a new endpoint",
@@ -1008,13 +1013,21 @@
       "rawUrlActive": "# Raw URL active",
       "apiKeyAria": "API Key",
       "apiKeyOptional": "API Key (optional for local servers)",
+      "apiKeyNeeded": "Enter API Key and press Enter to list models…",
       "revealKey": "Reveal key",
       "hideKey": "Hide key",
       "overrideKey": "Override",
       "switchKeyHint": "Click to switch to the next extracted key",
       "balanceSource": "Balance source: {{source}}",
+      "unlimitedBalance": "Unlimited",
       "detect": "Detect",
+      "detectInitial": "Detect",
       "pasteNew": "Paste new"
+    },
+    "warnings": {
+      "noModels": "No models discovered from /models. Enter model IDs manually below to start probing.",
+      "fallbackCandidates": "Model directory returned empty; populated from candidate models found in your pasted text.",
+      "geminiCycle": "Gemini pagination returned a duplicate cursor and stopped early."
     },
     "detecting": "Detecting protocols, fetching models & balance…",
     "empty": {
@@ -1030,7 +1043,8 @@
       "geminiNative": "Gemini",
       "status": {
         "verified": "Verified",
-        "partial": "Partial",
+        "partial": "Auth / Partial",
+        "authRequired": "Key Required",
         "unsupported": "Unsupported",
         "untested": "Untested"
       }
@@ -1078,6 +1092,19 @@
       "selectTop5": "Top 5",
       "selectFiltered": "Select Filtered",
       "emptyFiltered": "No models match the current filter",
+      "addManual": "Add Model",
+      "manualPlaceholder": "Enter model IDs (comma or space separated, e.g. claude-sonnet-4-5)…",
+      "addModel": "Add",
+      "addAndTest": "Add & Test",
+      "manualBadge": "Manual",
+      "removeManual": "Remove manual model",
+      "emptyNoModelsTitle": "No models returned by /models",
+      "emptyNoModelsDesc": "Some relays disable the model directory endpoint. Type or pick popular model IDs below to probe immediately.",
+      "emptyNeedsKeyTitle": "Endpoint reachable — API Key required",
+      "emptyNeedsKeyDesc": "Add your API Key and click Detect to list models automatically, or enter model IDs manually below.",
+      "focusApiKey": "Enter API Key",
+      "quickPickLabel": "Quick-add {{protocol}} models:",
+      "addedManualToast": "Added {{count}} model(s)",
       "selectModelAria": "Select model {{model}}",
       "clickToCopy": "Click to copy model ID",
       "copiedId": "Copied model ID: {{model}}",

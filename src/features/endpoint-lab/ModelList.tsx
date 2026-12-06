@@ -12,12 +12,15 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  KeyRound,
   Loader2,
   MessageSquare,
   Play,
+  Plus,
   Repeat2,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Square,
   X,
   XCircle,
@@ -39,9 +42,9 @@ import type {
   ProbeProfile,
   ProtocolKind,
 } from '@/lib/ipc/types';
-import { CAPABILITY_EMOJI } from '@/lib/tester/report';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { CapabilityIcon, CapabilityIconBadge } from './CapabilityIcon';
 import {
   capabilityLabelKey,
   DEEP_PROBE_CAPABILITIES,
@@ -54,11 +57,18 @@ import {
 
 interface ModelListProps {
   models: DiscoveredModel[];
+  manualModelIds: Set<string>;
   results: Record<string, ProbeModelResult>;
   runningModels: Set<string>;
   selectedModels: Set<string>;
   onToggleModel: (modelId: string) => void;
   onSelectModels: (ids: string[]) => void;
+
+  effectiveProtocol: ProtocolKind;
+  needsKeyHint: boolean;
+  onFocusApiKey: () => void;
+  onAddManualModels: (ids: string[], autoProbe: boolean) => void;
+  onRemoveManualModel: (modelId: string) => void;
 
   profile: ProbeProfile;
   onProfileChange: (profile: ProbeProfile) => void;
@@ -96,6 +106,34 @@ const PROBE_PROFILES: readonly ProbeProfile[] = [
   'deep',
   'custom',
 ];
+
+const QUICK_MODELS_BY_PROTOCOL: Record<ProtocolKind, readonly string[]> = {
+  anthropicMessages: [
+    'claude-sonnet-4-5',
+    'claude-opus-4-1',
+    'claude-haiku-4-5',
+    'claude-3-7-sonnet-20250219',
+  ],
+  openaiChat: ['gpt-5', 'gpt-4.1', 'gpt-4o', 'o4-mini', 'deepseek-chat'],
+  openaiResponses: ['gpt-5-pro', 'codex-mini-latest', 'o3-pro', 'gpt-5'],
+  geminiNative: [
+    'gemini-2.5-pro',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ],
+};
+
+function parseManualModelIds(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,，;；]+/)) {
+    const cleaned = part.trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
 
 function ModelFamilyIcon({ modelId }: { modelId: string }) {
   const lower = modelId.toLowerCase();
@@ -143,11 +181,17 @@ function mergeCapabilityBadges(
 
 export function ModelList({
   models,
+  manualModelIds,
   results,
   runningModels,
   selectedModels,
   onToggleModel,
   onSelectModels,
+  effectiveProtocol,
+  needsKeyHint,
+  onFocusApiKey,
+  onAddManualModels,
+  onRemoveManualModel,
   profile,
   onProfileChange,
   deepCapabilities,
@@ -168,6 +212,8 @@ export function ModelList({
   const [search, setSearch] = useState('');
   const [chip, setChip] = useState<ModelFilterChip>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [manualDraft, setManualDraft] = useState('');
+  const [showInlineAdd, setShowInlineAdd] = useState(false);
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -222,6 +268,14 @@ export function ModelList({
     onSelectModels(eligible);
   };
 
+  const submitManualModels = (autoProbe: boolean) => {
+    const ids = parseManualModelIds(manualDraft);
+    if (ids.length === 0) return;
+    onAddManualModels(ids, autoProbe);
+    setManualDraft('');
+    setShowInlineAdd(false);
+  };
+
   const copyModelId = (modelId: string) => {
     void navigator.clipboard
       ?.writeText(modelId)
@@ -234,6 +288,9 @@ export function ModelList({
       })
       .catch(() => {});
   };
+
+  const quickChips = QUICK_MODELS_BY_PROTOCOL[effectiveProtocol];
+  const hasModels = models.length > 0;
 
   return (
     <div className="panel flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -282,8 +339,13 @@ export function ModelList({
                       onCheckedChange={() => onToggleDeepCapability(cap)}
                       className="h-3 w-3"
                     />
-                    <span>
-                      {CAPABILITY_EMOJI[cap]} {t(capabilityLabelKey(cap))}
+                    <span className="inline-flex items-center gap-1">
+                      <CapabilityIcon
+                        capability={cap}
+                        colored={!checked}
+                        className="h-3 w-3"
+                      />
+                      <span>{t(capabilityLabelKey(cap))}</span>
                     </span>
                   </label>
                 );
@@ -312,7 +374,7 @@ export function ModelList({
               value={concurrency}
               onChange={(e) => onConcurrencyChange(Number(e.target.value))}
               aria-label={t('lab.models.concurrency')}
-              className="h-7 rounded-full border border-border/70 bg-background/70 px-2 font-mono text-[11.5px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-7 rounded-full border border-border/65 bg-background/60 px-2 font-mono text-[11.5px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                 <option key={n} value={n}>
@@ -336,7 +398,7 @@ export function ModelList({
                 {progress ? ` (${progress.completed}/${progress.total})` : ''}
               </span>
             </Button>
-          ) : (
+          ) : hasModels ? (
             <Button
               type="button"
               size="sm"
@@ -349,116 +411,332 @@ export function ModelList({
                 {t('lab.models.testSelected', { count: selectedModels.size })}
               </span>
             </Button>
-          )}
+          ) : null}
         </div>
       </div>
 
-      {/* Toolbar Row 2: Search + Filter Chips + Batch helpers */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-4 py-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[180px] max-w-[240px] flex-1">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('lab.models.searchPlaceholder')}
-              aria-label={t('lab.models.searchPlaceholder')}
-              className="h-7 w-full rounded-full border border-border/60 bg-background/60 pl-8 pr-7 text-[12px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
-            {search && (
+      {/* Toolbar Row 2: Only render search/filter/batch controls when models exist */}
+      {hasModels && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-4 py-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative min-w-[170px] max-w-[230px] flex-1">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t('lab.models.searchPlaceholder')}
+                  aria-label={t('lab.models.searchPlaceholder')}
+                  className="h-7 w-full rounded-full border border-border/60 bg-background/55 pl-8 pr-7 text-[12px] text-foreground placeholder:text-muted-foreground transition-all focus-visible:border-primary/60 focus-visible:bg-background/80 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label={t('common.clear')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {FILTER_CHIPS.map((id) => {
+                  const active = chip === id;
+                  const suffix =
+                    id === 'all'
+                      ? ` ${counts.total}`
+                      : id === 'passed' && counts.passed > 0
+                        ? ` ${counts.passed}`
+                        : id === 'failed' && counts.failed > 0
+                          ? ` ${counts.failed}`
+                          : '';
+                  const chipCap: CapabilityKey | null =
+                    id === 'vision' ||
+                    id === 'tools' ||
+                    id === 'reasoning' ||
+                    id === 'files'
+                      ? id
+                      : null;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setChip(id)}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        active
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-foreground/[0.05] text-muted-foreground hover:bg-foreground/[0.09] hover:text-foreground',
+                      )}
+                    >
+                      {chipCap && (
+                        <CapabilityIcon
+                          capability={chipCap}
+                          colored={!active}
+                          className="h-3 w-3"
+                        />
+                      )}
+                      <span>{t(`lab.filters.${id}`)}</span>
+                      {suffix && (
+                        <span className="tabular opacity-85">{suffix}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1 text-[11px]">
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                aria-label={t('common.clear')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                onClick={() => setShowInlineAdd((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  showInlineAdd
+                    ? 'bg-primary/15 text-primary'
+                    : 'bg-foreground/[0.05] text-foreground/85 hover:bg-foreground/[0.1]',
+                )}
               >
-                <X className="h-3 w-3" />
+                <Plus className="h-3 w-3" />
+                {t('lab.models.addManual')}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={selectTop5}
+                className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('lab.models.selectTop5')}
+              </button>
+              <button
+                type="button"
+                onClick={selectAllFiltered}
+                className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('lab.models.selectFiltered')}
+              </button>
+              {selectedModels.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSelectModels([])}
+                  className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('common.clear')}
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            {FILTER_CHIPS.map((id) => {
-              const active = chip === id;
-              const suffix =
-                id === 'all'
-                  ? ` ${counts.total}`
-                  : id === 'passed' && counts.passed > 0
-                    ? ` ${counts.passed}`
-                    : id === 'failed' && counts.failed > 0
-                      ? ` ${counts.failed}`
-                      : '';
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setChip(id)}
+          {showInlineAdd && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitManualModels(false);
+              }}
+              className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-primary/[0.03] px-4 py-2"
+            >
+              <input
+                type="text"
+                value={manualDraft}
+                onChange={(e) => setManualDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    submitManualModels(true);
+                  }
+                }}
+                autoFocus
+                placeholder={t('lab.models.manualPlaceholder')}
+                aria-label={t('lab.models.manualPlaceholder')}
+                className="h-[30px] min-w-[240px] flex-1 rounded-xl border border-border/65 bg-background/70 px-3 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={!manualDraft.trim()}
+                className="h-[30px] gap-1 rounded-full px-3 text-[11.5px]"
+              >
+                <Plus className="h-3 w-3" />
+                {t('lab.models.addModel')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!manualDraft.trim() || isProbing}
+                onClick={() => submitManualModels(true)}
+                className="h-[30px] gap-1 rounded-full px-3 text-[11.5px]"
+              >
+                <Play className="h-3 w-3 fill-current" />
+                {t('lab.models.addAndTest')}
+              </Button>
+            </form>
+          )}
+        </>
+      )}
+
+      {/* Body: Actionable Empty Manual Model Entry OR Model Rows */}
+      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/45">
+        {!hasModels ? (
+          <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-6 py-10 text-center">
+            <div className="w-full max-w-lg space-y-4">
+              <div className="flex flex-col items-center gap-2">
+                <span
                   className={cn(
-                    'rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    active
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-foreground/[0.05] text-muted-foreground hover:bg-foreground/[0.09] hover:text-foreground',
+                    'flex h-11 w-11 items-center justify-center rounded-2xl border',
+                    needsKeyHint
+                      ? 'border-status-cooling/30 bg-status-cooling/12 text-status-cooling'
+                      : 'border-primary/25 bg-primary/10 text-primary',
                   )}
                 >
-                  {t(`lab.filters.${id}`)}
-                  {suffix && <span className="tabular opacity-85">{suffix}</span>}
-                </button>
-              );
-            })}
+                  {needsKeyHint ? (
+                    <KeyRound className="h-5 w-5" aria-hidden />
+                  ) : (
+                    <Sparkles className="h-5 w-5" aria-hidden />
+                  )}
+                </span>
+                <h3 className="text-[14px] font-semibold tracking-tight text-foreground">
+                  {needsKeyHint
+                    ? t('lab.models.emptyNeedsKeyTitle')
+                    : t('lab.models.emptyNoModelsTitle')}
+                </h3>
+                <p className="max-w-md text-[12px] leading-relaxed text-muted-foreground">
+                  {needsKeyHint
+                    ? t('lab.models.emptyNeedsKeyDesc')
+                    : t('lab.models.emptyNoModelsDesc')}
+                </p>
+                {needsKeyHint && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onFocusApiKey}
+                    className="mt-1 h-8 gap-1.5 rounded-full px-4 text-[12px]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-status-cooling" />
+                    {t('lab.models.focusApiKey')}
+                  </Button>
+                )}
+              </div>
+
+              {/* Manual model input form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitManualModels(false);
+                }}
+                className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/60 bg-background/45 p-2 shadow-sm"
+              >
+                <input
+                  type="text"
+                  value={manualDraft}
+                  onChange={(e) => setManualDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      submitManualModels(true);
+                    }
+                  }}
+                  placeholder={t('lab.models.manualPlaceholder')}
+                  aria-label={t('lab.models.manualPlaceholder')}
+                  className="h-[34px] min-w-[200px] flex-1 bg-transparent px-2.5 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus:outline-none"
+                />
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    disabled={!manualDraft.trim()}
+                    className="h-8 gap-1 rounded-xl px-3 text-[12px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('lab.models.addModel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!manualDraft.trim() || isProbing}
+                    onClick={() => submitManualModels(true)}
+                    className="h-8 gap-1 rounded-xl px-3 text-[12px]"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    {t('lab.models.addAndTest')}
+                  </Button>
+                </div>
+              </form>
+
+              {/* Protocol-aware quick-add model chips */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span className="text-[11px] text-muted-foreground">
+                  {t('lab.models.quickPickLabel', {
+                    protocol: t(protocolShortLabelKey(effectiveProtocol)),
+                  })}
+                </span>
+                {quickChips.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onAddManualModels([id], false)}
+                    className="glass-pill inline-flex h-[26px] items-center gap-1 rounded-full px-2.5 font-mono text-[11px] text-foreground/85 transition-all hover:border-primary/45 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Plus className="h-2.5 w-2.5 opacity-70" />
+                    <span>{id}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1 text-[11px]">
-          <button
-            type="button"
-            onClick={selectTop5}
-            className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t('lab.models.selectTop5')}
-          </button>
-          <button
-            type="button"
-            onClick={selectAllFiltered}
-            className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t('lab.models.selectFiltered')}
-          </button>
-          {selectedModels.size > 0 && (
-            <button
-              type="button"
-              onClick={() => onSelectModels([])}
-              className="rounded-full px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {t('common.clear')}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Model rows */}
-      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/45">
-        {filteredModels.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-12 text-center text-[12.5px] text-muted-foreground">
+        ) : filteredModels.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-[12.5px] text-muted-foreground">
             <p>{t('lab.models.emptyFiltered')}</p>
+            {(search || chip !== 'all') && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 rounded-full px-3 text-[11.5px]"
+                onClick={() => {
+                  setSearch('');
+                  setChip('all');
+                }}
+              >
+                {t('common.clear')}
+              </Button>
+            )}
           </div>
         ) : (
           filteredModels.map((model) => {
             const res = results[model.id];
             const isRunning = runningModels.has(model.id);
             const checked = selectedModels.has(model.id);
+            const isManual = manualModelIds.has(model.id);
             const badges = mergeCapabilityBadges(model, res);
 
             return (
               <div
                 key={model.id}
-                className="row-hover group flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 text-[12px]"
+                onDoubleClick={(e) => {
+                  if (
+                    e.target instanceof HTMLElement &&
+                    e.target.closest('button, input, [role="checkbox"]')
+                  ) {
+                    return;
+                  }
+                  onInspectModel(model.id, res ? 'inspect' : 'playground');
+                }}
+                className={cn(
+                  'row-hover group flex items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[12px] transition-colors',
+                  res?.status === 'passed' && 'bg-status-active/[0.025]',
+                  res?.status === 'failed' && 'bg-status-dead/[0.025]',
+                )}
               >
-                {/* Left: Checkbox + Icon + Model ID */}
-                <div className="flex min-w-[210px] max-w-[300px] flex-1 items-center gap-2.5">
+                {/* Col 1: Checkbox + Icon + Model ID (single clean line) */}
+                <div className="flex min-w-[200px] max-w-[310px] flex-[1.25] items-center gap-2.5">
                   <Checkbox
                     checked={checked}
                     onCheckedChange={() => onToggleModel(model.id)}
@@ -466,70 +744,46 @@ export function ModelList({
                       model: model.id,
                     })}
                   />
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background/70">
+                  <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-border/55 bg-background/70">
                     <ModelFamilyIcon modelId={model.id} />
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => copyModelId(model.id)}
-                        title={t('lab.models.clickToCopy')}
-                        className="truncate font-mono text-[12px] font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
-                      >
-                        {model.id}
-                      </button>
-                      {copiedId === model.id && (
-                        <Check className="h-3 w-3 shrink-0 text-status-active" />
-                      )}
-                      {model.skipBatchByDefault && (
-                        <span className="rounded bg-foreground/[0.06] px-1 py-0.5 text-[9.5px] font-medium text-muted-foreground">
-                          {t('lab.models.skippedBatch')}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Capability badges */}
-                    {badges.length > 0 && (
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                        {badges.map((badge) => {
-                          const isVerified = badge.source === 'verified';
-                          const isFailed = badge.source === 'failed';
-                          return (
-                            <Tooltip key={badge.capability}>
-                              <TooltipTrigger asChild>
-                                <span
-                                  className={cn(
-                                    'inline-flex items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] leading-tight',
-                                    isVerified &&
-                                      'bg-status-active/15 font-medium text-status-active border border-status-active/30',
-                                    isFailed &&
-                                      'border border-border/50 bg-foreground/[0.03] text-muted-foreground/60 line-through',
-                                    !isVerified &&
-                                      !isFailed &&
-                                      'border border-border/70 bg-transparent text-muted-foreground',
-                                  )}
-                                >
-                                  <span>{CAPABILITY_EMOJI[badge.capability]}</span>
-                                  <span>
-                                    {t(capabilityLabelKey(badge.capability))}
-                                  </span>
-                                </span>
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom">
-                                {t(`lab.capabilities.source.${badge.source}`)}
-                                {badge.detail ? ` · ${badge.detail}` : ''}
-                              </TooltipContent>
-                            </Tooltip>
-                          );
-                        })}
-                      </div>
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyModelId(model.id)}
+                      title={t('lab.models.clickToCopy')}
+                      className="truncate rounded font-mono text-[12px] font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {model.id}
+                    </button>
+                    {copiedId === model.id && (
+                      <Check className="h-3 w-3 shrink-0 text-status-active" />
+                    )}
+                    {isManual && (
+                      <span className="shrink-0 rounded bg-primary/12 px-1 py-[1px] text-[9.5px] font-medium text-primary">
+                        {t('lab.models.manualBadge')}
+                      </span>
+                    )}
+                    {model.skipBatchByDefault && (
+                      <span className="shrink-0 rounded bg-foreground/[0.06] px-1 py-0.5 text-[9.5px] font-medium text-muted-foreground">
+                        {t('lab.models.skippedBatch')}
+                      </span>
                     )}
                   </div>
                 </div>
 
-                {/* Middle: Telemetry / Reply Preview / Error Diagnosis */}
-                <div className="min-w-[220px] flex-[2]">
+                {/* Col 2: Compact Vector Capability Icons (aligned column, zero wrapping) */}
+                <div className="flex w-[144px] shrink-0 items-center gap-1">
+                  {badges.map((badge) => (
+                    <CapabilityIconBadge
+                      key={badge.capability}
+                      badge={badge}
+                    />
+                  ))}
+                </div>
+
+                {/* Col 3: Telemetry / Reply Preview / Error Diagnosis */}
+                <div className="min-w-0 flex-1">
                   {isRunning ? (
                     <div className="flex items-center gap-1.5 text-[11.5px] text-primary">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -625,14 +879,15 @@ export function ModelList({
                       </div>
                     )
                   ) : (
-                    <span className="text-[11px] text-muted-foreground/70">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground/60">
+                      <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
                       {t('lab.models.untested')}
                     </span>
                   )}
                 </div>
 
-                {/* Right: Hover/quick actions */}
-                <div className="flex shrink-0 items-center gap-1 opacity-85 transition-opacity group-hover:opacity-100">
+                {/* Col 4: Quick actions */}
+                <div className="flex shrink-0 items-center gap-1 opacity-80 transition-opacity group-hover:opacity-100">
                   <Button
                     type="button"
                     variant="ghost"
@@ -658,6 +913,17 @@ export function ModelList({
                     <MessageSquare className="h-3 w-3" />
                     <span>{t('lab.models.chatInspect')}</span>
                   </Button>
+                  {isManual && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveManualModel(model.id)}
+                      aria-label={t('lab.models.removeManual')}
+                      title={t('lab.models.removeManual')}
+                      className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground/70 opacity-0 transition-all hover:bg-foreground/[0.08] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
               </div>
             );

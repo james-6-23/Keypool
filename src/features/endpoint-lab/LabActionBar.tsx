@@ -23,6 +23,7 @@ import type { KeyProvider } from '@/lib/ipc/types';
 import type { ClientSnippetTarget } from '@/lib/tester/clientSnippets';
 import type { ReportFormat } from '@/lib/tester/report';
 import { useTranslation } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
 
 interface LabActionBarProps {
   passedCount: number;
@@ -71,6 +72,8 @@ export function LabActionBar({
   const [presetFormOpen, setPresetFormOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
 
+  const canCopyReport = totalModels > 0;
+
   const openPresetForm = () => {
     setPresetName(defaultPresetLabel);
     setPresetFormOpen(true);
@@ -78,31 +81,51 @@ export function LabActionBar({
 
   return (
     <div className="glass-elevated flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2">
-      <div className="tabular flex items-center gap-2.5 text-[11.5px] text-muted-foreground">
+      <div className="tabular flex items-center gap-3 text-[11.5px] text-muted-foreground">
         <span>{t('lab.actionBar.modelsCount', { count: totalModels })}</span>
         {passedCount > 0 && (
-          <span className="font-medium text-status-active">
-            ✅ {passedCount}
+          <span className="inline-flex items-center gap-1 font-medium text-status-active">
+            <span className="h-1.5 w-1.5 rounded-full bg-status-active" />
+            {passedCount}
           </span>
         )}
         {failedCount > 0 && (
-          <span className="font-medium text-status-dead">
-            ❌ {failedCount}
+          <span className="inline-flex items-center gap-1 font-medium text-status-dead">
+            <span className="h-1.5 w-1.5 rounded-full bg-status-dead" />
+            {failedCount}
           </span>
         )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {/* Copy Report split button */}
-        <div className="inline-flex items-center overflow-hidden rounded-full border border-primary/35 bg-primary text-primary-foreground shadow-sm">
+        {/* Copy Report split button: muted when 0 models, primary blue when actionable */}
+        <div
+          className={cn(
+            'inline-flex items-center overflow-hidden rounded-full border transition-all',
+            canCopyReport
+              ? 'border-primary/35 bg-primary text-primary-foreground shadow-sm'
+              : 'border-border/60 bg-foreground/[0.04] text-muted-foreground opacity-60',
+          )}
+        >
           <button
             type="button"
+            disabled={!canCopyReport}
             onClick={onCopyReport}
-            className="inline-flex h-8 items-center gap-1.5 px-3 text-[12px] font-medium transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              'inline-flex h-8 items-center gap-1.5 px-3 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              canCopyReport
+                ? 'hover:bg-white/10'
+                : 'cursor-not-allowed',
+            )}
           >
             <FileText className="h-3.5 w-3.5" />
             <span>{t('lab.actionBar.copyReport')}</span>
-            <span className="rounded-full bg-white/15 px-1.5 py-0.2 text-[10px]">
+            <span
+              className={cn(
+                'rounded-full px-1.5 py-[1px] text-[10px]',
+                canCopyReport ? 'bg-white/15' : 'bg-foreground/[0.07]',
+              )}
+            >
               {reportFormat === 'telegram' ? 'TG' : 'MD'}
             </span>
           </button>
@@ -111,8 +134,14 @@ export function LabActionBar({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                disabled={!canCopyReport}
                 aria-label={t('lab.actionBar.reportOptionsAria')}
-                className="inline-flex h-8 items-center border-l border-white/20 px-2 transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cn(
+                  'inline-flex h-8 items-center border-l px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  canCopyReport
+                    ? 'border-white/20 hover:bg-white/15'
+                    : 'cursor-not-allowed border-border/50',
+                )}
               >
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
@@ -126,7 +155,9 @@ export function LabActionBar({
                 className="justify-between text-[12px]"
               >
                 <span>{t('lab.actionBar.formatTelegram')}</span>
-                {reportFormat === 'telegram' && <Check className="h-3.5 w-3.5 text-primary" />}
+                {reportFormat === 'telegram' && (
+                  <Check className="h-3.5 w-3.5 text-primary" />
+                )}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={(e) => {
@@ -136,7 +167,9 @@ export function LabActionBar({
                 className="justify-between text-[12px]"
               >
                 <span>{t('lab.actionBar.formatMarkdown')}</span>
-                {reportFormat === 'markdown' && <Check className="h-3.5 w-3.5 text-primary" />}
+                {reportFormat === 'markdown' && (
+                  <Check className="h-3.5 w-3.5 text-primary" />
+                )}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -152,7 +185,9 @@ export function LabActionBar({
                     ? t('lab.actionBar.fullKeyOn')
                     : t('lab.actionBar.maskedKeyDefault')}
                 </span>
-                {includeFullKey && <Check className="h-3.5 w-3.5 text-status-cooling" />}
+                {includeFullKey && (
+                  <Check className="h-3.5 w-3.5 text-status-cooling" />
+                )}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={(e) => {
@@ -171,7 +206,7 @@ export function LabActionBar({
         {/* Save Preset inline form or trigger */}
         {presetFormOpen ? (
           <form
-            className="flex items-center gap-1 rounded-full border border-border/70 bg-background/80 pl-2.5 pr-1 py-0.5"
+            className="flex items-center gap-1 rounded-full border border-border/70 bg-background/80 py-0.5 pl-2.5 pr-1"
             onSubmit={(e) => {
               e.preventDefault();
               onSavePreset(presetName.trim() || defaultPresetLabel);

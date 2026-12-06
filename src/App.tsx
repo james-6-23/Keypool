@@ -196,6 +196,14 @@ function AppShell() {
     useState(loadSidebarCollapsed);
   const narrowWindow = useNarrowWindow();
   const sidebarCollapsed = narrowWindow || sidebarPrefCollapsed;
+  // Keep EndpointLabScreen mounted once visited so switching to Logs/Keys/Settings preserves active session & probes
+  const [labMounted, setLabMounted] = useState<boolean>(wb.screen === 'lab');
+
+  useEffect(() => {
+    if (wb.screen === 'lab') {
+      setLabMounted(true);
+    }
+  }, [wb.screen]);
 
   const [theme, toggleTheme] = useTheme();
   const status = useServerStatus();
@@ -432,7 +440,14 @@ function AppShell() {
                 {section.items.map(({ id, icon: Icon }) => {
                   const active = wb.screen === id;
                   const label = t(`app.nav.${id}`);
-                  const showProbeSpin = id === 'keys' && probeTask.isBusy;
+                  const showProbeSpin =
+                    (id === 'keys' && probeTask.isBusy) ||
+                    (id === 'lab' && wb.labStatus.isProbing);
+                  const showLabAliveDot =
+                    id === 'lab' &&
+                    !active &&
+                    wb.labStatus.hasSession &&
+                    !wb.labStatus.isProbing;
                   return (
                     <SidebarTooltip
                       key={id}
@@ -478,6 +493,20 @@ function AppShell() {
                               >
                                 {totalKeys}
                               </span>
+                            )}
+                            {id === 'lab' &&
+                              wb.labStatus.isProbing &&
+                              wb.labStatus.progress && (
+                                <span className="tabular ml-auto rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                  {wb.labStatus.progress.completed}/
+                                  {wb.labStatus.progress.total}
+                                </span>
+                              )}
+                            {showLabAliveDot && (
+                              <span
+                                className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-primary/80 shadow-[0_0_6px_hsl(var(--primary)/0.6)]"
+                                aria-hidden
+                              />
                             )}
                           </>
                         )}
@@ -611,14 +640,25 @@ function AppShell() {
 
           <main className="min-h-0 flex-1 overflow-hidden">
             <Suspense fallback={<ScreenFallback />}>
-              <div key={wb.screen} className="animate-page-in h-full">
-                {wb.screen === 'dashboard' && <DashboardScreen />}
-                {wb.screen === 'keys' && <KeysScreen />}
-                {wb.screen === 'lab' && <EndpointLabScreen />}
-                {wb.screen === 'logs' && <LogsScreen />}
-                {wb.screen === 'usage' && <UsageScreen />}
-                {wb.screen === 'settings' && <SettingsScreen />}
-              </div>
+              {labMounted && (
+                <div
+                  className={cn(
+                    'h-full',
+                    wb.screen === 'lab' ? 'animate-page-in' : 'hidden',
+                  )}
+                >
+                  <EndpointLabScreen isActive={wb.screen === 'lab'} />
+                </div>
+              )}
+              {wb.screen !== 'lab' && (
+                <div key={wb.screen} className="animate-page-in h-full">
+                  {wb.screen === 'dashboard' && <DashboardScreen />}
+                  {wb.screen === 'keys' && <KeysScreen />}
+                  {wb.screen === 'logs' && <LogsScreen />}
+                  {wb.screen === 'usage' && <UsageScreen />}
+                  {wb.screen === 'settings' && <SettingsScreen />}
+                </div>
+              )}
             </Suspense>
           </main>
         </div>

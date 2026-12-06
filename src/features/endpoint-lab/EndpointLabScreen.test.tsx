@@ -256,4 +256,71 @@ describe('EndpointLabScreen', () => {
       ),
     );
   });
+
+  it('shows actionable manual model entry when /models returns empty and lets user add & probe models', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(ipc, 'testerDetectEndpoint').mockResolvedValueOnce({
+      normalizedBaseUrl: 'https://agentrouter.org',
+      rawUrlMode: false,
+      vendorHint: null,
+      preferredProtocol: 'anthropicMessages',
+      protocols: [
+        {
+          protocol: 'openaiChat',
+          status: 'partial',
+          endpointUrl: 'https://agentrouter.org/v1/models',
+          detail: 'HTTP 401 unauthorized',
+        },
+        {
+          protocol: 'anthropicMessages',
+          status: 'partial',
+          endpointUrl: 'https://agentrouter.org/v1/messages',
+          detail: 'HTTP 401 unauthorized',
+        },
+      ],
+      models: [],
+      balance: null,
+      warnings: [
+        'No models discovered from /models endpoint; you can enter model IDs manually.',
+      ],
+    });
+    const probeSpy = vi.spyOn(ipc, 'testerProbeModels');
+
+    renderLab();
+
+    const textarea = await screen.findByPlaceholderText(
+      /Paste chat snippet, URL \+ Key/i,
+    );
+    await user.type(textarea, 'https://agentrouter.org');
+    await user.click(screen.getByRole('button', { name: /Parse & Detect/i }));
+
+    // Actionable empty state appears; noisy model filter search bar is hidden; Copy Report disabled
+    expect(
+      await screen.findByText(/Endpoint reachable — API Key required/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Filter models/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Report/i })).toBeDisabled();
+
+    // Quick-add a Claude model chip -> appears in model list and enables Copy Report
+    await user.click(
+      screen.getByRole('button', { name: /claude-sonnet-4-5/i }),
+    );
+    expect(await screen.findByText('claude-sonnet-4-5')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Report/i })).toBeEnabled();
+
+    // Add another model via inline manual adder and probe immediately
+    await user.click(screen.getByRole('button', { name: /Add Model/i }));
+    const manualInput = screen.getByPlaceholderText(/Enter model IDs/i);
+    await user.type(manualInput, 'claude-opus-4-1');
+    await user.click(screen.getByRole('button', { name: /Add & Test/i }));
+
+    await waitFor(() =>
+      expect(probeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          protocol: 'anthropicMessages',
+          models: ['claude-opus-4-1'],
+        }),
+      ),
+    );
+  });
 });
