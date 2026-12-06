@@ -1,0 +1,223 @@
+import { useState } from 'react';
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  Coins,
+  Copy,
+  ExternalLink,
+  Loader2,
+  Power,
+  Settings2,
+} from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import type { KeyProvider } from '@/lib/ipc';
+import { useTranslation } from '@/lib/i18n';
+
+interface PopoverQuickActionsProps {
+  port: number;
+  proxyApiKey: string;
+  keyCount: number;
+  probeBusy: boolean;
+  probeProgress: { completed: number; total: number } | null;
+  creditsBusy: boolean;
+  creditsProgress: { completed: number; total: number } | null;
+  onProbeAll: () => void;
+  onRefreshCredits: () => void;
+  onOpenMain: () => void;
+  onOpenSettings: () => void;
+  onQuit: () => void;
+}
+
+export function buildClientEnvSnippet(
+  provider: KeyProvider,
+  client: 'claude' | 'openai',
+  port: number,
+  proxyApiKey: string,
+): string {
+  const token = proxyApiKey.trim() || 'dummy';
+  const base =
+    provider === 'deepSeek'
+      ? `http://127.0.0.1:${port}/deepseek`
+      : `http://127.0.0.1:${port}`;
+  if (client === 'claude') {
+    return [
+      `export ANTHROPIC_BASE_URL="${base}"`,
+      `export ANTHROPIC_AUTH_TOKEN="${token}"`,
+      'export ANTHROPIC_API_KEY=""',
+    ].join('\n');
+  }
+  return [
+    `export OPENAI_BASE_URL="${base}/v1"`,
+    `export OPENAI_API_KEY="${token}"`,
+  ].join('\n');
+}
+
+export function PopoverQuickActions({
+  port,
+  proxyApiKey,
+  keyCount,
+  probeBusy,
+  probeProgress,
+  creditsBusy,
+  creditsProgress,
+  onProbeAll,
+  onRefreshCredits,
+  onOpenMain,
+  onOpenSettings,
+  onQuit,
+}: PopoverQuickActionsProps) {
+  const { t } = useTranslation();
+  const [copiedConfig, setCopiedConfig] = useState(false);
+
+  const copySnippet = (provider: KeyProvider, client: 'claude' | 'openai') => {
+    const snippet = buildClientEnvSnippet(provider, client, port, proxyApiKey);
+    void navigator.clipboard
+      ?.writeText(snippet)
+      .then(() => {
+        setCopiedConfig(true);
+        window.setTimeout(() => setCopiedConfig(false), 1500);
+      })
+      .catch(() => {
+        /* ignore clipboard rejection */
+      });
+  };
+
+  return (
+    <div className="shrink-0">
+      {/* Quick actions row */}
+      <div className="grid grid-cols-3 gap-1.5 px-3 pb-2.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="popover-action-btn inline-flex h-8 items-center justify-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-foreground/90 transition-colors hover:bg-foreground/[0.08]"
+            >
+              {copiedConfig ? (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-active))]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="truncate">
+                {copiedConfig ? t('popover.copied') : t('popover.copyEnv')}
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start" className="w-56">
+            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+              OpenRouter
+            </div>
+            <DropdownMenuItem
+              onSelect={() => copySnippet('openRouter', 'claude')}
+              className="text-[12px]"
+            >
+              OpenRouter · Claude Code
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => copySnippet('openRouter', 'openai')}
+              className="text-[12px]"
+            >
+              OpenRouter · OpenAI SDK
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+              DeepSeek
+            </div>
+            <DropdownMenuItem
+              onSelect={() => copySnippet('deepSeek', 'claude')}
+              className="text-[12px]"
+            >
+              DeepSeek · Claude Code
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => copySnippet('deepSeek', 'openai')}
+              className="text-[12px]"
+            >
+              DeepSeek · OpenAI SDK
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <button
+          type="button"
+          disabled={probeBusy || keyCount === 0}
+          onClick={onProbeAll}
+          className="popover-action-btn inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-foreground/90 transition-colors hover:bg-foreground/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {probeBusy ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+          ) : (
+            <Activity className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="truncate tabular-nums">
+            {probeBusy && probeProgress
+              ? `${probeProgress.completed}/${probeProgress.total}`
+              : t('popover.probeAll')}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          disabled={creditsBusy || keyCount === 0}
+          onClick={onRefreshCredits}
+          className="popover-action-btn inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-foreground/90 transition-colors hover:bg-foreground/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {creditsBusy ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+          ) : (
+            <Coins className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="truncate tabular-nums">
+            {creditsBusy && creditsProgress
+              ? `${creditsProgress.completed}/${creditsProgress.total}`
+              : t('popover.refreshCredits')}
+          </span>
+        </button>
+      </div>
+
+      {/* Footer action bar */}
+      <footer className="flex items-center justify-between border-t border-border/50 px-3 py-2">
+        <button
+          type="button"
+          onClick={onOpenMain}
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.07]"
+        >
+          <ExternalLink className="h-3.5 w-3.5 text-primary" />
+          <span>{t('popover.openMain')}</span>
+          <kbd className="ml-0.5 rounded bg-foreground/[0.07] px-1 py-0.5 font-sans text-[10px] text-muted-foreground">
+            ⌘O
+          </kbd>
+        </button>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label={t('popover.openSettings')}
+            title={`${t('popover.openSettings')} (⌘,)`}
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onQuit}
+            aria-label={t('popover.quit')}
+            title={`${t('popover.quit')} (⌘Q)`}
+            className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
+          >
+            <Power className="h-3.5 w-3.5" />
+            <span>{t('popover.quit')}</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}

@@ -18,8 +18,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::events::{
-    EmitKeyObserver, EmitObserver, EmitTaskProgressObserver, KeysDeletedPayload, EV_KEYS_DELETED,
-    EV_KEY_UPDATED, EV_SERVER_STATUS, EV_SETTINGS_UPDATED,
+    EmitKeyObserver, EmitObserver, EmitTaskProgressObserver, KeysDeletedPayload, UiNavigatePayload,
+    EV_KEYS_DELETED, EV_KEY_UPDATED, EV_SERVER_STATUS, EV_SETTINGS_UPDATED, EV_UI_NAVIGATE,
 };
 use crate::state::{Running, Shared};
 
@@ -457,6 +457,36 @@ pub async fn usage_summary(
         }
     })
     .await
+}
+
+// ── desktop shell window & app controls ─────────────────────────────────────
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn window_open_main(
+    app: AppHandle,
+    screen: Option<String>,
+    provider: Option<KeyProvider>,
+) -> Result<(), String> {
+    crate::popover::hide_popover(&app);
+    crate::show_main_window(&app);
+    if screen.is_some() || provider.is_some() {
+        let payload = UiNavigatePayload { screen, provider };
+        let _ = app.emit_to("main", EV_UI_NAVIGATE, &payload);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn window_hide_popover(app: AppHandle) -> Result<(), String> {
+    crate::popover::hide_popover(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_quit(app: AppHandle) -> Result<(), String> {
+    crate::popover::hide_popover(&app);
+    app.exit(0);
+    Ok(())
 }
 
 // ── shared helpers ──────────────────────────────────────────────────────────

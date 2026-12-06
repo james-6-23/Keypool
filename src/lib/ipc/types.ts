@@ -480,6 +480,18 @@ export interface KeysDeletedPayload {
   ids: string[];
 }
 
+export type AppScreenId = 'dashboard' | 'keys' | 'logs' | 'usage' | 'settings';
+
+export interface UiNavigatePayload {
+  screen?: AppScreenId;
+  provider?: KeyProvider;
+}
+
+export interface WindowOpenMainArgs {
+  screen?: AppScreenId;
+  provider?: KeyProvider;
+}
+
 export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
@@ -489,6 +501,7 @@ export interface IpcEventMap {
   'request:started': RequestStarted;
   'request:done': RequestLog;
   'settings:updated': Settings;
+  'ui:navigate': UiNavigatePayload;
 }
 
 export type IpcEventName = keyof IpcEventMap;
@@ -525,6 +538,11 @@ export interface IpcApi {
 
   logsList(args: LogsListArgs): Promise<LogsListResult>;
   usageSummary(args: UsageSummaryArgs): Promise<UsageSummary>;
+
+  /** Desktop shell helpers for the Menu Bar Popover (no-op in browser mock). */
+  windowOpenMain(args?: WindowOpenMainArgs): Promise<void>;
+  windowHidePopover(): Promise<void>;
+  appQuit(): Promise<void>;
 
   listen<E extends IpcEventName>(
     event: E,

@@ -27,6 +27,26 @@
           "effects": ["sidebar"],
           "state": "followsWindowActiveState"
         }
+      },
+      {
+        "label": "popover",
+        "title": "Keypool",
+        "url": "index.html?window=popover",
+        "width": 352,
+        "height": 476,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "visibleOnAllWorkspaces": true,
+        "windowEffects": {
+          "effects": ["popover"],
+          "state": "active",
+          "radius": 14
+        }
       }
     ],
     "security": {

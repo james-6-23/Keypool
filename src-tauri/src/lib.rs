@@ -8,6 +8,7 @@
 mod commands;
 mod events;
 mod i18n;
+mod popover;
 mod settings;
 mod state;
 
@@ -39,7 +40,11 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main_window(app);
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&[popover::POPOVER_LABEL])
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -90,6 +95,7 @@ pub fn run() {
                 events::EmitKeyObserver::new(app.handle().clone()),
             )?);
             app.manage(shared.clone());
+            app.manage(popover::PopoverController::new());
 
             build_tray(app.handle(), shared.settings().language)?;
             // The main window starts visible, so Keypool should be present in
@@ -112,14 +118,27 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing the window hides it instead of quitting: this is a proxy,
-            // and a client mid-request should not lose its upstream connection
-            // because someone tidied their desktop. Quit is on the tray menu.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                hide_main_window(window.app_handle());
+        .on_window_event(|window, event| match window.label() {
+            // Closing the main window hides it instead of quitting: this is a
+            // proxy, and a client mid-request should not lose its upstream
+            // connection because someone tidied their desktop.
+            "main" => {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    hide_main_window(window.app_handle());
+                }
             }
+            popover::POPOVER_LABEL => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    popover::hide_popover(window.app_handle());
+                }
+                WindowEvent::Focused(focused) => {
+                    popover::on_popover_focus_changed(window.app_handle(), *focused);
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::server_status,
@@ -139,6 +158,9 @@ pub fn run() {
             commands::settings_update,
             commands::logs_list,
             commands::usage_summary,
+            commands::window_open_main,
+            commands::window_hide_popover,
+            commands::app_quit,
         ])
         .build(tauri::generate_context!())
         .expect("Keypool failed to start")
@@ -151,8 +173,14 @@ pub fn run() {
                 tauri::RunEvent::Reopen {
                     has_visible_windows,
                     ..
-                } if should_restore_main_window(has_visible_windows) => {
-                    show_main_window(app);
+                } => {
+                    let main_visible = app
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_visible().ok())
+                        .unwrap_or(has_visible_windows);
+                    if should_restore_main_window(main_visible) {
+                        show_main_window(app);
+                    }
                 }
                 // Every exit route has to stop the proxy gracefully, not just
                 // the tray's Quit item. Cmd-Q is the way a Mac user actually
@@ -234,10 +262,10 @@ pub fn sync_dock_visibility(app: &tauri::AppHandle) {
     );
 }
 
-/// A complete primary click is the direct "bring Keypool back" action.
-/// Using the release avoids triggering on a press the user drags away from.
+/// Primary left-click press immediately toggles the menu bar popover,
+/// matching native macOS status-bar items (Wi-Fi, Control Center, Raycast).
 fn is_primary_tray_click(button: MouseButton, button_state: MouseButtonState) -> bool {
-    button == MouseButton::Left && button_state == MouseButtonState::Up
+    button == MouseButton::Left && button_state == MouseButtonState::Down
 }
 
 /// macOS only asks us to restore a window when its normal activation found no
@@ -265,18 +293,19 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
         .icon_as_template(true)
         .tooltip("Keypool")
         .menu(&menu)
-        // Left click restores the control window immediately. The same native
-        // management menu remains available on right click.
+        // Left click toggles the Menu Bar Popover directly below the tray
+        // icon; right click opens the native fallback management menu.
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button,
                 button_state,
+                rect,
                 ..
             } = event
             {
                 if is_primary_tray_click(button, button_state) {
-                    show_main_window(tray.app_handle());
+                    popover::toggle_popover(tray.app_handle(), rect);
                 }
             }
         })
@@ -310,7 +339,8 @@ fn build_tray(app: &tauri::AppHandle, lang: Language) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
+pub fn show_main_window(app: &tauri::AppHandle) {
+    popover::hide_popover(app);
     // A visible, interactive window should behave like a normal macOS app and
     // have a Dock icon. The menu-bar-only preference takes effect again once
     // the user closes this window.
@@ -365,7 +395,9 @@ mod tests {
         assert_eq!(icon.rgba()[3], 0, "the icon corner must stay transparent");
         assert!(
             icon.rgba()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|pixel| pixel[3] > 0)
                 .count()
                 > 300,
@@ -381,18 +413,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_released_primary_tray_click_restores_the_window() {
+    fn only_a_primary_tray_press_toggles_the_popover() {
         assert!(is_primary_tray_click(
-            MouseButton::Left,
-            MouseButtonState::Up,
-        ));
-        assert!(!is_primary_tray_click(
             MouseButton::Left,
             MouseButtonState::Down,
         ));
         assert!(!is_primary_tray_click(
-            MouseButton::Right,
+            MouseButton::Left,
             MouseButtonState::Up,
+        ));
+        assert!(!is_primary_tray_click(
+            MouseButton::Right,
+            MouseButtonState::Down,
         ));
     }
 

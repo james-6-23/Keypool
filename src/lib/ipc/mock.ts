@@ -1835,6 +1835,23 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       };
     },
 
+    async windowOpenMain(args) {
+      if (args?.screen || args?.provider) {
+        emit('ui:navigate', {
+          ...(args.screen ? { screen: args.screen } : {}),
+          ...(args.provider ? { provider: args.provider } : {}),
+        });
+      }
+    },
+
+    async windowHidePopover() {
+      // No-op in browser preview mode.
+    },
+
+    async appQuit() {
+      // No-op in browser preview mode.
+    },
+
     async listen<E extends IpcEventName>(
       event: E,
       handler: (payload: IpcEventMap[E]) => void,

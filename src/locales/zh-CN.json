@@ -920,5 +920,29 @@
       "portRestarted": "端口已更新，代理已平滑重启至 :{{port}}",
       "rotationNote": "普通请求按原子 LRU 轮询；OpenRouter Claude 请求优先路由给探测通过且余额大于 $5 的最高余额 Key。"
     }
+  },
+  "popover": {
+    "copyAddress": "点击复制代理地址",
+    "toggleTheme": "切换浅色 / 深色主题",
+    "startProxy": "启动本地代理",
+    "stopProxy": "停止本地代理",
+    "poolsAria": "供应商 Key 池概览",
+    "activeShort": "可用",
+    "claudeReadyHint": "Claude 可调度 Key 数（探测通过且余额 > $5）",
+    "directPool": "直连池",
+    "requests24h": "24h 请求",
+    "successRate": "成功率",
+    "tokens24h": "24h Token",
+    "recentActivity": "最近请求",
+    "viewAllLogs": "全部",
+    "noRecentRequests": "暂无请求记录",
+    "streaming": "流式中…",
+    "copyEnv": "复制配置",
+    "copied": "已复制",
+    "probeAll": "探活",
+    "refreshCredits": "刷余额",
+    "openMain": "打开主工作台",
+    "openSettings": "打开设置",
+    "quit": "退出"
   }
 }

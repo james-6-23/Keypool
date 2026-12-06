@@ -17,6 +17,16 @@ pub const EV_KEYS_TASK_PROGRESS: &str = "keys:task-progress";
 pub const EV_REQUEST_STARTED: &str = "request:started";
 pub const EV_REQUEST_DONE: &str = "request:done";
 pub const EV_SETTINGS_UPDATED: &str = "settings:updated";
+pub const EV_UI_NAVIGATE: &str = "ui:navigate";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiNavigatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<KeyProvider>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

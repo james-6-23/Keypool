@@ -922,5 +922,29 @@
       "portRestarted": "Port updated; proxy restarted smoothly on :{{port}}",
       "rotationNote": "Standard requests rotate via atomic LRU; OpenRouter Claude requests prefer verified keys with >$5 remaining, highest balance first."
     }
+  },
+  "popover": {
+    "copyAddress": "Click to copy proxy URL",
+    "toggleTheme": "Toggle light / dark theme",
+    "startProxy": "Start local proxy",
+    "stopProxy": "Stop local proxy",
+    "poolsAria": "Provider key pools",
+    "activeShort": "active",
+    "claudeReadyHint": "Claude-routable keys (verified with >$5 remaining)",
+    "directPool": "Direct pool",
+    "requests24h": "24h Reqs",
+    "successRate": "Success",
+    "tokens24h": "24h Tokens",
+    "recentActivity": "Recent activity",
+    "viewAllLogs": "All",
+    "noRecentRequests": "No requests yet",
+    "streaming": "Streaming…",
+    "copyEnv": "Copy env",
+    "copied": "Copied",
+    "probeAll": "Probe",
+    "refreshCredits": "Credits",
+    "openMain": "Open Keypool",
+    "openSettings": "Settings",
+    "quit": "Quit"
   }
 }

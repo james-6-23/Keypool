@@ -479,6 +479,9 @@ export interface UsageSummary {
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; provider?: KeyProvider; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean; keyId?: string; model?: string; search?: string }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string; buckets?: number; provider?: KeyProvider }`；`buckets` 省略=24，后端钳到 `1..=96` | `UsageSummary` |
+| `window_open_main` | `{ screen?: 'dashboard' \| 'keys' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider }`；桌面壳命令：隐藏 Popover、恢复并聚焦主窗口，可选派发 `ui:navigate` | `void` |
+| `window_hide_popover` | —；桌面壳命令：隐藏 Menu Bar Popover，不改变 Dock 可见性 | `void` |
+| `app_quit` | —；桌面壳命令：隐藏 Popover 并走标准 `app.exit(0)`（触发 `ExitRequested` 优雅停机） | `void` |
 
 > **`settings_update` 的副作用**：`launchAtLogin` 变化时后端会同步 macOS 登录项
 > （LaunchAgent，`tauri-plugin-autostart`），失败只记日志、不回滚已保存的设置；
@@ -637,6 +640,7 @@ mock 是 JS，区分在那里是真实存在的。
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
 | `request:done` | `RequestLog` | 响应体传完（或失败/流中断）时发（Phase 10 正式生效） |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
+| `ui:navigate` | `{ screen?: 'dashboard' \| 'keys' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider }` | 由 Menu Bar Popover 触发 `window_open_main` 时定向发往 `main` 窗口，用于跳转并预选 Provider |
 
 ```ts
 export interface RequestStarted {

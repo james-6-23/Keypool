@@ -595,6 +595,49 @@
       animation: none;
     }
   }
+
+  .popover-surface {
+    background: hsl(var(--glass-surface-elevated-bg));
+    box-shadow:
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom));
+  }
+
+  .vibrancy .popover-surface {
+    background: hsl(var(--background) / 0.56);
+  }
+
+  .dark.vibrancy .popover-surface {
+    background: hsl(var(--background) / 0.52);
+  }
+
+  .popover-card {
+    background: hsl(var(--glass-surface-bg));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow:
+      inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+      inset 0 -0.5px 0 hsl(var(--glass-rim-bottom));
+  }
+
+  .popover-action-btn {
+    background: hsl(var(--glass-pill-bg));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow: inset 0 1px 0.5px hsl(var(--glass-rim-top));
+  }
+
+  .popover-preview-stage {
+    background:
+      radial-gradient(65% 55% at 20% 15%, hsl(212 90% 62% / 0.24), transparent 65%),
+      radial-gradient(55% 50% at 85% 80%, hsl(252 80% 64% / 0.2), transparent 65%),
+      hsl(var(--background));
+  }
+
+  .popover-preview-frame {
+    border: 1px solid hsl(var(--glass-border-strong));
+    box-shadow: var(--shadow-lg);
+    -webkit-backdrop-filter: saturate(200%) blur(32px);
+    backdrop-filter: saturate(200%) blur(32px);
+  }
 }
 
 /* Accessibility: honor macOS / browser Reduced Transparency preference by
@@ -605,6 +648,9 @@
   .glass-elevated,
   .surface-glass,
   .surface-card,
+  .popover-surface,
+  .popover-card,
+  .popover-action-btn,
   .panel,
   .inset-group,
   .toolbar,

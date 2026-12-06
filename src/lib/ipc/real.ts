@@ -29,6 +29,7 @@ import type {
   UnlistenFn,
   UsageSummary,
   UsageSummaryArgs,
+  WindowOpenMainArgs,
 } from './types';
 
 export function createRealIpc(): IpcApi {
@@ -63,6 +64,14 @@ export function createRealIpc(): IpcApi {
     logsList: (args: LogsListArgs) => invoke<LogsListResult>('logs_list', args),
     usageSummary: (args: UsageSummaryArgs) =>
       invoke<UsageSummary>('usage_summary', args),
+
+    windowOpenMain: (args?: WindowOpenMainArgs) =>
+      invoke<void>('window_open_main', {
+        screen: args?.screen ?? null,
+        provider: args?.provider ?? null,
+      }),
+    windowHidePopover: () => invoke<void>('window_hide_popover'),
+    appQuit: () => invoke<void>('app_quit'),
 
     listen: async <E extends IpcEventName>(
       event: E,

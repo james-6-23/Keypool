@@ -24,15 +24,17 @@ function readStoredTheme(): Theme {
 let currentTheme: Theme = readStoredTheme();
 const listeners = new Set<() => void>();
 
-function applyTheme(theme: Theme) {
+function applyTheme(theme: Theme, persist = true) {
   document.documentElement.classList.toggle('dark', theme === 'dark');
-  try {
-    localStorage.setItem(STORAGE_KEY, theme);
-  } catch {
-    /* private mode */
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      /* private mode */
+    }
   }
-  // The sidebar vibrancy material follows the native window appearance,
-  // not CSS, so keep the window in step with the in-app theme.
+  // The sidebar/popover vibrancy material follows the native window appearance,
+  // not CSS, so keep every Tauri window in step with the in-app theme.
   if (isTauri()) {
     void import('@tauri-apps/api/window')
       .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(theme))
@@ -42,11 +44,21 @@ function applyTheme(theme: Theme) {
   }
 }
 
-function setTheme(theme: Theme) {
+function setTheme(theme: Theme, persist = true) {
   if (theme === currentTheme) return;
   currentTheme = theme;
-  applyTheme(theme);
+  applyTheme(theme, persist);
   for (const listener of listeners) listener();
+}
+
+// Keep separate Tauri windows (main workbench <-> menu bar popover) in sync
+// whenever either window writes `keypool:theme` into shared localStorage.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    const next: Theme = event.newValue === 'light' ? 'light' : 'dark';
+    setTheme(next, false);
+  });
 }
 
 function subscribe(listener: () => void) {

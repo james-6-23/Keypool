@@ -39,7 +39,7 @@ import {
 } from '@/hooks/useIpc';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider, useKeyProbeTask } from '@/hooks/useKeyProbeTask';
-import { isTauri } from '@/lib/ipc';
+import { getIpc, isTauri } from '@/lib/ipc';
 import type { Language } from '@/lib/ipc/types';
 import { LiveFeedProvider } from '@/stores/LiveFeedProvider';
 import {
@@ -258,6 +258,34 @@ function AppShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, [wb]);
+
+  // Handle cross-window navigation requests from the Menu Bar Popover.
+  useEffect(() => {
+    const ipc = getIpc();
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    void ipc
+      .listen('ui:navigate', ({ screen, provider }) => {
+        if (screen === 'keys') {
+          wb.openKeysWithView('all', provider);
+          return;
+        }
+        if (provider) {
+          wb.setProviderScope(provider);
+        }
+        if (screen) {
+          wb.navigate(screen);
+        }
+      })
+      .then((un) => {
+        if (cancelled) un();
+        else unlisten = un;
+      });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
   }, [wb]);
 
   const running = status.data?.running ?? false;
