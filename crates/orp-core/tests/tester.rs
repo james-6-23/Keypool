@@ -843,6 +843,7 @@ async fn chat_stream_emits_deltas_and_done_events() {
             temperature: Some(0.2),
             max_tokens: Some(64),
             enable_reasoning: true,
+            reasoning_effort: None,
         },
         cancel,
         |ev| events.push(ev),

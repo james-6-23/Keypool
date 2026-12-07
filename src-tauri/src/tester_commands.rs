@@ -14,8 +14,8 @@ use orp_core::tester::{
     ChatStreamEvent, ChatStreamRequest, DetectEndpointRequest, DetectedEndpoint, EndpointAuth,
     EndpointPresetSummary, ModelsCatalogMeta, ModelsCatalogRecommendations, ParsedEndpointInput,
     ProbeErrorCategory, ProbeHistoryPage, ProbeHistoryQuery, ProbeModelResult, ProbeModelStatus,
-    ProbeProfile, ProbeRunDetail, ProbeRunSummary, ProtocolKind, SecretString, TesterClipboardPeek,
-    TesterProbeModelsResult,
+    ProbeProfile, ProbeRunDetail, ProbeRunSummary, ProtocolKind, ReasoningEffort, SecretString,
+    TesterClipboardPeek, TesterProbeModelsResult,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -240,6 +240,8 @@ pub struct TesterChatStreamInput {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub enable_reasoning: bool,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -568,6 +570,7 @@ pub async fn tester_chat_stream(
         temperature: input.temperature,
         max_tokens: input.max_tokens,
         enable_reasoning: input.enable_reasoning,
+        reasoning_effort: input.reasoning_effort,
     };
 
     tauri::async_runtime::spawn(async move {

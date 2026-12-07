@@ -2777,13 +2777,15 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       void (async () => {
         const start = Date.now();
         try {
-          if (input.enableReasoning) {
+          const effort =
+            input.reasoningEffort ?? (input.enableReasoning ? 'medium' : null);
+          if (effort && effort !== 'off' && effort !== 'none') {
             if (latency > 0) await delay(latency * 60);
             if (runState.cancelled) return;
             onEvent({
               kind: 'delta',
               text: '',
-              reasoning: `Analyzing request for ${input.model} over ${input.protocol}…`,
+              reasoning: `Analyzing request for ${input.model} over ${input.protocol} (effort: ${effort})…`,
               ttftMs: Math.max(120, Date.now() - start),
             });
           }

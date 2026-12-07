@@ -13,15 +13,22 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { MarkdownContent } from '@/components/MarkdownContent';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetTitle,
 } from '@/components/ui/sheet';
-import { Switch } from '@/components/ui/switch';
 import { getIpc } from '@/lib/ipc';
 import type {
   CatalogModel,
@@ -30,6 +37,7 @@ import type {
   EndpointAuth,
   ProbeModelResult,
   ProtocolKind,
+  ReasoningEffort,
 } from '@/lib/ipc/types';
 import { buildClientSnippet } from '@/lib/tester/clientSnippets';
 import { useTranslation } from '@/lib/i18n';
@@ -79,6 +87,22 @@ interface StreamTelemetry {
   returnedModel: string | null;
 }
 
+type ReasoningEffortOption = 'default' | ReasoningEffort;
+
+const REASONING_EFFORT_OPTIONS: ReadonlyArray<{
+  value: ReasoningEffortOption;
+  labelKey: string;
+}> = [
+  { value: 'default', labelKey: 'lab.drawer.reasoningEffortDefault' },
+  { value: 'off', labelKey: 'lab.drawer.reasoningEffortOff' },
+  { value: 'none', labelKey: 'lab.drawer.reasoningEffortNone' },
+  { value: 'minimal', labelKey: 'lab.drawer.reasoningEffortMinimal' },
+  { value: 'low', labelKey: 'lab.drawer.reasoningEffortLow' },
+  { value: 'medium', labelKey: 'lab.drawer.reasoningEffortMedium' },
+  { value: 'high', labelKey: 'lab.drawer.reasoningEffortHigh' },
+  { value: 'xhigh', labelKey: 'lab.drawer.reasoningEffortXhigh' },
+];
+
 export interface ModelInspectorDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -112,7 +136,8 @@ export function ModelInspectorDrawer({
   const [tab, setTab] = useState<'playground' | 'inspect'>(initialTab);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [temperature, setTemperature] = useState<string>('0.7');
-  const [enableReasoning, setEnableReasoning] = useState(false);
+  const [reasoningEffort, setReasoningEffort] =
+    useState<ReasoningEffortOption>('default');
   const [draft, setDraft] = useState('');
   const [entries, setEntries] = useState<PlaygroundEntry[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -348,6 +373,13 @@ export function ModelInspectorDrawer({
       }
     };
 
+    const selectedEffort: ReasoningEffort | null =
+      reasoningEffort === 'default' ? null : reasoningEffort;
+    const enableReasoning =
+      selectedEffort !== null &&
+      selectedEffort !== 'off' &&
+      selectedEffort !== 'none';
+
     try {
       const { runId } = await getIpc().testerChatStream(
         {
@@ -360,6 +392,7 @@ export function ModelInspectorDrawer({
           temperature: tempVal,
           maxTokens: null,
           enableReasoning,
+          reasoningEffort: selectedEffort,
         },
         handleEvent,
       );
@@ -503,7 +536,7 @@ export function ModelInspectorDrawer({
                   aria-label={t('lab.drawer.systemPrompt')}
                   className="h-7 bg-background/60 text-[11.5px]"
                 />
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="inline-flex items-center gap-1.5 text-muted-foreground">
                     <span>{t('lab.drawer.temperature')}</span>
                     <input
@@ -517,14 +550,42 @@ export function ModelInspectorDrawer({
                     />
                   </label>
 
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground select-none">
-                    <Brain className="h-3.5 w-3.5" />
-                    <span>{t('lab.drawer.reasoning')}</span>
-                    <Switch
-                      checked={enableReasoning}
-                      onCheckedChange={setEnableReasoning}
+                  <div className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Brain
+                      className={cn(
+                        'h-3.5 w-3.5 transition-colors',
+                        reasoningEffort !== 'default' &&
+                          reasoningEffort !== 'off' &&
+                          reasoningEffort !== 'none' &&
+                          'text-primary',
+                      )}
                     />
-                  </label>
+                    <span>{t('lab.drawer.reasoning')}</span>
+                    <Select
+                      value={reasoningEffort}
+                      onValueChange={(v) =>
+                        setReasoningEffort(v as ReasoningEffortOption)
+                      }
+                    >
+                      <SelectTrigger
+                        aria-label={t('lab.drawer.reasoningEffort')}
+                        className="h-6 w-auto min-w-[96px] gap-1 rounded-md border border-border/70 bg-background/60 px-2 py-0 text-[11px] text-foreground"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end">
+                        {REASONING_EFFORT_OPTIONS.map((opt) => (
+                          <SelectItem
+                            key={opt.value}
+                            value={opt.value}
+                            className="text-[12px]"
+                          >
+                            {t(opt.labelKey)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
 
                   {entries.length > 0 && (
                     <button
@@ -564,13 +625,14 @@ export function ModelInspectorDrawer({
                       )}
                     >
                       {entry.reasoning && (
-                        <details className="mb-1.5 rounded-lg bg-foreground/[0.04] px-2 py-1 text-[11px] text-muted-foreground">
-                          <summary className="cursor-pointer font-medium">
+                        <details className="mb-1.5 rounded-lg bg-foreground/[0.04] px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                          <summary className="cursor-pointer font-medium select-none">
                             {t('lab.drawer.thinkingTrace')}
                           </summary>
-                          <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[10.5px]">
-                            {entry.reasoning}
-                          </p>
+                          <MarkdownContent
+                            content={entry.reasoning}
+                            className="mt-1.5 space-y-1.5 text-[11px] text-muted-foreground"
+                          />
                         </details>
                       )}
                       {entry.error ? (
@@ -578,15 +640,18 @@ export function ModelInspectorDrawer({
                           <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                           <span className="break-words">{entry.error}</span>
                         </div>
+                      ) : entry.content ? (
+                        entry.role === 'assistant' ? (
+                          <MarkdownContent content={entry.content} />
+                        ) : (
+                          <div className="whitespace-pre-wrap break-words">
+                            {entry.content}
+                          </div>
+                        )
+                      ) : streaming ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                       ) : (
-                        <div className="whitespace-pre-wrap break-words">
-                          {entry.content ||
-                            (streaming ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                            ) : (
-                              ''
-                            ))}
-                        </div>
+                        ''
                       )}
                     </div>
                   ))

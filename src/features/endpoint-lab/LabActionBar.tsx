@@ -120,14 +120,6 @@ export function LabActionBar({
           >
             <FileText className="h-3.5 w-3.5" />
             <span>{t('lab.actionBar.copyReport')}</span>
-            <span
-              className={cn(
-                'rounded-full px-1.5 py-[1px] text-[10px]',
-                canCopyReport ? 'bg-white/15' : 'bg-foreground/[0.07]',
-              )}
-            >
-              {reportFormat === 'telegram' ? 'TG' : 'MD'}
-            </span>
           </button>
 
           <DropdownMenu>

@@ -21,7 +21,7 @@ use super::parser::extract_host;
 use super::{
     BalanceSnapshot, ChatMessage, ChatRole, ChatStreamEvent, DetectedEndpoint, DiscoveredModel,
     ProbeErrorCategory, ProbeModelResult, ProbeModelStatus, ProbeProfile, ProtocolDetection,
-    ProtocolDetectionStatus, ProtocolKind, SecretString,
+    ProtocolDetectionStatus, ProtocolKind, ReasoningEffort, SecretString,
 };
 use crate::{Error, Result};
 
@@ -3018,6 +3018,7 @@ pub struct ChatStreamRequest {
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub enable_reasoning: bool,
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Stream a live multi-turn chat against any of the 4 protocols, pushing
@@ -3295,8 +3296,14 @@ fn adapt_openai_chat_params(payload: &mut Value, err_lower: &str) -> bool {
     changed
 }
 
+fn effective_reasoning_effort(req: &ChatStreamRequest) -> Option<ReasoningEffort> {
+    req.reasoning_effort
+        .or_else(|| req.enable_reasoning.then_some(ReasoningEffort::Medium))
+}
+
 fn build_chat_payload(req: &ChatStreamRequest) -> Value {
     let max_tokens = req.max_tokens.unwrap_or(1024);
+    let reasoning_effort = effective_reasoning_effort(req);
     match req.protocol {
         ProtocolKind::OpenAiChat => {
             let messages: Vec<Value> = req
@@ -3321,8 +3328,8 @@ fn build_chat_payload(req: &ChatStreamRequest) -> Value {
             if let Some(t) = req.temperature {
                 body["temperature"] = json!(t);
             }
-            if req.enable_reasoning {
-                body["reasoning_effort"] = json!("medium");
+            if let Some(effort) = reasoning_effort {
+                body["reasoning_effort"] = json!(effort.as_str());
             }
             body
         }
@@ -3350,8 +3357,8 @@ fn build_chat_payload(req: &ChatStreamRequest) -> Value {
             if let Some(t) = req.temperature {
                 body["temperature"] = json!(t);
             }
-            if req.enable_reasoning {
-                body["reasoning"] = json!({ "effort": "medium" });
+            if let Some(effort) = reasoning_effort {
+                body["reasoning"] = json!({ "effort": effort.as_str() });
             }
             body
         }
@@ -3378,17 +3385,28 @@ fn build_chat_payload(req: &ChatStreamRequest) -> Value {
             if !system_parts.is_empty() {
                 body["system"] = json!(system_parts.join("\n"));
             }
-            if req.enable_reasoning {
-                // Anthropic requires `budget_tokens < max_tokens` and rejects
-                // any temperature but the default while thinking. The UI's
-                // defaults (1024 tokens, 0.7) violate both.
-                let budget = 1024u32;
-                if max_tokens <= budget {
-                    body["max_tokens"] = json!(budget + max_tokens.max(1024));
+            match reasoning_effort {
+                Some(effort) if effort.is_disabled() => {
+                    body["thinking"] = json!({ "type": "disabled" });
+                    if let Some(t) = req.temperature {
+                        body["temperature"] = json!(t);
+                    }
                 }
-                body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-            } else if let Some(t) = req.temperature {
-                body["temperature"] = json!(t);
+                Some(effort) => {
+                    // Anthropic requires `budget_tokens < max_tokens` and rejects
+                    // any temperature but the default while thinking. The UI's
+                    // defaults (1024 tokens, 0.7) violate both.
+                    let budget = effort.budget_tokens().unwrap_or(1024);
+                    if max_tokens <= budget {
+                        body["max_tokens"] = json!(budget + max_tokens.max(1024));
+                    }
+                    body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+                }
+                None => {
+                    if let Some(t) = req.temperature {
+                        body["temperature"] = json!(t);
+                    }
+                }
             }
             body
         }
@@ -3412,8 +3430,25 @@ fn build_chat_payload(req: &ChatStreamRequest) -> Value {
             if let Some(t) = req.temperature {
                 gen_cfg["temperature"] = json!(t);
             }
-            if req.enable_reasoning {
-                gen_cfg["thinkingConfig"] = json!({ "includeThoughts": true });
+            if let Some(effort) = reasoning_effort {
+                if effort.is_disabled() {
+                    gen_cfg["thinkingConfig"] = json!({
+                        "includeThoughts": false,
+                        "thinkingBudget": 0
+                    });
+                } else if req.model.to_ascii_lowercase().contains("gemini-3") {
+                    if let Some(level) = effort.gemini_thinking_level() {
+                        gen_cfg["thinkingConfig"] = json!({
+                            "includeThoughts": true,
+                            "thinkingLevel": level
+                        });
+                    }
+                } else if let Some(budget) = effort.budget_tokens() {
+                    gen_cfg["thinkingConfig"] = json!({
+                        "includeThoughts": true,
+                        "thinkingBudget": budget
+                    });
+                }
             }
             let mut body = json!({
                 "contents": contents,
@@ -3510,5 +3545,143 @@ mod tests {
         assert!(validate_http_url("http://192.168.1.50:1234/v1").is_ok());
         assert!(validate_http_url("file:///etc/passwd").is_err());
         assert!(validate_http_url("ftp://example.com").is_err());
+    }
+
+    fn sample_chat_req(
+        protocol: ProtocolKind,
+        model: &str,
+        enable_reasoning: bool,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> ChatStreamRequest {
+        ChatStreamRequest {
+            base_url: "https://api.example.com/v1".into(),
+            raw_url_mode: false,
+            secret: None,
+            protocol,
+            model: model.into(),
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "hi".into(),
+            }],
+            temperature: Some(0.7),
+            max_tokens: Some(1024),
+            enable_reasoning,
+            reasoning_effort,
+        }
+    }
+
+    #[test]
+    fn build_chat_payload_applies_reasoning_effort_across_protocols() {
+        // OpenAI Chat: default omits reasoning_effort
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiChat,
+            "gpt-5",
+            false,
+            None,
+        ));
+        assert!(p.get("reasoning_effort").is_none());
+
+        // Legacy enable_reasoning=true without explicit effort falls back to medium
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiChat,
+            "gpt-5",
+            true,
+            None,
+        ));
+        assert_eq!(p["reasoning_effort"], json!("medium"));
+
+        // Explicit xhigh & off are sent verbatim
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiChat,
+            "qwen3-max",
+            true,
+            Some(ReasoningEffort::Xhigh),
+        ));
+        assert_eq!(p["reasoning_effort"], json!("xhigh"));
+
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiChat,
+            "qwen3-max",
+            false,
+            Some(ReasoningEffort::Off),
+        ));
+        assert_eq!(p["reasoning_effort"], json!("off"));
+
+        // OpenAI Responses
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiResponses,
+            "gpt-5.2",
+            true,
+            Some(ReasoningEffort::High),
+        ));
+        assert_eq!(p["reasoning"], json!({ "effort": "high" }));
+
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::OpenAiResponses,
+            "gpt-5.2",
+            false,
+            Some(ReasoningEffort::None),
+        ));
+        assert_eq!(p["reasoning"], json!({ "effort": "none" }));
+
+        // Anthropic Messages: high maps to budget_tokens=8192 and strips temperature
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5",
+            true,
+            Some(ReasoningEffort::High),
+        ));
+        assert_eq!(
+            p["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 8192 })
+        );
+        assert_eq!(p["max_tokens"], json!(9216));
+        assert!(p.get("temperature").is_none());
+
+        // Anthropic Messages: off disables thinking and preserves temperature
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5",
+            false,
+            Some(ReasoningEffort::Off),
+        ));
+        assert_eq!(p["thinking"], json!({ "type": "disabled" }));
+        assert_eq!(p["temperature"], json!(0.7));
+
+        // Gemini 2.5 uses thinkingBudget
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::GeminiNative,
+            "gemini-2.5-pro",
+            true,
+            Some(ReasoningEffort::Low),
+        ));
+        assert_eq!(
+            p["generationConfig"]["thinkingConfig"],
+            json!({ "includeThoughts": true, "thinkingBudget": 2048 })
+        );
+
+        // Gemini 3 uses thinkingLevel
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::GeminiNative,
+            "gemini-3-flash-preview",
+            true,
+            Some(ReasoningEffort::High),
+        ));
+        assert_eq!(
+            p["generationConfig"]["thinkingConfig"],
+            json!({ "includeThoughts": true, "thinkingLevel": "HIGH" })
+        );
+
+        // Gemini off sets thinkingBudget: 0
+        let p = build_chat_payload(&sample_chat_req(
+            ProtocolKind::GeminiNative,
+            "gemini-2.5-flash",
+            false,
+            Some(ReasoningEffort::Off),
+        ));
+        assert_eq!(
+            p["generationConfig"]["thinkingConfig"],
+            json!({ "includeThoughts": false, "thinkingBudget": 0 })
+        );
     }
 }

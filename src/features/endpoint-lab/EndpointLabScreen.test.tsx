@@ -250,6 +250,49 @@ describe('EndpointLabScreen', () => {
     ).toBeInTheDocument();
   });
 
+  it('forwards selected reasoning effort level in Playground chat stream', async () => {
+    const user = userEvent.setup();
+    const streamSpy = vi.spyOn(ipc, 'testerChatStream');
+
+    renderLab();
+
+    await user.click(
+      await screen.findByRole('button', {
+        name: /Clipboard endpoint detected · jojocode\.com/i,
+      }),
+    );
+    expect(await screen.findByText('gpt-6-astra')).toBeInTheDocument();
+
+    const chatButtons = screen.getAllByRole('button', {
+      name: /Chat \/ Inspect/i,
+    });
+    await user.click(chatButtons[0]!);
+
+    const effortTrigger = await screen.findByRole('combobox', {
+      name: /Reasoning effort/i,
+    });
+    await user.click(effortTrigger);
+    await user.click(
+      await screen.findByRole('option', { name: /Extra High \(xhigh\)/i }),
+    );
+
+    const chatInput = await screen.findByPlaceholderText(/Send a test message/i);
+    await user.type(chatInput, 'solve this{Enter}');
+
+    await waitFor(() =>
+      expect(streamSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enableReasoning: true,
+          reasoningEffort: 'xhigh',
+        }),
+        expect.any(Function),
+      ),
+    );
+    expect(
+      await screen.findByText(/effort: xhigh/i),
+    ).toBeInTheDocument();
+  });
+
   it('offers 1-click Import to Keypool when an OpenRouter key is loaded', async () => {
     const user = userEvent.setup();
     const importSpy = vi.spyOn(ipc, 'keysAddBulk');

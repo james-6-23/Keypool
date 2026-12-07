@@ -820,6 +820,15 @@ export type TesterCancelProbeArgs = {
   runId: string;
 };
 
+export type ReasoningEffort =
+  | 'off'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh';
+
 export type TesterChatStreamArgs = {
   baseUrl: string;
   rawUrlMode: boolean;
@@ -830,6 +839,7 @@ export type TesterChatStreamArgs = {
   temperature: number | null;
   maxTokens: number | null;
   enableReasoning: boolean;
+  reasoningEffort?: ReasoningEffort | null;
 };
 
 export type TesterCopyReportArgs = {

@@ -554,6 +554,62 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// Optional reasoning/thinking effort level for live streaming chat.
+///
+/// Sent verbatim as `reasoning_effort` (OpenAI Chat) / `reasoning.effort`
+/// (OpenAI Responses), and mapped to token budgets / thinking levels for
+/// Anthropic Messages and Gemini Native.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Off,
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl ReasoningEffort {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+
+    pub const fn is_disabled(self) -> bool {
+        matches!(self, Self::Off | Self::None)
+    }
+
+    pub const fn budget_tokens(self) -> Option<u32> {
+        match self {
+            Self::Off | Self::None => None,
+            Self::Minimal => Some(1024),
+            Self::Low => Some(2048),
+            Self::Medium => Some(4096),
+            Self::High => Some(8192),
+            Self::Xhigh => Some(16384),
+        }
+    }
+
+    pub const fn gemini_thinking_level(self) -> Option<&'static str> {
+        match self {
+            Self::Off | Self::None => None,
+            Self::Minimal => Some("MINIMAL"),
+            Self::Low => Some("LOW"),
+            Self::Medium => Some("MEDIUM"),
+            Self::High | Self::Xhigh => Some("HIGH"),
+        }
+    }
+}
+
 /// Incremental chat event streamed over Tauri v2 `Channel<ChatStreamEvent>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(

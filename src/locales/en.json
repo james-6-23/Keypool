@@ -1189,7 +1189,7 @@
     "detecting": "Detecting protocols, fetching models & balance…",
     "empty": {
       "title": "Drop in any temporary API URL & Key",
-      "desc": "Verify relays without polluting your chat apps. Instantly parses wrapped keys, detects protocols & capabilities, and copies clean Telegram or Markdown reports."
+      "desc": "Verify relays without polluting your chat apps. Instantly parses wrapped keys, detects protocols & capabilities, and copies clean text or Markdown reports."
     },
     "readyForKey": {
       "title": "{{vendor}} selected — enter API Key to detect",
@@ -1320,6 +1320,15 @@
       "systemPromptPlaceholder": "Optional system prompt…",
       "temperature": "Temp",
       "reasoning": "Reasoning",
+      "reasoningEffort": "Reasoning effort",
+      "reasoningEffortDefault": "Default",
+      "reasoningEffortOff": "Off (off)",
+      "reasoningEffortNone": "None (none)",
+      "reasoningEffortMinimal": "Minimal",
+      "reasoningEffortLow": "Low",
+      "reasoningEffortMedium": "Medium",
+      "reasoningEffortHigh": "High",
+      "reasoningEffortXhigh": "Extra High (xhigh)",
       "playgroundEmpty": "Send a message to stream live responses and inspect TTFT & throughput.",
       "thinkingTrace": "Reasoning trace",
       "chatPlaceholder": "Send a test message…",
@@ -1380,7 +1389,7 @@
       "modelsCount": "{{count}} models",
       "copyReport": "Copy Report",
       "reportOptionsAria": "Report format and key masking options",
-      "formatTelegram": "Telegram Compact",
+      "formatTelegram": "Compact Text",
       "formatMarkdown": "Markdown Table",
       "maskedKeyDefault": "Masked Key (safe default)",
       "fullKeyOn": "Include Full Key",

@@ -1186,7 +1186,7 @@
     "detecting": "正在识别协议、拉取模型列表与余额…",
     "empty": {
       "title": "把中转站地址和 Key 直接粘进来",
-      "desc": "无需新建供应商、不污染聊天客户端。本地毫秒级解析折行 Key、自动识别多协议与模型能力，并一键生成 Telegram 验货报告。"
+      "desc": "无需新建供应商、不污染聊天客户端。本地毫秒级解析折行 Key、自动识别多协议与模型能力，并一键复制验真报告。"
     },
     "readyForKey": {
       "title": "已选择 {{vendor}}，输入 API Key 即可探测",
@@ -1317,6 +1317,15 @@
       "systemPromptPlaceholder": "可选 System Prompt…",
       "temperature": "Temperature",
       "reasoning": "思考/推理",
+      "reasoningEffort": "思考档位",
+      "reasoningEffortDefault": "默认 (不传)",
+      "reasoningEffortOff": "关闭 (off)",
+      "reasoningEffortNone": "无 (none)",
+      "reasoningEffortMinimal": "极低 (minimal)",
+      "reasoningEffortLow": "低 (low)",
+      "reasoningEffortMedium": "中 (medium)",
+      "reasoningEffortHigh": "高 (high)",
+      "reasoningEffortXhigh": "极高 (xhigh)",
       "playgroundEmpty": "直接向当前接口与模型发一条消息，实时观测流式首字延迟与吞吐。",
       "thinkingTrace": "推理过程",
       "chatPlaceholder": "输入消息并回车发送…",
@@ -1375,9 +1384,9 @@
     },
     "actionBar": {
       "modelsCount": "共 {{count}} 个模型",
-      "copyReport": "复制验货报告",
-      "reportOptionsAria": "验货报告格式与脱敏选项",
-      "formatTelegram": "Telegram 紧凑格式",
+      "copyReport": "复制验真报告",
+      "reportOptionsAria": "验真报告格式与脱敏选项",
+      "formatTelegram": "紧凑文本格式",
       "formatMarkdown": "Markdown 表格格式",
       "maskedKeyDefault": "Key 脱敏（默认安全）",
       "fullKeyOn": "包含完整 Key（谨慎分享）",
@@ -1391,8 +1400,8 @@
       "presetSaved": "已保存预设「{{label}}」",
       "presetRenamed": "预设名称已更新",
       "presetDeleted": "已删除预设",
-      "reportCopiedMasked": "已复制验货报告（Key 已脱敏）",
-      "reportCopiedFull": "已复制验货报告（含完整 Key）",
+      "reportCopiedMasked": "已复制验真报告（Key 已脱敏）",
+      "reportCopiedFull": "已复制验真报告（含完整 Key）",
       "configCopied": "已复制客户端配置",
       "importedToKeypool": "已导入 {{count}} 个 Key 到 {{provider}} 池",
       "alreadyInKeypool": "该 Key 已存在于 Keypool 代理池中",
