@@ -5,6 +5,7 @@ import {
   Grok,
   Groq,
   HuggingFace,
+  Minimax,
   Mistral,
   Moonshot,
   Nvidia,
@@ -24,7 +25,21 @@ import { findCustomPool } from '@/lib/providers';
 import type { ProviderIconId } from '@/lib/tester/providerCatalog';
 import { cn } from '@/lib/utils';
 
-export type PoolBrandIconId = ProviderIconId | 'newapi';
+export type PoolBrandIconId =
+  ProviderIconId | 'newapi' | 'minimax' | 'cerebras' | 'zai' | 'opencode';
+
+/** Letter badges for vendors without a bundled `@lobehub/icons` mark. */
+const MONOGRAM_BADGES: Record<
+  'cerebras' | 'zai' | 'opencode',
+  { text: string; className: string }
+> = {
+  cerebras: { text: 'C', className: 'bg-[#f05a28] text-white' },
+  zai: { text: 'Z', className: 'bg-zinc-900 text-white ring-1 ring-white/15' },
+  opencode: {
+    text: 'oc',
+    className: 'bg-zinc-900 text-white ring-1 ring-white/15',
+  },
+};
 
 /**
  * Matches a known AI provider/vendor brand from one or more hint strings
@@ -55,6 +70,10 @@ export function matchVendorIconId(
   }
   if (hay.includes('groq')) return 'groq';
   if (hay.includes('nvidia')) return 'nvidia';
+  if (hay.includes('minimax') || hay.includes('hailuo')) return 'minimax';
+  if (hay.includes('cerebras')) return 'cerebras';
+  if (hay.includes('opencode')) return 'opencode';
+  if (/(^|[^a-z0-9])z[.-]?ai($|[^a-z0-9])/.test(hay)) return 'zai';
   if (
     hay.includes('siliconflow') ||
     hay.includes('siliconcloud') ||
@@ -167,6 +186,31 @@ export function BrandIcon({
       return wrap(<Groq size={size} />);
     case 'nvidia':
       return wrap(<Nvidia.Color size={size} />);
+    case 'minimax':
+      return wrap(<Minimax.Color size={size} />);
+    case 'cerebras':
+    case 'zai':
+    case 'opencode': {
+      const badge = MONOGRAM_BADGES[icon];
+      return wrap(
+        <span
+          style={{
+            width: size,
+            height: size,
+            fontSize: Math.max(
+              7,
+              Math.round(size * (badge.text.length > 1 ? 0.5 : 0.62)),
+            ),
+          }}
+          className={cn(
+            'inline-flex items-center justify-center rounded-[28%] font-bold leading-none tracking-tight',
+            badge.className,
+          )}
+        >
+          {badge.text}
+        </span>,
+      );
+    }
     case 'siliconflow':
       return wrap(
         <Layers

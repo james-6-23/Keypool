@@ -321,6 +321,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE probe_runs ADD COLUMN api_key TEXT;
     "#,
+    // v15 — consecutive *authentication* failures, kept apart from
+    // `consecutive_failures` (which also counts 429/5xx cooldowns) so
+    // `Config::auth_failure_threshold` counts only 401-style verdicts.
+    // Internal bookkeeping: not part of the `ApiKey` wire shape.
+    r#"
+    ALTER TABLE keys ADD COLUMN auth_failures INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Create the database file as 0600 *before* SQLite opens it, so there is no

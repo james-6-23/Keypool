@@ -18,9 +18,9 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::response::Response;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use chrono::{DateTime, Utc};
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use http::{HeaderMap, StatusCode};
 use uuid::Uuid;
@@ -385,6 +385,7 @@ impl<S> Drop for UsageTeeStream<S> {
 /// Relay status, headers, and body to the client and finalize Phase 10 telemetry.
 pub(crate) async fn relay_response(
     upstream: reqwest::Response,
+    prefix: Bytes,
     streaming: bool,
     format: ApiFormat,
     dialect: ErrorDialect,
@@ -396,17 +397,24 @@ pub(crate) async fn relay_response(
     let out_headers = headers::client_response_headers(upstream.headers());
 
     let body = if streaming {
-        let tee = UsageTeeStream::new(
-            Box::pin(upstream.bytes_stream()),
-            format,
-            compressed,
-            pending,
-            status,
-        );
+        // `prefix` holds error-body bytes the retry loop already read for
+        // classification; they go out first, unchanged.
+        let stream = futures::stream::once(futures::future::ready(Ok(prefix)))
+            .filter(|chunk| futures::future::ready(chunk.as_ref().map_or(true, |c| !c.is_empty())))
+            .chain(upstream.bytes_stream());
+        let tee = UsageTeeStream::new(Box::pin(stream), format, compressed, pending, status);
         Body::from_stream(tee)
     } else {
         match upstream.bytes().await {
-            Ok(bytes) => {
+            Ok(rest) => {
+                let bytes = if prefix.is_empty() {
+                    rest
+                } else {
+                    let mut joined = BytesMut::with_capacity(prefix.len() + rest.len());
+                    joined.extend_from_slice(&prefix);
+                    joined.extend_from_slice(&rest);
+                    joined.freeze()
+                };
                 let usage = if compressed {
                     TokenUsage::default()
                 } else {

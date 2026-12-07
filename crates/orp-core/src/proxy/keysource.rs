@@ -118,6 +118,41 @@ pub trait KeySource: Send + Sync {
         }
     }
 
+    /// [`KeySource::next_query`] for a request naming `model`: keys whose
+    /// access to that model is benched ([`KeySource::cool_model`]) are skipped
+    /// while any other key qualifies. When every key is benched for the model
+    /// the bench is ignored, so the client still hears the upstream's own
+    /// answer instead of a synthesized "no keys".
+    fn next_for_model(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        _model: Option<&str>,
+    ) -> Option<KeyLease> {
+        self.next_query(exclude, query)
+    }
+
+    /// Lease exactly `preferred` (session affinity's bound key) if it is
+    /// eligible for this query right now: right provider/capability, usable
+    /// status, not in `exclude`, not benched for `model`. `None` otherwise —
+    /// the caller then falls back to normal rotation.
+    fn next_preferring(
+        &self,
+        _exclude: &[String],
+        _query: SelectionQuery,
+        _model: Option<&str>,
+        _preferred: &str,
+    ) -> Option<KeyLease> {
+        None
+    }
+
+    /// Bench one key's access to one model (CONTRACT.md §2.2, model-scoped
+    /// faults). In-memory only: it is a routing hint, not key health.
+    fn cool_model(&self, _lease: &KeyLease, _model: &str, _duration: std::time::Duration) {}
+
+    /// Lift a model bench after that key served the model successfully.
+    fn model_succeeded(&self, _lease: &KeyLease, _model: &str) {}
+
     /// Read-only availability check used by `/health` without advancing LRU or
     /// leasing a key.
     fn has_usable_key(&self, query: SelectionQuery) -> bool {

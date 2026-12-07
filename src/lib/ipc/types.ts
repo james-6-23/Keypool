@@ -39,22 +39,22 @@ export function isEndpointForProvider(
   if (provider === 'openRouter') return endpoint.startsWith('/v1/');
   if (provider === 'deepSeek') return endpoint.startsWith('/deepseek/');
   const slug = customPoolSlug(provider);
-  return slug !== null && endpoint.startsWith(`/p/${slug}/v1/`);
+  return (
+    slug !== null &&
+    (endpoint.startsWith(`/p/${slug}/v1/`) ||
+      endpoint.startsWith(`/p/${slug}/v1beta/`))
+  );
 }
 
 export type CustomPoolProtocolPreset =
-  | 'openAiCompatible'
-  | 'anthropicCompatible'
-  | 'dualRelay';
+  'openAiCompatible' | 'anthropicCompatible' | 'dualRelay' | 'geminiNative';
 
 export type CustomPoolAuthScheme = 'bearer' | 'xApiKey';
 
 export type CustomPoolBalanceMode = 'none' | 'newApi';
 
 export type CustomPoolLivenessMode =
-  | 'trafficOnly'
-  | 'modelsEndpoint'
-  | 'oneTokenModel';
+  'trafficOnly' | 'modelsEndpoint' | 'oneTokenModel';
 
 export interface CustomPool {
   slug: string;
@@ -216,6 +216,10 @@ export interface Settings {
   probeIntervalSecs: number;
   /** Parallel credits and Claude availability checks. Default 10. */
   creditsConcurrency: number;
+  /** Keep one conversation on one key so upstream prompt caches keep hitting. */
+  sessionAffinity: boolean;
+  /** Consecutive auth failures (401 / invalid-key body) before a key is dead. */
+  authFailureThreshold: number;
   /** Model used for the paid, one-token Claude availability check. */
   claudeProbeModel: string;
   /** Optional general OpenRouter model probed alongside Claude (empty = disabled). */
@@ -623,12 +627,7 @@ export interface KeysDeletedPayload {
 }
 
 export type AppScreenId =
-  | 'dashboard'
-  | 'keys'
-  | 'lab'
-  | 'logs'
-  | 'usage'
-  | 'settings';
+  'dashboard' | 'keys' | 'lab' | 'logs' | 'usage' | 'settings';
 
 export type UiNavigateAction = 'consumeClipboard';
 
@@ -649,10 +648,7 @@ export interface WindowOpenMainArgs {
 // ---------------------------------------------------------------------------
 
 export type ProtocolKind =
-  | 'openaiChat'
-  | 'openaiResponses'
-  | 'anthropicMessages'
-  | 'geminiNative';
+  'openaiChat' | 'openaiResponses' | 'anthropicMessages' | 'geminiNative';
 
 export type EndpointAuth =
   | { kind: 'ephemeral'; apiKey: string }
@@ -705,10 +701,7 @@ export interface ParsedEndpointInput {
 }
 
 export type ProtocolDetectionStatus =
-  | 'verified'
-  | 'partial'
-  | 'unsupported'
-  | 'untested';
+  'verified' | 'partial' | 'unsupported' | 'untested';
 
 export interface ProtocolDetection {
   protocol: ProtocolKind;
@@ -839,10 +832,7 @@ export interface ProbeRunDetail {
 }
 
 export type ProbeHistoryOutcome =
-  | 'all'
-  | 'allPassed'
-  | 'hasFailed'
-  | 'hasMismatch';
+  'all' | 'allPassed' | 'hasFailed' | 'hasMismatch';
 
 export interface ProbeHistoryQuery {
   /** Host, base URL, vendor, masked key or any tested model ID. */
@@ -966,13 +956,7 @@ export type TesterCancelProbeArgs = {
 };
 
 export type ReasoningEffort =
-  | 'off'
-  | 'none'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh';
+  'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export type TesterChatStreamArgs = {
   baseUrl: string;
@@ -1176,7 +1160,9 @@ export interface IpcApi {
   testerProbeModels(
     input: TesterProbeModelsArgs,
   ): Promise<TesterProbeModelsResult>;
-  testerCancelProbe(input: TesterCancelProbeArgs): Promise<{ cancelled: boolean }>;
+  testerCancelProbe(
+    input: TesterCancelProbeArgs,
+  ): Promise<{ cancelled: boolean }>;
   testerChatStream(
     input: TesterChatStreamArgs,
     onEvent: (event: ChatStreamEvent) => void,

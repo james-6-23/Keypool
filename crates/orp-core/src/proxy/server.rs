@@ -21,6 +21,7 @@ use crate::keypool::{
     Prober, TaskProgressObserver,
 };
 use crate::provider::{all_routes, CustomPoolRegistry, RouteMethod, CUSTOM_POOL_ROUTE_PATTERNS};
+use crate::proxy::affinity::AffinityCache;
 use crate::proxy::keysource::{EnvKeySource, KeySource, SelectionQuery};
 use crate::proxy::observer::{KeyObserver, RequestObserver, TracingKeyObserver, TracingObserver};
 use crate::proxy::{retry, routing};
@@ -41,6 +42,8 @@ pub struct AppState {
     pub keys: Arc<dyn KeySource>,
     pub observer: Arc<dyn RequestObserver>,
     pub http: reqwest::Client,
+    /// Session affinity bindings (conversation → key), in memory only.
+    pub affinity: Arc<AffinityCache>,
 }
 
 impl AppState {
@@ -105,6 +108,7 @@ impl AppState {
             keys,
             observer,
             http,
+            affinity: Arc::new(AffinityCache::default()),
         })
     }
 }

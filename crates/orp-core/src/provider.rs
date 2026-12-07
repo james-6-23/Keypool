@@ -18,6 +18,8 @@ use crate::{Config, Result};
 pub enum AuthScheme {
     Bearer,
     XApiKey,
+    /// Google Gemini native API: `x-goog-api-key: <key>`.
+    GoogApiKey,
 }
 
 impl From<CustomPoolAuthScheme> for AuthScheme {
@@ -34,6 +36,8 @@ impl From<CustomPoolAuthScheme> for AuthScheme {
 pub enum ErrorDialect {
     OpenAi,
     Anthropic,
+    /// Google API error envelope (`{"error":{"code","message","status"}}`).
+    Google,
 }
 
 /// Wire format spoken by a route — used by Phase 10 usage extraction to parse
@@ -44,6 +48,9 @@ pub enum ApiFormat {
     Responses,
     Messages,
     Models,
+    /// Google Gemini native API (`/v1beta/models...`). Usage is read from
+    /// `usageMetadata` when present (generateContent / streamGenerateContent).
+    GeminiNative,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +76,62 @@ pub const CUSTOM_POOL_ROUTE_PATTERNS: &[(&str, RouteMethod)] = &[
     ("/p/{slug}/v1/responses", RouteMethod::Post),
     ("/p/{slug}/v1/messages", RouteMethod::Post),
     ("/p/{slug}/v1/models", RouteMethod::Get),
+    ("/p/{slug}/v1beta/{*rest}", RouteMethod::Get),
+    ("/p/{slug}/v1beta/{*rest}", RouteMethod::Post),
 ];
+
+/// Upstream path segment for the Gemini native API.
+const GEMINI_NATIVE_VERSION: &str = "v1beta";
+
+/// Default OpenAI-compatible prefix for Gemini native pools when the pool
+/// does not override `openai_path_prefix`.
+const GEMINI_OPENAI_COMPAT_PREFIX: &str = "/v1beta/openai";
+
+/// Extract and validate the Gemini native tail (`models/...`) from a local
+/// custom pool path tail such as `v1beta/models/gemini-2.5-flash:generateContent`.
+///
+/// Only the `models` collection is proxied (list/get/generate/stream/count/
+/// embed). Dot segments, empty segments, backslashes, and percent-escapes are
+/// rejected so a client can never steer the pooled credential to another
+/// upstream path.
+pub fn gemini_native_tail(tail: &str) -> Option<&str> {
+    let rest = tail
+        .strip_prefix(GEMINI_NATIVE_VERSION)?
+        .strip_prefix('/')?;
+    if rest != "models" && !rest.starts_with("models/") {
+        return None;
+    }
+    if rest.contains(['\\', '%']) {
+        return None;
+    }
+    if rest
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Model id embedded in a Gemini native path, e.g.
+/// `/p/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent` →
+/// `gemini-2.5-flash`.
+pub fn gemini_model_from_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/p/")?;
+    let (_, tail) = rest.split_once('/')?;
+    let native = gemini_native_tail(tail)?;
+    let model = native.strip_prefix("models/")?;
+    let model = model.split('/').next()?;
+    let model = model.split_once(':').map_or(model, |(m, _)| m);
+    (!model.is_empty()).then(|| model.to_string())
+}
+
+/// Whether a Gemini native path is a streaming call (`:streamGenerateContent`).
+/// Without `alt=sse` Gemini streams a chunked JSON array, so the proxy must
+/// relay it incrementally even though it is not `text/event-stream`.
+pub fn is_gemini_stream_path(path: &str) -> bool {
+    path.contains("/v1beta/models/") && path.ends_with(":streamGenerateContent")
+}
 
 /// One locally exposed built-in proxy route and its exact upstream mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +315,7 @@ pub fn parse_custom_pool_path(path: &str) -> Option<(&str, ApiFormat)> {
         "v1/responses" => ApiFormat::Responses,
         "v1/messages" => ApiFormat::Messages,
         "v1/models" => ApiFormat::Models,
+        other if gemini_native_tail(other).is_some() => ApiFormat::GeminiNative,
         _ => return None,
     };
     Some((slug, format))
@@ -262,10 +325,12 @@ pub fn error_dialect_for_path(path: &str) -> ErrorDialect {
     if let Some(route) = route_by_client_path(path) {
         return route.error_dialect;
     }
-    if let Some((_, ApiFormat::Messages)) = parse_custom_pool_path(path) {
-        return ErrorDialect::Anthropic;
+    match parse_custom_pool_path(path) {
+        Some((_, ApiFormat::Messages)) => ErrorDialect::Anthropic,
+        Some((_, ApiFormat::GeminiNative)) => ErrorDialect::Google,
+        _ if path.starts_with("/p/") && path.contains("/v1beta/") => ErrorDialect::Google,
+        _ => ErrorDialect::OpenAi,
     }
-    ErrorDialect::OpenAi
 }
 
 /// Client route paths belonging to a given provider — used by SQL filters in
@@ -287,6 +352,16 @@ pub fn provider_client_paths(provider: &KeyProvider) -> Vec<String> {
             format!("/p/{slug}/v1/messages"),
             format!("/p/{slug}/v1/models"),
         ],
+    }
+}
+
+/// Endpoint prefix for dynamic (path-parameterized) routes of a provider,
+/// matched with SQL `LIKE '<prefix>%'` alongside [`provider_client_paths`].
+/// Only custom pools have one: the Gemini native `/p/<slug>/v1beta/` tree.
+pub fn provider_client_path_prefix(provider: &KeyProvider) -> Option<String> {
+    match provider {
+        KeyProvider::Custom(slug) => Some(format!("/p/{slug}/{GEMINI_NATIVE_VERSION}/")),
+        KeyProvider::OpenRouter | KeyProvider::DeepSeek => None,
     }
 }
 
@@ -351,7 +426,8 @@ impl CustomPool {
             .unwrap_or(match self.protocol_preset {
                 CustomPoolProtocolPreset::AnthropicCompatible => AuthScheme::XApiKey,
                 CustomPoolProtocolPreset::OpenAiCompatible
-                | CustomPoolProtocolPreset::DualRelay => AuthScheme::Bearer,
+                | CustomPoolProtocolPreset::DualRelay
+                | CustomPoolProtocolPreset::GeminiNative => AuthScheme::Bearer,
             })
     }
 
@@ -369,7 +445,10 @@ impl CustomPool {
     /// `base_url` already ends in `/v1`. An explicit `Some("/")` suppresses `/v1`.
     pub fn openai_endpoint_url(&self, suffix: &str) -> String {
         let base = self.base_url.trim_end_matches('/');
-        match self.openai_path_prefix.as_deref() {
+        let prefix = self.openai_path_prefix.as_deref().or((self.protocol_preset
+            == CustomPoolProtocolPreset::GeminiNative)
+            .then_some(GEMINI_OPENAI_COMPAT_PREFIX));
+        match prefix {
             Some("/") => format!("{base}{suffix}"),
             Some(prefix) => format!("{base}{}{suffix}", prefix.trim_end_matches('/')),
             None => {
@@ -397,13 +476,43 @@ impl CustomPool {
         }
     }
 
+    /// Root of the Gemini native API (`{base}/v1beta`). Avoids doubling the
+    /// version when `base_url` already ends in `/v1beta`.
+    pub fn gemini_native_root(&self) -> String {
+        let base = self.base_url.trim_end_matches('/');
+        if base.ends_with("/v1beta") {
+            base.to_string()
+        } else {
+            format!("{base}/{GEMINI_NATIVE_VERSION}")
+        }
+    }
+
+    /// Full Gemini native upstream URL for a validated tail (`models/...`).
+    pub fn gemini_native_url(&self, native_tail: &str) -> String {
+        format!("{}/{native_tail}", self.gemini_native_root())
+    }
+
     /// Resolve a requested local endpoint format against this pool's protocol
     /// preset and overrides. Returns `None` if the preset does not enable this
     /// endpoint (caller must emit `404 notRouted`).
+    ///
+    /// For [`ApiFormat::GeminiNative`] the returned `upstream_url` is the
+    /// native API root (`{base}/v1beta`); callers append the validated
+    /// `models/...` tail via [`CustomPool::gemini_native_url`].
     pub fn resolve_endpoint(&self, format: ApiFormat) -> Option<ResolvedCustomEndpoint> {
         match (self.protocol_preset, format) {
+            (CustomPoolProtocolPreset::GeminiNative, ApiFormat::GeminiNative) => {
+                Some(ResolvedCustomEndpoint {
+                    upstream_url: self.gemini_native_root(),
+                    auth_scheme: AuthScheme::GoogApiKey,
+                    error_dialect: ErrorDialect::Google,
+                })
+            }
+            (_, ApiFormat::GeminiNative) => None,
             (
-                CustomPoolProtocolPreset::OpenAiCompatible | CustomPoolProtocolPreset::DualRelay,
+                CustomPoolProtocolPreset::OpenAiCompatible
+                | CustomPoolProtocolPreset::DualRelay
+                | CustomPoolProtocolPreset::GeminiNative,
                 ApiFormat::ChatCompletions,
             ) => Some(ResolvedCustomEndpoint {
                 upstream_url: self.openai_endpoint_url("/chat/completions"),
@@ -439,7 +548,11 @@ impl CustomPool {
                 CustomPoolProtocolPreset::AnthropicCompatible,
                 ApiFormat::ChatCompletions | ApiFormat::Responses,
             )
-            | (CustomPoolProtocolPreset::OpenAiCompatible, ApiFormat::Messages) => None,
+            | (CustomPoolProtocolPreset::OpenAiCompatible, ApiFormat::Messages)
+            | (
+                CustomPoolProtocolPreset::GeminiNative,
+                ApiFormat::Responses | ApiFormat::Messages,
+            ) => None,
         }
     }
 }
@@ -607,5 +720,91 @@ mod tests {
                 .auth_scheme,
             AuthScheme::XApiKey
         );
+    }
+
+    #[test]
+    fn gemini_native_paths_parse_validate_and_resolve() {
+        assert_eq!(
+            parse_custom_pool_path("/p/gem/v1beta/models/gemini-2.5-pro:streamGenerateContent"),
+            Some(("gem", ApiFormat::GeminiNative))
+        );
+        assert_eq!(
+            parse_custom_pool_path("/p/gem/v1beta/models"),
+            Some(("gem", ApiFormat::GeminiNative))
+        );
+        for bad in [
+            "/p/gem/v1beta/files",
+            "/p/gem/v1beta/",
+            "/p/gem/v1beta/models/../files",
+            "/p/gem/v1beta/models//x",
+            "/p/gem/v1beta/models/a%2fb",
+            "/p/gem/v1beta/modelsX",
+        ] {
+            assert_eq!(parse_custom_pool_path(bad), None, "{bad}");
+        }
+        assert_eq!(
+            error_dialect_for_path("/p/gem/v1beta/models/x:generateContent"),
+            ErrorDialect::Google
+        );
+        assert_eq!(
+            gemini_model_from_path("/p/gem/v1beta/models/gemini-2.5-flash:countTokens").as_deref(),
+            Some("gemini-2.5-flash")
+        );
+        assert_eq!(gemini_model_from_path("/p/gem/v1beta/models"), None);
+        assert!(is_gemini_stream_path(
+            "/p/gem/v1beta/models/gemini-2.5-flash:streamGenerateContent"
+        ));
+        assert!(!is_gemini_stream_path(
+            "/p/gem/v1beta/models/gemini-2.5-flash:generateContent"
+        ));
+
+        let gem = sample_pool(
+            "https://generativelanguage.googleapis.com/",
+            CustomPoolProtocolPreset::GeminiNative,
+        );
+        let native = gem.resolve_endpoint(ApiFormat::GeminiNative).unwrap();
+        assert_eq!(native.auth_scheme, AuthScheme::GoogApiKey);
+        assert_eq!(native.error_dialect, ErrorDialect::Google);
+        assert_eq!(
+            gem.gemini_native_url("models/gemini-2.5-flash:generateContent"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        );
+        // OpenAI-compatible endpoints default to Gemini's `/v1beta/openai`.
+        let chat = gem.resolve_endpoint(ApiFormat::ChatCompletions).unwrap();
+        assert_eq!(
+            chat.upstream_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(chat.auth_scheme, AuthScheme::Bearer);
+        assert_eq!(
+            gem.resolve_endpoint(ApiFormat::Models)
+                .unwrap()
+                .upstream_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+        assert!(gem.resolve_endpoint(ApiFormat::Messages).is_none());
+        assert!(gem.resolve_endpoint(ApiFormat::Responses).is_none());
+
+        // A base URL that already ends in /v1beta is not doubled.
+        let versioned = sample_pool(
+            "https://relay.example.com/v1beta",
+            CustomPoolProtocolPreset::GeminiNative,
+        );
+        assert_eq!(
+            versioned.gemini_native_url("models"),
+            "https://relay.example.com/v1beta/models"
+        );
+
+        // Non-Gemini pools never serve native routes.
+        let dual = sample_pool(
+            "https://relay.example.com",
+            CustomPoolProtocolPreset::DualRelay,
+        );
+        assert!(dual.resolve_endpoint(ApiFormat::GeminiNative).is_none());
+        assert_eq!(
+            provider_client_path_prefix(&KeyProvider::Custom("gem".into())).as_deref(),
+            Some("/p/gem/v1beta/")
+        );
+        assert_eq!(provider_client_path_prefix(&KeyProvider::OpenRouter), None);
     }
 }

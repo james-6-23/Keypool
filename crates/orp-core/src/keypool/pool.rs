@@ -28,6 +28,16 @@ struct PoolEntry {
     /// Updated atomically on lease so concurrent requests rotate immediately
     /// without waiting for the upstream response to commit `last_used_at`.
     last_leased_at: Option<DateTime<Utc>>,
+    /// Model-scoped benches (`model → until`). In-memory only.
+    model_cooldowns: HashMap<String, DateTime<Utc>>,
+}
+
+impl PoolEntry {
+    fn model_benched(&self, model: Option<&str>, now: DateTime<Utc>) -> bool {
+        model
+            .and_then(|m| self.model_cooldowns.get(m))
+            .is_some_and(|until| *until > now)
+    }
 }
 
 #[derive(Default)]
@@ -51,6 +61,7 @@ impl PoolState {
                     secret: rec.secret,
                     rowid: rec.rowid,
                     last_leased_at,
+                    model_cooldowns: HashMap::new(),
                 },
             );
         }
@@ -110,6 +121,7 @@ impl PoolState {
         &self,
         exclude: &[String],
         query: &SelectionQuery,
+        model: Option<&str>,
         now: DateTime<Utc>,
     ) -> Option<String> {
         let mut best: Option<&PoolEntry> = None;
@@ -120,7 +132,7 @@ impl PoolState {
             let Some(entry) = self.entries.get(id) else {
                 continue;
             };
-            if !Self::is_eligible(entry, query, now) {
+            if !Self::is_eligible(entry, query, now) || entry.model_benched(model, now) {
                 continue;
             }
             match best {
@@ -188,6 +200,9 @@ impl InMemoryKeyPool {
             .collect();
         let mut next = PoolState::from_records(records);
         for (id, entry) in &mut next.entries {
+            if let Some(prev) = guard.entries.get(id) {
+                entry.model_cooldowns = prev.model_cooldowns.clone();
+            }
             if let Some(prev_lease) = previous_leases.get(id).copied().flatten() {
                 entry.last_leased_at = match entry.last_leased_at {
                     Some(db_ts) => Some(db_ts.max(prev_lease)),
@@ -287,9 +302,20 @@ impl KeySource for InMemoryKeyPool {
     }
 
     fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
+        self.next_for_model(exclude, query, None)
+    }
+
+    fn next_for_model(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        model: Option<&str>,
+    ) -> Option<KeyLease> {
         let now = Utc::now();
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let chosen_id = guard.pick_best_id(exclude, &query, now)?;
+        let chosen_id = guard
+            .pick_best_id(exclude, &query, model, now)
+            .or_else(|| model.and_then(|_| guard.pick_best_id(exclude, &query, None, now)))?;
         let entry = guard.entries.get_mut(&chosen_id)?;
         // Advance in-memory lease timestamp atomically so concurrent requests
         // immediately fan out across the pool instead of piling onto one key.
@@ -303,7 +329,68 @@ impl KeySource for InMemoryKeyPool {
     fn has_usable_key(&self, query: SelectionQuery) -> bool {
         let now = Utc::now();
         let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-        guard.pick_best_id(&[], &query, now).is_some()
+        guard.pick_best_id(&[], &query, None, now).is_some()
+    }
+
+    fn next_preferring(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        model: Option<&str>,
+        preferred: &str,
+    ) -> Option<KeyLease> {
+        if exclude.iter().any(|e| e == preferred) {
+            return None;
+        }
+        let now = Utc::now();
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entries.get_mut(preferred)?;
+        if !PoolState::is_eligible(entry, &query, now) || entry.model_benched(model, now) {
+            return None;
+        }
+        entry.last_leased_at = Some(now);
+        Some(KeyLease {
+            id: Some(entry.key.id.clone()),
+            secret: entry.secret.clone(),
+        })
+    }
+
+    fn cool_model(&self, lease: &KeyLease, model: &str, duration: std::time::Duration) {
+        let Some(id) = &lease.id else { return };
+        let model = model.trim();
+        if model.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let until = now + chrono::Duration::from_std(duration).unwrap_or_default();
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.entries.get_mut(id) {
+            entry.model_cooldowns.retain(|_, at| *at > now);
+            let slot = entry
+                .model_cooldowns
+                .entry(model.to_string())
+                .or_insert(until);
+            if *slot < until {
+                *slot = until;
+            }
+        }
+    }
+
+    fn model_succeeded(&self, lease: &KeyLease, model: &str) {
+        let Some(id) = &lease.id else { return };
+        let benched = {
+            let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .entries
+                .get(id)
+                .is_some_and(|e| e.model_cooldowns.contains_key(model.trim()))
+        };
+        if benched {
+            let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.entries.get_mut(id) {
+                entry.model_cooldowns.remove(model.trim());
+            }
+        }
     }
 
     fn report(&self, lease: &KeyLease, action: KeyAction) {

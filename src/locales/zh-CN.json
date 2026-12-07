@@ -436,7 +436,8 @@
       "deepSeekNoSuffix": "请填写 DeepSeek 根地址，不要带 /v1 或 /anthropic",
       "proxyApiKey": "留空表示免鉴权，或填写 8–128 位安全字符",
       "claudeProbeModel": "必须是有效的 anthropic/claude-* 模型 ID",
-      "openrouterProbeModel": "留空可关闭，或填写合法的 vendor/model 格式（如 openai/gpt-4o-mini 或带 :free 后缀）"
+      "openrouterProbeModel": "留空可关闭，或填写合法的 vendor/model 格式（如 openai/gpt-4o-mini 或带 :free 后缀）",
+      "authFailureThreshold": "阈值需在 1 到 10 之间"
     },
     "bar": {
       "unsaved": "有未保存的更改",
@@ -469,7 +470,7 @@
       },
       "cooldowns": {
         "title": "故障冷却时间",
-        "desc": "上游限流或报错后暂时隔离问题 Key，避免反复命中"
+        "desc": "Key 被限流后的隔离时长，以及复检失败后的退避节奏"
       },
       "poolSweep": {
         "title": "密钥池自动巡检与并发",
@@ -494,6 +495,10 @@
       "shortcuts": {
         "title": "常用快捷键速查",
         "desc": "全局与页面内高频键盘快捷键一览"
+      },
+      "keyHealth": {
+        "title": "会话亲和与 Key 健康",
+        "desc": "让同一会话复用同一个 Key 以命中上游提示缓存，并控制认证失败多少次才判定 Key 失效"
       }
     },
     "routingPresets": {
@@ -565,11 +570,11 @@
     },
     "cooldownRateLimit": {
       "label": "限流冷却时间（秒）",
-      "hint": "上游返回 HTTP 429 时的基础冷却时长，连续限流自动翻倍。"
+      "hint": "上游未给出重置时间（Retry-After 等响应头）时的 429 冷却时长；有则按上游时间冷却。"
     },
     "cooldownServerError": {
-      "label": "服务端错误冷却（秒）",
-      "hint": "上游返回 5xx 或超时时的冷却时长，通常比限流更短。"
+      "label": "探测退避基数（秒）",
+      "hint": "冷却 Key 复检失败时的退避起点，连续失败翻倍。5xx / 超时属于上游故障，不再冷却 Key。"
     },
     "probeInterval": {
       "label": "后台探活周期（秒）"
@@ -581,6 +586,14 @@
     "hideDockIcon": {
       "label": "关闭窗口后隐藏 Dock 图标",
       "help": "仅保留顶部菜单栏托盘入口。"
+    },
+    "sessionAffinity": {
+      "label": "会话亲和（提示缓存友好）",
+      "help": "同一会话的后续请求优先使用上次成功的 Key；该 Key 不可用时自动轮换。"
+    },
+    "authFailureThreshold": {
+      "label": "认证失败判死阈值",
+      "hint": "连续多少次 401 / 无效 Key 才标记为失效；之前仅短暂冷却并复检。设为 1 即首次 401 直接判死。"
     }
   },
   "dashboard": {
@@ -1695,13 +1708,9 @@
           "label": "Anthropic",
           "displayName": "Anthropic"
         },
-        "newapi": {
-          "label": "New API / One API",
-          "displayName": "New API"
-        },
-        "siliconflow": {
-          "label": "硅基流动",
-          "displayName": "硅基流动"
+        "gemini": {
+          "label": "Gemini",
+          "displayName": "Google Gemini"
         },
         "xai": {
           "label": "xAI / Grok",
@@ -1711,9 +1720,37 @@
           "label": "Groq",
           "displayName": "Groq"
         },
+        "nvidia": {
+          "label": "NVIDIA NIM",
+          "displayName": "NVIDIA NIM"
+        },
+        "cerebras": {
+          "label": "Cerebras",
+          "displayName": "Cerebras"
+        },
+        "minimax": {
+          "label": "MiniMax",
+          "displayName": "MiniMax"
+        },
+        "zhipu": {
+          "label": "智谱开放平台",
+          "displayName": "智谱开放平台"
+        },
+        "zai": {
+          "label": "Z.ai",
+          "displayName": "Z.ai"
+        },
+        "opencodeGo": {
+          "label": "OpenCode Go",
+          "displayName": "OpenCode Go"
+        },
         "ollama": {
           "label": "Ollama 本地",
           "displayName": "Ollama 本地"
+        },
+        "newapi": {
+          "label": "New API / One API",
+          "displayName": "New API"
         },
         "custom": {
           "label": "自定义"
@@ -1765,6 +1802,10 @@
       "dualRelay": {
         "title": "双协议中转（New API）",
         "desc": "同池同时支持 OpenAI 与 Claude Code"
+      },
+      "geminiNative": {
+        "title": "Gemini 原生",
+        "desc": "generateContent 原生接口 + OpenAI 兼容"
       }
     },
     "preview": {

@@ -36,10 +36,11 @@
 | POST | `/deepseek/v1/responses` | `https://api.deepseek.com/responses` | DeepSeek Responses 格式 |
 | POST | `/deepseek/v1/messages` | `https://api.deepseek.com/anthropic/v1/messages` | DeepSeek Anthropic 格式 / Claude Code |
 | GET  | `/deepseek/v1/models` | `https://api.deepseek.com/models` | DeepSeek 模型目录 |
-| POST | `/p/<slug>/v1/chat/completions` | `{pool.baseUrl}{openaiPrefix}/chat/completions`（仅 `openAiCompatible` / `dualRelay`） | 自定义池 OpenAI 格式 |
+| POST | `/p/<slug>/v1/chat/completions` | `{pool.baseUrl}{openaiPrefix}/chat/completions`（仅 `openAiCompatible` / `dualRelay` / `geminiNative`） | 自定义池 OpenAI 格式 |
 | POST | `/p/<slug>/v1/responses` | `{pool.baseUrl}{openaiPrefix}/responses`（仅 `openAiCompatible` / `dualRelay`） | 自定义池 OpenAI Responses 格式 |
 | POST | `/p/<slug>/v1/messages` | `{pool.baseUrl}{anthropicMessagesPath}`（仅 `anthropicCompatible` / `dualRelay`） | 自定义池 Anthropic / Claude Code |
-| GET  | `/p/<slug>/v1/models` | `{pool.baseUrl}{openaiPrefix}/models`（三种预设均启用） | 自定义池模型目录 |
+| GET  | `/p/<slug>/v1/models` | `{pool.baseUrl}{openaiPrefix}/models`（所有预设均启用） | 自定义池模型目录 |
+| GET / POST | `/p/<slug>/v1beta/models[/...]` | `{pool.baseUrl}/v1beta/models[/...]`（仅 `geminiNative`） | 自定义池 Gemini 原生（`generateContent` / `streamGenerateContent` / `countTokens` / `embedContent` / 模型目录） |
 | GET  | `/health` | — | 自检（含 `customPools` 摘要） |
 
 `/v1/*` 永远选择 `openRouter` 池，`/deepseek/v1/*` 永远选择 `deepSeek` 池，
@@ -59,6 +60,15 @@
 - 默认认证头映射：`openAiCompatible` 全路由默认 `Bearer`；`anthropicCompatible` 全路由默认 `x-api-key`；
   `dualRelay` 的 OpenAI 路由（`chat/completions` / `responses` / `models`）默认 `Bearer`，`/messages` 默认 `x-api-key`。
   均可通过 `openaiAuthScheme` / `anthropicAuthScheme` 覆写。
+- `geminiNative` 预设：
+  - 原生路由 `/p/<slug>/v1beta/models[/...]` 固定注入 `x-goog-api-key`，错误体使用 Google 方言
+    （`{"error":{"code","message","status"}}`）；仅放行 `models` 集合，拒绝 `.` / `..` / 空段 / `%` / `\`，
+    防止客户端把池中凭据引到上游其他路径。`baseUrl` 已以 `/v1beta` 结尾时不重复拼接。
+  - 同池同时提供 `/v1/chat/completions` 与 `/v1/models`：`openaiPathPrefix` 为 `null` 时默认
+    `/v1beta/openai`（Gemini 官方 OpenAI 兼容层），默认 `Bearer`；不提供 `/responses` 与 `/messages`。
+  - 模型名取自路径 `models/{model}:{action}`；用量取自 `usageMetadata`
+    （`promptTokenCount` → prompt，`candidatesTokenCount + thoughtsTokenCount` → completion）；
+    `:streamGenerateContent` 即使上游不是 `text/event-stream`（未带 `alt=sse` 时为分块 JSON 数组）也逐块透传。
 - 自定义池同样强制遵守代理密钥鉴权、浏览器 `Origin` / `Host` 门、禁止 3xx 重定向、零请求体改写，
   且绝不注入 OpenRouter 排行榜头（`HTTP-Referer` / `X-Title`），绝不触发 OpenRouter 专属 Claude `$5` 余额门槛。
 
@@ -80,7 +90,8 @@ SSE 以 `response.completed` / `response.incomplete` / `response.failed` 事件�
 ### 转发规则（所有模型路径共用一套逻辑）
 
 1. 若 `Settings.proxyApiKey` 非空，客户端必须通过以下任一形式携带完全相同的值：
-   `Authorization: Bearer ...`、`x-api-key: ...`、`api-key: ...`。缺失或不匹配返回
+   `Authorization: Bearer ...`、`x-api-key: ...`、`api-key: ...`、`x-goog-api-key: ...`
+   （Gemini 原生路由另接受查询参数 `?key=...`）。缺失或不匹配返回
    `401`，且不得读取请求体、选择池中 key 或请求上游。`/health` 始终免鉴权
 2. **浏览器来源门**：带 `Origin` 头的请求必须是 Keypool 自己的 WebView
    （`tauri://localhost` / `http(s)://tauri.localhost`）或 Vite 开发服务器
@@ -93,7 +104,8 @@ SSE 以 `response.completed` / `response.incomplete` / `response.failed` 事件�
    （`127.0.0.1` / `localhost` / `[::1]` / `*.localhost`，端口不限），否则同样
    `403 originBlocked`：这是 DNS rebinding 的兜底——攻击页把自己的域名解析到
    127.0.0.1 后请求是同源的、不带 `Origin`，但 `Host` 仍是攻击者域名。
-3. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`
+3. 验证后**剥离**客户端传来的所有鉴权头：`authorization`、`x-api-key`、`api-key`、`x-goog-api-key`；
+   Gemini 原生路由还会从查询串中剥离 `key=` 参数
 4. OpenRouter 路径和 DeepSeek OpenAI 路径注入
    `Authorization: Bearer {池中选出的 key}`；DeepSeek Anthropic 路径注入
    `x-api-key: {池中选出的 key}`
@@ -246,16 +258,54 @@ export ANTHROPIC_API_KEY=""
 
 ### 2.2 状态码 → 动作
 
-| 上游状态码 | 动作 | 冷却时长 | 可重试 |
+每次失败先判定**责任范围**（scope），再决定 key 动作与是否重试：
+
+| scope | 含义 | 对 key 的影响 | 重试 |
 |---|---|---|---|
-| `401` | key 无效/被撤销 → **dead** | 永久 | ✅ 换下一个 |
-| `402` | 余额不足（可能只是本次 `max_tokens` 超出余额）→ **cooling** | 30min | ✅ 换下一个 |
-| `429` | 限流 → **cooling** | 上游 `Retry-After`（秒数或 HTTP-date，钳制 1s..1h）；缺省 60s（可配） | ✅ 换下一个 |
-| `408` `500` `502` `503` `504` | 上游抖动 → **cooling** | 15s（可配） | ✅ 换下一个 |
-| `400` `403` `404` `413` `422` | 请求本身有问题 | **不影响 key** | ❌ 原样返回客户端 |
-| `2xx` | 成功 → 清空该 key 连续失败计数 | — | — |
-| 网络层超时/连接失败 | **cooling** | 15s | ✅ 换下一个 |
-| **其余一切未列出的状态码（3xx、501、505、507…）** | **不影响 key** | — | ❌ 原样返回客户端 |
+| `key` | key 本身的问题：无效、额度耗尽、被限流 | 按下表冷却/判死 | ✅ 换下一个 key |
+| `model` | 这个 key 暂时服务不了**这个模型**，其他 key 可能可以 | 仅对 (key, model) 冷却 10min（内存，不改 `status`） | ✅ 换下一个 key |
+| `upstream` | 上游整体故障，换哪个 key 都一样 | **不影响 key** | ✅ 但整个请求最多 2 次尝试 |
+| `request` | 请求本身有问题 | **不影响 key** | ❌ 原样返回客户端 |
+
+| 上游状态码 | scope | 动作 | 冷却时长 | 可重试 |
+|---|---|---|---|---|
+| `401` | key | 认证失败 → **strike**（见下） | 未达阈值：60s；达到阈值：**dead** 永久 | ✅ |
+| `402` | key | 余额不足（可能只是本次 `max_tokens` 超出余额）→ **cooling** | 30min | ✅ |
+| `429` | key | 限流 → **cooling** | 上游给出的重置时间（见下，钳制 1s..1h）；缺省 `cooldownRateLimitSecs`（默认 60s） | ✅ |
+| `408` `500` `502` `503` `504` `529` | upstream | 上游抖动，**不影响 key** | — | ✅ 最多 2 次 |
+| `400` `403` `404` `413` `422` | request | 请求本身有问题，**不影响 key** | — | ❌ 原样返回 |
+| `2xx` | — | 成功 → 清空该 key 连续失败与认证失败计数 | — | — |
+| 网络层超时/连接失败 | upstream | **不影响 key** | — | ✅ 最多 2 次 |
+| **其余一切未列出的状态码（3xx、501、505、507…）** | request | **不影响 key** | — | ❌ 原样返回 |
+
+**错误体分类。** 4xx/5xx 响应在决定动作前会先窥探错误体（≤32KB、≤3s，读到的字节原样
+透传给客户端，不丢失），按关键字修正上表：
+
+- 无效 key（Gemini `400 API key not valid`、`API_KEY_INVALID`、`invalid_api_key`、
+  中转的「无效的令牌」、`403 … has been suspended` 等）→ 按 `401` 处理（strike）；
+- 额度耗尽（`insufficient_quota`、「额度不足」等，优先于通用限流文案）→ 按 `402` 处理；
+- 限流文案（`RESOURCE_EXHAUSTED`、`rate limit` 等）→ 按 `429` 处理；
+- 模型不可用：4xx → `model` scope；5xx（如 New API「无可用渠道」）→ `upstream` scope。
+
+**限流重置时间**按以下顺序取第一个可用值：`Retry-After`（秒数或 HTTP-date）→
+`anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-reset`（RFC 3339）→
+`x-ratelimit-reset[-requests|-tokens]`（秒数 / Go duration 如 `6m0s` / 时间戳）→ Gemini 错误体的
+`retryDelay`。同一族有多个维度时，优先 `remaining == 0` 的那个维度。
+
+**认证失败阈值（`authFailureThreshold`，默认 2，范围 1..10）。** `401`（或错误体判定为无效
+key）是一次 strike：若这是该 key **连续第 N 次认证失败**（N = 阈值）则判 **dead**，否则只冷却
+60s，到期由 §2.3 探活复检。认证失败计数独立于 `consecutiveFailures`（429/5xx 不计入），任何一次
+成功清零。阈值设为 1 即恢复「首次 401 直接判死」。
+
+**模型级冷却。** `model` scope 的失败只让 (key, model) 组合在内存中冷却 10min，选 key 时跳过；
+若某模型下所有 key 都在模型冷却中，则退回正常选择（不让请求因此直接失败）。重启即清空。
+
+**会话亲和（`sessionAffinity`，默认开启）。** 上游提示缓存按 key 背后的账号隔离，纯 LRU 轮转
+会让同一会话每轮都换 key、几乎命不中缓存。代理按以下优先级识别会话：`prompt_cache_key` →
+`metadata.user_id`（Claude Code 每个会话唯一）→ 系统提示 + 第一条非 system 消息的哈希。
+同一 (池, 会话) 首次尝试优先使用上次成功的 key；该 key 冷却/失效/被排除/模型冷却中时退回
+正常轮转，成功后绑定迁移到新 key。绑定只在内存中保留 10min（无成功请求刷新即过期），最多 4096
+条，只存 64 位带种子哈希，不存 prompt 内容。Responses `previous_response_id` 暂不参与识别。
 
 > **`403` 曾经被归在 `401` 那一行，那是个会烧掉整个 key 池的 bug。**
 > OpenRouter 的 `403` 是**内容审核/策略拒绝**，属于**请求**的性质，不是 key 的性质。
@@ -284,8 +334,15 @@ export ANTHROPIC_API_KEY=""
 `cooling` 的 key 到期后由后台任务（`tokio::time::interval`，默认 60s 一轮）发一个
 最小请求探活：OpenRouter 请求 `{upstreamBase}/v1/credits`（`/v1/models` 是公开目录，
 不校验 key，用它探活会把已吊销的 key 放回池），DeepSeek 请求
-`{deepseekUpstreamBase}/models`。成功 → `active`，失败 → 重新进入 `cooling` 且时长
-翻倍（上限 30min）。
+`{deepseekUpstreamBase}/models`。成功 → `active`；失败按结果分三类：
+
+- **认证失败**（`401`，或错误体判定为无效 key）→ 计一次 strike（§2.2 `authFailureThreshold`），
+  达到阈值判 **dead**，否则同「被拒绝」；
+- **无结论**（网络不可达、超时、`408`/`429`/`5xx`、池配置缺失）→ 说明不了 key 的好坏：重新
+  `cooling`，按**当前**退避档位，不增加 `consecutiveFailures`、不翻倍——上游宕机不能把整池
+  key 的退避一路推高；
+- **被拒绝**（其他非 2xx）→ 重新进入 `cooling` 且时长翻倍（起点 `cooldownServerErrorSecs`，
+  上限 30min）。
 `dead` 的 key **不自动探活**，只能用户手动点「重新检测」。
 
 余额刷新同样按 Provider 隔离。后台每轮只刷新**可能变化**的 active key：从未尝试过、
@@ -358,7 +415,8 @@ export type KeyProvider = 'openRouter' | 'deepSeek' | `custom:${string}`;
 export type CustomPoolProtocolPreset =
   | 'openAiCompatible'
   | 'anthropicCompatible'
-  | 'dualRelay';
+  | 'dualRelay'
+  | 'geminiNative';
 
 export type CustomPoolAuthScheme = 'bearer' | 'xApiKey';
 
@@ -513,13 +571,17 @@ export interface Settings {
   retryMax: number;              // 默认 3 —— 总尝试次数，不是额外重试次数
   retryBudgetSecs: number;       // 默认 20 —— 重试的墙上时钟上限
   cooldownRateLimitSecs: number; // 默认 60
-  cooldownServerErrorSecs: number; // 默认 15
+  cooldownServerErrorSecs: number; // 默认 15 —— §2.3 探活失败退避起点（5xx 不再冷却 key）
   probeIntervalSecs: number;     // 默认 60；冷却探活 + active key 额度定时刷新
   /**
    * 外部检查的并发数：Provider 余额探测及 OpenRouter Claude 可用性检测。
    * 默认 10；与存活探活无关——存活探活仍串行。
    */
   creditsConcurrency: number;
+  /** §2.2 会话亲和：同一会话优先复用上次成功的 key。默认 true。 */
+  sessionAffinity: boolean;
+  /** §2.2 连续认证失败多少次判 dead，1..10，默认 2。 */
+  authFailureThreshold: number;
   /** Claude 最小请求使用的模型 ID，默认 `anthropic/claude-haiku-4.5`。 */
   claudeProbeModel: string;
   autostartServer: boolean;      // app 启动时自动起代理，默认 false

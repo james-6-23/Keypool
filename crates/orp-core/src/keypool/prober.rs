@@ -143,6 +143,7 @@ fn apply_auth_header(
     match scheme {
         AuthScheme::Bearer => rb.header("authorization", format!("Bearer {secret}")),
         AuthScheme::XApiKey => rb.header("x-api-key", secret),
+        AuthScheme::GoogApiKey => rb.header("x-goog-api-key", secret),
     }
 }
 
@@ -210,7 +211,7 @@ impl Prober {
         secret: &str,
         provider: &KeyProvider,
         automatic: bool,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), ProbeFailure> {
         let cfg = self.current_config();
         if let Some(spec) = provider_spec(provider) {
             let base = spec.upstream_base(&cfg);
@@ -222,21 +223,20 @@ impl Prober {
             )
             .send()
             .await
-            .map_err(|e| format!("could not reach the upstream: {e}"))?;
-
-            return if resp.status().is_success() {
-                Ok(())
-            } else {
-                Err(format!("probe returned {}", resp.status().as_u16()))
-            };
+            .map_err(ProbeFailure::transport)?;
+            return liveness_verdict(resp).await;
         }
 
         let KeyProvider::Custom(slug) = provider else {
-            return Err(format!("unknown provider {provider}"));
+            return Err(ProbeFailure::Inconclusive(format!(
+                "unknown provider {provider}"
+            )));
         };
         let pools = self.current_custom_pools();
         let Some(pool) = pools.get(slug).cloned() else {
-            return Err(format!("custom pool `{slug}` not found"));
+            return Err(ProbeFailure::Inconclusive(format!(
+                "custom pool `{slug}` not found"
+            )));
         };
 
         match pool.liveness_mode {
@@ -246,7 +246,9 @@ impl Prober {
             }
             CustomPoolLivenessMode::TrafficOnly | CustomPoolLivenessMode::ModelsEndpoint => {
                 let Some(endpoint) = pool.resolve_endpoint(ApiFormat::Models) else {
-                    return Err("models endpoint is unavailable for this pool".into());
+                    return Err(ProbeFailure::Inconclusive(
+                        "models endpoint is unavailable for this pool".into(),
+                    ));
                 };
                 let mut req = self
                     .http
@@ -258,12 +260,8 @@ impl Prober {
                 let resp = apply_auth_header(req, endpoint.auth_scheme, secret)
                     .send()
                     .await
-                    .map_err(|e| format!("could not reach the upstream: {e}"))?;
-                if resp.status().is_success() {
-                    Ok(())
-                } else {
-                    Err(format!("probe returned {}", resp.status().as_u16()))
-                }
+                    .map_err(ProbeFailure::transport)?;
+                liveness_verdict(resp).await
             }
             CustomPoolLivenessMode::OneTokenModel => {
                 let model = pool
@@ -271,8 +269,15 @@ impl Prober {
                     .as_deref()
                     .map(str::trim)
                     .filter(|m| !m.is_empty())
-                    .ok_or_else(|| "livenessModel is not configured".to_string())?;
-                Self::check_custom_one_token(&self.http, &pool, secret, model).await
+                    .ok_or_else(|| {
+                        ProbeFailure::Inconclusive("livenessModel is not configured".to_string())
+                    })?;
+                Self::check_custom_one_token(&self.http, &pool, secret, model)
+                    .await
+                    .map_err(|(status, body, message)| match status {
+                        Some(status) => ProbeFailure::from_status(status, body.as_bytes(), message),
+                        None => ProbeFailure::Inconclusive(message),
+                    })
             }
         }
     }
@@ -282,7 +287,7 @@ impl Prober {
         pool: &CustomPool,
         secret: &str,
         model: &str,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), OneTokenFailure> {
         if pool.protocol_preset == CustomPoolProtocolPreset::AnthropicCompatible {
             let url = pool.anthropic_messages_url();
             let resp = apply_auth_header(
@@ -301,7 +306,13 @@ impl Prober {
             }))
             .send()
             .await
-            .map_err(|e| format!("could not reach the upstream: {e}"))?;
+            .map_err(|e| {
+                (
+                    None,
+                    String::new(),
+                    format!("could not reach the upstream: {e}"),
+                )
+            })?;
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
             if status.is_success() {
@@ -310,7 +321,11 @@ impl Prober {
             let detail = concise_error(&body)
                 .or_else(|| status.canonical_reason().map(str::to_string))
                 .unwrap_or_else(|| "upstream rejected the probe".to_string());
-            return Err(format!("HTTP {}: {detail}", status.as_u16()));
+            return Err((
+                Some(status),
+                body,
+                format!("HTTP {}: {detail}", status.as_u16()),
+            ));
         }
 
         let url = pool.openai_endpoint_url("/chat/completions");
@@ -337,18 +352,26 @@ impl Prober {
             .send()
         };
 
-        let resp = send_chat(false)
-            .await
-            .map_err(|e| format!("could not reach the upstream: {e}"))?;
+        let resp = send_chat(false).await.map_err(|e| {
+            (
+                None,
+                String::new(),
+                format!("could not reach the upstream: {e}"),
+            )
+        })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if status.is_success() {
             return Ok(());
         }
         if status.as_u16() == 400 && body.to_ascii_lowercase().contains("max_completion_tokens") {
-            let retry = send_chat(true)
-                .await
-                .map_err(|e| format!("could not reach the upstream: {e}"))?;
+            let retry = send_chat(true).await.map_err(|e| {
+                (
+                    None,
+                    String::new(),
+                    format!("could not reach the upstream: {e}"),
+                )
+            })?;
             let retry_status = retry.status();
             let retry_body = retry.text().await.unwrap_or_default();
             if retry_status.is_success() {
@@ -357,12 +380,20 @@ impl Prober {
             let detail = concise_error(&retry_body)
                 .or_else(|| retry_status.canonical_reason().map(str::to_string))
                 .unwrap_or_else(|| "upstream rejected the probe".to_string());
-            return Err(format!("HTTP {}: {detail}", retry_status.as_u16()));
+            return Err((
+                Some(retry_status),
+                retry_body,
+                format!("HTTP {}: {detail}", retry_status.as_u16()),
+            ));
         }
         let detail = concise_error(&body)
             .or_else(|| status.canonical_reason().map(str::to_string))
             .unwrap_or_else(|| "upstream rejected the probe".to_string());
-        Err(format!("HTTP {}: {detail}", status.as_u16()))
+        Err((
+            Some(status),
+            body,
+            format!("HTTP {}: {detail}", status.as_u16()),
+        ))
     }
 
     async fn fetch_credits(
@@ -789,7 +820,15 @@ impl Prober {
             // must not overrule state that changed while it was probing.
             Ok(()) if automatic => self.store.mark_probe_success_if_still_due(id)?,
             Ok(()) => self.store.mark_probe_success(id)?,
-            Err(e) => self.store.mark_probe_failure(id, base, &e)?,
+            Err(ProbeFailure::Auth(e)) => {
+                let threshold = self.current_config().auth_failure_threshold;
+                self.store
+                    .mark_probe_auth_failure(id, base, threshold, &e)?
+            }
+            Err(ProbeFailure::Inconclusive(e)) => {
+                self.store.mark_probe_inconclusive(id, base, &e)?
+            }
+            Err(ProbeFailure::Rejected(e)) => self.store.mark_probe_failure(id, base, &e)?,
         };
         self.publish_key(&updated);
         Ok(updated)
@@ -1421,4 +1460,52 @@ fn parse_provider_credits(
         )
         .into()),
     }
+}
+
+/// `(status, body, message)` from a failed one-token probe; `status` is `None`
+/// when no response arrived.
+type OneTokenFailure = (Option<reqwest::StatusCode>, String, String);
+
+/// How a liveness probe failed, which decides what it does to the key (§2.3).
+#[derive(Debug)]
+enum ProbeFailure {
+    /// The upstream says the credential is invalid: a strike towards
+    /// [`Config::auth_failure_threshold`].
+    Auth(String),
+    /// No verdict on the key — unreachable upstream, timeout, 408/429/5xx, or
+    /// a pool misconfiguration. Re-cool without escalating the backoff.
+    Inconclusive(String),
+    /// Any other rejection: re-cool with the backoff doubled.
+    Rejected(String),
+}
+
+impl ProbeFailure {
+    fn transport(e: reqwest::Error) -> Self {
+        Self::Inconclusive(format!("could not reach the upstream: {e}"))
+    }
+
+    fn from_status(status: reqwest::StatusCode, body: &[u8], message: String) -> Self {
+        let code = status.as_u16();
+        if code == 401 || crate::proxy::policy::body_names_invalid_key(body) {
+            Self::Auth(message)
+        } else if code == 408 || code == 429 || status.is_server_error() {
+            Self::Inconclusive(message)
+        } else {
+            Self::Rejected(message)
+        }
+    }
+}
+
+/// Verdict of a `GET` liveness probe.
+async fn liveness_verdict(resp: reqwest::Response) -> std::result::Result<(), ProbeFailure> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = resp.bytes().await.unwrap_or_default();
+    Err(ProbeFailure::from_status(
+        status,
+        &body,
+        format!("probe returned {}", status.as_u16()),
+    ))
 }

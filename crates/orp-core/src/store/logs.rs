@@ -3,12 +3,26 @@
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Row};
 
 use super::{decode_ts, encode_ts, Store};
-use crate::provider::provider_client_paths;
+use crate::provider::{provider_client_path_prefix, provider_client_paths};
 use crate::types::{
     ErrorKind, ErrorKindFilter, KeyProvider, RequestLog, RequestOrigin, UsageBucket, UsageByKey,
     UsageByModel, UsageSummary,
 };
 use crate::{Error, Result};
+
+/// `LIKE` pattern matching every endpoint that starts with `prefix`, with
+/// `%`, `_`, and the escape character itself escaped (`ESCAPE '\\'`).
+fn like_prefix_pattern(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 1);
+    for ch in prefix.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
 
 /// Opaque page cursor over `(ts, id)`.
 ///
@@ -307,7 +321,15 @@ impl Store {
                     format!("?{pos}")
                 })
                 .collect();
-            filters.push(format!("endpoint IN ({})", placeholders.join(", ")));
+            let mut clause = format!("endpoint IN ({})", placeholders.join(", "));
+            if let Some(prefix) = provider_client_path_prefix(provider) {
+                clause.push_str(&format!(
+                    " OR endpoint LIKE ?{} ESCAPE '\\'",
+                    args.len() + 1
+                ));
+                args.push(SqlValue::Text(like_prefix_pattern(&prefix)));
+            }
+            filters.push(format!("({clause})"));
         }
         if let Some(endpoint) = &q.endpoint {
             filters.push(format!("endpoint = ?{}", args.len() + 1));
@@ -467,7 +489,15 @@ impl Store {
                     format!("?{pos}")
                 })
                 .collect();
-            format!("AND endpoint IN ({})", placeholders.join(", "))
+            let mut clause = format!("endpoint IN ({})", placeholders.join(", "));
+            if let Some(prefix) = provider_client_path_prefix(provider) {
+                clause.push_str(&format!(
+                    " OR endpoint LIKE ?{} ESCAPE '\\'",
+                    base_args.len() + 1
+                ));
+                base_args.push(SqlValue::Text(like_prefix_pattern(&prefix)));
+            }
+            format!("AND ({clause})")
         } else {
             String::new()
         };
@@ -1277,5 +1307,41 @@ mod tests {
             crate::types::KeyStatus::Active,
             "status must not move"
         );
+    }
+
+    #[test]
+    fn custom_provider_filters_include_gemini_native_endpoints() {
+        let s = store();
+        let base = 1_700_000_000;
+        for (i, endpoint) in [
+            "/p/gem/v1/chat/completions",
+            "/p/gem/v1beta/models/gemini-2.5-flash:generateContent",
+            "/p/gem/v1beta/models",
+            "/p/gem-2/v1beta/models/x:generateContent",
+            "/p/other/v1/chat/completions",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.log_request(&log_at(base + i as i64, endpoint, None))
+                .unwrap();
+        }
+        let provider = KeyProvider::Custom("gem".into());
+        let page = s
+            .logs_list(&LogQuery {
+                limit: 20,
+                provider: Some(provider.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.total, 3);
+        assert!(page.items.iter().all(|l| l.endpoint.starts_with("/p/gem/")));
+
+        let from = Utc.timestamp_opt(base, 0).unwrap();
+        let to = Utc.timestamp_opt(base + 10, 0).unwrap();
+        let summary = s
+            .usage_summary_filtered(from, to, 1, Some(provider))
+            .unwrap();
+        assert_eq!(summary.total_requests, 3);
     }
 }

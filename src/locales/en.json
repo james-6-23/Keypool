@@ -437,7 +437,8 @@
       "deepSeekNoSuffix": "Use the DeepSeek root URL without /v1 or /anthropic",
       "proxyApiKey": "Leave blank or use 8–128 header-safe characters",
       "claudeProbeModel": "Must be an interactive anthropic/claude-* model ID",
-      "openrouterProbeModel": "Leave blank to disable, or enter a valid vendor/model ID (e.g. openai/gpt-4o-mini or :free)"
+      "openrouterProbeModel": "Leave blank to disable, or enter a valid vendor/model ID (e.g. openai/gpt-4o-mini or :free)",
+      "authFailureThreshold": "Threshold must be between 1 and 10"
     },
     "bar": {
       "unsaved": "Unsaved changes",
@@ -470,7 +471,7 @@
       },
       "cooldowns": {
         "title": "Failure Cooldowns",
-        "desc": "Temporarily rest keys after rate limits or upstream server errors"
+        "desc": "How long a rate-limited key rests, and how re-checks back off"
       },
       "poolSweep": {
         "title": "Pool Sweep & Concurrency",
@@ -495,6 +496,10 @@
       "shortcuts": {
         "title": "Keyboard Shortcuts",
         "desc": "Quick reference for global and screen-level hotkeys"
+      },
+      "keyHealth": {
+        "title": "Session Affinity & Key Health",
+        "desc": "Keep a conversation on one key so upstream prompt caches hit, and decide how many auth failures retire a key"
       }
     },
     "routingPresets": {
@@ -566,11 +571,11 @@
     },
     "cooldownRateLimit": {
       "label": "Rate-limit cooldown (s)",
-      "hint": "Base cooldown after HTTP 429; doubles on repeated rate limits."
+      "hint": "429 cooldown used when the upstream sends no reset time (Retry-After etc.); otherwise its own reset time wins."
     },
     "cooldownServerError": {
-      "label": "Server-error cooldown (s)",
-      "hint": "Cooldown after 5xx or timeout; typically shorter than 429."
+      "label": "Probe backoff base (s)",
+      "hint": "Starting backoff when a cooling key fails its re-check; doubles on repeat. 5xx / timeouts are upstream faults and no longer cool keys."
     },
     "probeInterval": {
       "label": "Background probe interval (s)"
@@ -582,6 +587,14 @@
     "hideDockIcon": {
       "label": "Menu-bar-only when closed",
       "help": "Hide the Dock icon when the main window is closed."
+    },
+    "sessionAffinity": {
+      "label": "Session affinity (cache-friendly)",
+      "help": "Later turns of a conversation prefer the key that served it last; falls back to rotation when that key is unavailable."
+    },
+    "authFailureThreshold": {
+      "label": "Auth failures before dead",
+      "hint": "Consecutive 401 / invalid-key answers before a key is marked dead; earlier ones only cool it for a re-check. 1 = dead on the first 401."
     }
   },
   "dashboard": {
@@ -1698,13 +1711,9 @@
           "label": "Anthropic",
           "displayName": "Anthropic"
         },
-        "newapi": {
-          "label": "New API / One API",
-          "displayName": "New API"
-        },
-        "siliconflow": {
-          "label": "SiliconFlow",
-          "displayName": "SiliconFlow"
+        "gemini": {
+          "label": "Gemini",
+          "displayName": "Google Gemini"
         },
         "xai": {
           "label": "xAI / Grok",
@@ -1714,9 +1723,37 @@
           "label": "Groq",
           "displayName": "Groq"
         },
+        "nvidia": {
+          "label": "NVIDIA NIM",
+          "displayName": "NVIDIA NIM"
+        },
+        "cerebras": {
+          "label": "Cerebras",
+          "displayName": "Cerebras"
+        },
+        "minimax": {
+          "label": "MiniMax",
+          "displayName": "MiniMax"
+        },
+        "zhipu": {
+          "label": "Zhipu (BigModel)",
+          "displayName": "Zhipu BigModel"
+        },
+        "zai": {
+          "label": "Z.ai",
+          "displayName": "Z.ai"
+        },
+        "opencodeGo": {
+          "label": "OpenCode Go",
+          "displayName": "OpenCode Go"
+        },
         "ollama": {
           "label": "Ollama (Local)",
           "displayName": "Ollama (Local)"
+        },
+        "newapi": {
+          "label": "New API / One API",
+          "displayName": "New API"
         },
         "custom": {
           "label": "Custom"
@@ -1768,6 +1805,10 @@
       "dualRelay": {
         "title": "Dual Relay (New API)",
         "desc": "Both OpenAI & Anthropic protocols on one pool"
+      },
+      "geminiNative": {
+        "title": "Gemini Native",
+        "desc": "Native generateContent + OpenAI-compatible chat"
       }
     },
     "preview": {

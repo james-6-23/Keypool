@@ -73,22 +73,14 @@ import {
   type KeyRevealDurationSecs,
   type KeysTableDensity,
 } from '@/lib/preferences';
-import {
-  generateProxyApiKey,
-  PROXY_API_KEY_RE,
-} from '@/lib/proxyApiKey';
+import { generateProxyApiKey, PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
 import type { Language, Settings } from '@/lib/ipc';
 import type { ReportFormat } from '@/lib/tester/report';
 import { useWorkbenchActions } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
 
 type SettingsSection =
-  | 'connection'
-  | 'routing'
-  | 'health'
-  | 'lab'
-  | 'desktop'
-  | 'data';
+  'connection' | 'routing' | 'health' | 'lab' | 'desktop' | 'data';
 
 const DEFAULT_OPENROUTER_UPSTREAM = 'https://openrouter.ai/api';
 const DEFAULT_DEEPSEEK_UPSTREAM = 'https://api.deepseek.com';
@@ -170,6 +162,14 @@ function buildSchema(t: (key: string) => string) {
     cooldownServerErrorSecs: z.number().int().min(1).max(3600),
     probeIntervalSecs: z.number().int().min(5).max(86400),
     creditsConcurrency: z.number().int().min(1).max(50),
+    sessionAffinity: z.boolean(),
+    authFailureThreshold: z
+      .number({
+        error: t('settings.validation.authFailureThreshold'),
+      })
+      .int()
+      .min(1, t('settings.validation.authFailureThreshold'))
+      .max(10, t('settings.validation.authFailureThreshold')),
     claudeProbeModel: z
       .string()
       .trim()
@@ -205,6 +205,8 @@ function toFormValues(s: Settings): FormValues {
     cooldownServerErrorSecs: s.cooldownServerErrorSecs,
     probeIntervalSecs: s.probeIntervalSecs,
     creditsConcurrency: s.creditsConcurrency,
+    sessionAffinity: s.sessionAffinity ?? true,
+    authFailureThreshold: s.authFailureThreshold ?? 2,
     claudeProbeModel: s.claudeProbeModel,
     openrouterProbeModel: s.openrouterProbeModel ?? '',
     autostartServer: s.autostartServer,
@@ -469,28 +471,30 @@ function SettingsForm({ initial }: { initial: Settings }) {
   const sectionDirty: Record<SettingsSection, boolean> = {
     connection: Boolean(
       dirtyFields.port ||
-        dirtyFields.proxyApiKey ||
-        dirtyFields.upstreamBase ||
-        dirtyFields.deepseekUpstreamBase,
+      dirtyFields.proxyApiKey ||
+      dirtyFields.upstreamBase ||
+      dirtyFields.deepseekUpstreamBase,
     ),
     routing: Boolean(
       dirtyFields.retryMax ||
-        dirtyFields.retryBudgetSecs ||
-        dirtyFields.cooldownRateLimitSecs ||
-        dirtyFields.cooldownServerErrorSecs,
+      dirtyFields.retryBudgetSecs ||
+      dirtyFields.cooldownRateLimitSecs ||
+      dirtyFields.cooldownServerErrorSecs ||
+      dirtyFields.sessionAffinity ||
+      dirtyFields.authFailureThreshold,
     ),
     health: Boolean(
       dirtyFields.probeIntervalSecs ||
-        dirtyFields.creditsConcurrency ||
-        dirtyFields.claudeProbeModel ||
-        dirtyFields.openrouterProbeModel,
+      dirtyFields.creditsConcurrency ||
+      dirtyFields.claudeProbeModel ||
+      dirtyFields.openrouterProbeModel,
     ),
     lab: false,
     desktop: Boolean(
       dirtyFields.autostartServer ||
-        dirtyFields.launchAtLogin ||
-        dirtyFields.hideDockIcon ||
-        dirtyFields.language,
+      dirtyFields.launchAtLogin ||
+      dirtyFields.hideDockIcon ||
+      dirtyFields.language,
     ),
     data: false,
   };
@@ -617,7 +621,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
       shouldValidate: true,
     });
     setValue('retryMax', 3, { shouldDirty: true, shouldValidate: true });
-    setValue('retryBudgetSecs', 20, { shouldDirty: true, shouldValidate: true });
+    setValue('retryBudgetSecs', 20, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
     setValue('cooldownRateLimitSecs', 60, {
       shouldDirty: true,
       shouldValidate: true,
@@ -631,6 +638,14 @@ function SettingsForm({ initial }: { initial: Settings }) {
       shouldValidate: true,
     });
     setValue('creditsConcurrency', 10, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setValue('sessionAffinity', true, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setValue('authFailureThreshold', 2, {
       shouldDirty: true,
       shouldValidate: true,
     });
@@ -879,7 +894,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
                     <div className="space-y-4">
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <Label htmlFor="port">{t('settings.port.label')}</Label>
+                          <Label htmlFor="port">
+                            {t('settings.port.label')}
+                          </Label>
                           <div className="flex items-center gap-1">
                             {PORT_PRESETS.map((p) => (
                               <button
@@ -978,7 +995,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
                             onClick={() => {
                               copyText(proxyKeyVal);
                               setCopiedKey(true);
-                              window.setTimeout(() => setCopiedKey(false), 1500);
+                              window.setTimeout(
+                                () => setCopiedKey(false),
+                                1500,
+                              );
                             }}
                             aria-label={t('common.copy')}
                           >
@@ -1109,7 +1129,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
                       }}
                     >
                       <RotateCcw className="h-3 w-3" aria-hidden />
-                      <span>{t('settings.card.upstreams.restoreDefaults')}</span>
+                      <span>
+                        {t('settings.card.upstreams.restoreDefaults')}
+                      </span>
                     </Button>
                   }
                 >
@@ -1193,7 +1215,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[12.5px] font-semibold text-foreground">
-                                {t(`settings.routingPresets.${preset.id}.title`)}
+                                {t(
+                                  `settings.routingPresets.${preset.id}.title`,
+                                )}
                               </span>
                               {selected && (
                                 <Check className="h-3.5 w-3.5 text-primary" />
@@ -1301,6 +1325,64 @@ function SettingsForm({ initial }: { initial: Settings }) {
                     </div>
                   </SettingsCard>
                 </div>
+                <SettingsCard
+                  title={t('settings.card.keyHealth.title')}
+                  description={t('settings.card.keyHealth.desc')}
+                >
+                  <div className="divide-y divide-border/45">
+                    <div className="flex items-center justify-between gap-4 pb-3.5">
+                      <div>
+                        <div className="text-[12.5px] font-medium">
+                          {t('settings.sessionAffinity.label')}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {t('settings.sessionAffinity.help')}
+                        </p>
+                      </div>
+                      <Controller
+                        control={control}
+                        name="sessionAffinity"
+                        render={({ field }) => (
+                          <Switch
+                            aria-label={t('settings.sessionAffinity.label')}
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        )}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 pt-3.5">
+                      <div>
+                        <Label
+                          htmlFor="authFailureThreshold"
+                          className="text-[12.5px] font-medium"
+                        >
+                          {t('settings.authFailureThreshold.label')}
+                        </Label>
+                        {errors.authFailureThreshold ? (
+                          <p className="mt-0.5 text-[11.5px] text-destructive">
+                            {errors.authFailureThreshold.message}
+                          </p>
+                        ) : (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {t('settings.authFailureThreshold.hint')}
+                          </p>
+                        )}
+                      </div>
+                      <Input
+                        id="authFailureThreshold"
+                        type="number"
+                        min={1}
+                        max={10}
+                        className="w-20 shrink-0 font-mono tabular"
+                        {...register('authFailureThreshold', {
+                          valueAsNumber: true,
+                        })}
+                      />
+                    </div>
+                  </div>
+                </SettingsCard>
               </section>
 
               {/* ── SECTION 3: HEALTH, CREDITS & LAB DEFAULTS ── */}
@@ -1606,9 +1688,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
 
               {/* ── SECTION 4: ENDPOINT LAB ── */}
               <section
-                className={
-                  section === 'lab' ? 'flex flex-col gap-4' : 'hidden'
-                }
+                className={section === 'lab' ? 'flex flex-col gap-4' : 'hidden'}
               >
                 <SettingsCard
                   title={t('settings.card.labDefaults.title')}
@@ -2039,10 +2119,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           onClick={() => updater.setDialogOpen(true)}
                           className="h-8 gap-1.5"
                         >
-                          <ArrowUpCircle
-                            className="h-3.5 w-3.5"
-                            aria-hidden
-                          />
+                          <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />
                           <span>
                             {t('updater.viewUpdate', {
                               version: updater.available.version,
@@ -2223,10 +2300,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                   aria-hidden
                 />
               ) : (
-                <Check
-                  className="h-3.5 w-3.5 text-status-active"
-                  aria-hidden
-                />
+                <Check className="h-3.5 w-3.5 text-status-active" aria-hidden />
               )}
               <span>
                 {isDirty ? t('settings.bar.unsaved') : t('settings.bar.saved')}

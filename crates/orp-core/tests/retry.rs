@@ -163,7 +163,11 @@ async fn a_401_kills_only_the_key_that_produced_it() {
         .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
         .unwrap()
         .added;
-    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+    let config = Config {
+        auth_failure_threshold: 1,
+        ..Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
 
     let resp = client()
         .post(format!("{proxy}/v1/chat/completions"))
@@ -175,6 +179,38 @@ async fn a_401_kills_only_the_key_that_produced_it() {
 
     // A revoked key is genuinely dead, and §2.3 never auto-revives it.
     assert_eq!(store.key_by_id(&ids[0]).unwrap().status, KeyStatus::Dead);
+    assert_eq!(store.key_by_id(&ids[1]).unwrap().status, KeyStatus::Active);
+}
+
+#[tokio::test]
+async fn a_first_401_is_a_strike_that_only_cools_the_key() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        json(401),
+        Behavior::Json {
+            status: 200,
+            body: "{}".into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let ids = store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap()
+        .added;
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    // Default threshold is 2: one 401 benches the key until the probe
+    // re-checks it; it is not yet written off.
+    let struck = store.key_by_id(&ids[0]).unwrap();
+    assert_eq!(struck.status, KeyStatus::Cooling);
+    assert!(struck.cooldown_until.unwrap() <= chrono::Utc::now() + chrono::Duration::seconds(61));
     assert_eq!(store.key_by_id(&ids[1]).unwrap().status, KeyStatus::Active);
 }
 
@@ -303,9 +339,12 @@ async fn the_wall_clock_budget_stops_retrying_early() {
 }
 
 #[tokio::test]
-async fn burning_several_keys_on_transport_failures_is_retries_exhausted() {
-    // Distinct from `connectFailed`, which is the one-attempt case. Here the
-    // pool really was walked.
+async fn transport_failures_retry_once_and_never_blame_the_keys() {
+    // An unreachable upstream is shared by every key behind it, so walking the
+    // pool cannot help and cooling each key in turn would bench the whole pool
+    // for one outage. One extra attempt covers a transient blip; that is
+    // still `retriesExhausted` (more than one attempt), distinct from the
+    // one-attempt `connectFailed`.
     let store = Store::open(temp_db()).unwrap();
     store
         .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb\nsk-or-v1-cccccccc")
@@ -325,16 +364,20 @@ async fn burning_several_keys_on_transport_failures_is_retries_exhausted() {
     assert_eq!(resp.status(), 502);
 
     let log = &logs(&store)[0];
-    assert_eq!(log.attempted_key_ids.len(), 3);
+    assert_eq!(
+        log.attempted_key_ids.len(),
+        2,
+        "upstream-scoped faults are capped at MAX_UPSTREAM_FAULT_ATTEMPTS"
+    );
     assert_eq!(log.error_kind, Some(ErrorKind::RetriesExhausted));
     assert_eq!(log.origin, RequestOrigin::Proxy);
     assert_eq!(log.status_code, None, "no head ever arrived");
     assert_eq!(log.client_status, 502);
 
-    // All three cooled, none killed: a connection failure is not evidence the
+    // Nobody cooled, nobody killed: a connection failure is not evidence the
     // key is bad.
-    for id in store.keys_list().unwrap() {
-        assert_eq!(id.status, KeyStatus::Cooling, "{}", id.key_masked);
+    for key in store.keys_list().unwrap() {
+        assert_eq!(key.status, KeyStatus::Active, "{}", key.key_masked);
     }
 }
 
@@ -575,4 +618,274 @@ async fn a_success_clears_a_cooling_key() {
     );
     assert!(key.cooldown_until.is_none());
     assert_eq!(key.consecutive_failures, 0);
+}
+
+// ── error-body classification & fault scopes ───────────────────────────────
+
+#[tokio::test]
+async fn an_error_body_naming_a_dead_key_kills_it_and_retries_elsewhere() {
+    // Gemini answers an invalid key with `400 API key not valid`, which the
+    // status table alone treats as request-scoped.
+    let invalid = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 400,
+            body: invalid.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"ok":true}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let ids = store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap()
+        .added;
+    let config = Config {
+        auth_failure_threshold: 1,
+        ..Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let dead = store.key_by_id(&ids[0]).unwrap();
+    assert_eq!(dead.status, KeyStatus::Dead);
+    assert_eq!(
+        dead.last_error.as_deref(),
+        Some("HTTP 400: invalid or revoked API key")
+    );
+    assert_eq!(store.key_by_id(&ids[1]).unwrap().status, KeyStatus::Active);
+}
+
+#[tokio::test]
+async fn a_relayed_error_body_arrives_byte_identical_after_classification() {
+    // The retry loop reads the error body to classify it; the client must
+    // still receive every byte, including a body larger than the peek window.
+    let big = format!(
+        r#"{{"error":{{"message":"context too long","pad":"{}"}}}}"#,
+        "x".repeat(100 * 1024)
+    );
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 400,
+        body: big.clone(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.text().await.unwrap(), big);
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "a request-scoped 400 is not retried"
+    );
+}
+
+#[tokio::test]
+async fn upstream_5xx_retries_once_and_leaves_every_key_active() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![json(503)])).await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb\nsk-or-v1-cccccccc")
+        .unwrap();
+    let config = Config {
+        retry_max: 3,
+        ..Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+
+    let resp = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503, "the real upstream status is relayed");
+    assert_eq!(resp.text().await.unwrap(), r#"{"code":503}"#);
+    assert_eq!(mock.requests().len(), 2);
+    for key in store.keys_list().unwrap() {
+        assert_eq!(key.status, KeyStatus::Active, "{}", key.key_masked);
+    }
+}
+
+#[tokio::test]
+async fn model_unavailable_benches_only_that_model_on_that_key() {
+    let not_found = r#"{"error":{"message":"The model `gpt-x` does not exist or you do not have access to it.","code":"model_not_found"}}"#;
+    let ok = || Behavior::Json {
+        status: 200,
+        body: r#"{"ok":true}"#.into(),
+    };
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 404,
+            body: not_found.into(),
+        },
+        ok(),
+        ok(),
+        ok(),
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap();
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+    let send = |model: &'static str| {
+        let proxy = proxy.clone();
+        async move {
+            client()
+                .post(format!("{proxy}/v1/chat/completions"))
+                .body(format!(r#"{{"model":"{model}"}}"#))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let auth = |i: usize| {
+        mock.requests()[i]
+            .header("authorization")
+            .unwrap()
+            .to_string()
+    };
+
+    // Key A cannot serve gpt-x; key B can.
+    assert_eq!(send("gpt-x").await.status(), 200);
+    assert_eq!(auth(0), "Bearer sk-or-v1-aaaaaaaa");
+    assert_eq!(auth(1), "Bearer sk-or-v1-bbbbbbbb");
+
+    // LRU would now pick A again, but A is benched for gpt-x only.
+    assert_eq!(send("gpt-x").await.status(), 200);
+    assert_eq!(auth(2), "Bearer sk-or-v1-bbbbbbbb");
+
+    // Another model still uses A, and A was never cooled as a key.
+    assert_eq!(send("gpt-y").await.status(), 200);
+    assert_eq!(auth(3), "Bearer sk-or-v1-aaaaaaaa");
+    for key in store.keys_list().unwrap() {
+        assert_eq!(key.status, KeyStatus::Active, "{}", key.key_masked);
+    }
+}
+
+// ── session affinity ────────────────────────────────────────────────────────
+
+async fn affinity_run(session_affinity: bool) -> Vec<String> {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"ok":true}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap();
+    let config = Config {
+        session_affinity,
+        ..Config::default()
+    };
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), config).await;
+    let conv = |first: &str, extra: &str| {
+        format!(
+            r#"{{"model":"m","messages":[{{"role":"system","content":"S"}},{{"role":"user","content":"{first}"}}{extra}]}}"#
+        )
+    };
+    for body in [
+        conv("one", ""),
+        conv("two", ""),
+        conv("three", ""),
+        // Turn 2 of conversation one: LRU alone would pick key B.
+        conv(
+            "one",
+            r#",{"role":"assistant","content":"x"},{"role":"user","content":"again"}"#,
+        ),
+    ] {
+        let resp = client()
+            .post(format!("{proxy}/v1/chat/completions"))
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    mock.requests()
+        .iter()
+        .map(|r| r.header("authorization").unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn session_affinity_keeps_a_conversation_on_its_key() {
+    let with = affinity_run(true).await;
+    assert_eq!(with[0], "Bearer sk-or-v1-aaaaaaaa");
+    assert_eq!(with[1], "Bearer sk-or-v1-bbbbbbbb");
+    assert_eq!(with[2], "Bearer sk-or-v1-aaaaaaaa");
+    assert_eq!(
+        with[3], "Bearer sk-or-v1-aaaaaaaa",
+        "turn 2 must reuse the key that served turn 1"
+    );
+
+    let without = affinity_run(false).await;
+    assert_eq!(
+        without[3], "Bearer sk-or-v1-bbbbbbbb",
+        "with affinity off, plain LRU rotation applies"
+    );
+}
+
+#[tokio::test]
+async fn an_unavailable_bound_key_falls_back_to_rotation_and_rebinds() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"ok":true}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let ids = store
+        .keys_add_bulk("sk-or-v1-aaaaaaaa\nsk-or-v1-bbbbbbbb")
+        .unwrap()
+        .added;
+    let proxy = start_proxy_with_config(&mock.base, store.clone(), Config::default()).await;
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hello"}]}"#;
+    let send = || async {
+        client()
+            .post(format!("{proxy}/v1/chat/completions"))
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(send().await, 200); // bound to A
+    store
+        .apply_key_action_for_test(&ids[0], Duration::from_secs(600))
+        .unwrap(); // A starts cooling
+    assert_eq!(send().await, 200); // falls back to B, rebinds
+    assert_eq!(send().await, 200); // stays on B
+    let auths: Vec<String> = mock
+        .requests()
+        .iter()
+        .map(|r| r.header("authorization").unwrap().to_string())
+        .collect();
+    assert_eq!(
+        auths,
+        [
+            "Bearer sk-or-v1-aaaaaaaa",
+            "Bearer sk-or-v1-bbbbbbbb",
+            "Bearer sk-or-v1-bbbbbbbb"
+        ]
+    );
 }

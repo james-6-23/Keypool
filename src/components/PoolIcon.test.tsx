@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render } from '@testing-library/react';
-import {
-  PoolIcon,
-  matchVendorIconId,
-  resolvePoolBrandIcon,
-} from './PoolIcon';
+import { PoolIcon, matchVendorIconId, resolvePoolBrandIcon } from './PoolIcon';
 import { CUSTOM_POOL_CHANNEL_PRESETS } from '@/lib/customPoolPresets';
 import type { CustomPool } from '@/lib/ipc';
 
@@ -53,6 +49,22 @@ describe('matchVendorIconId', () => {
 
     expect(matchVendorIconId('https://api.siliconflow.cn')).toBe('siliconflow');
     expect(matchVendorIconId('硅基流动')).toBe('siliconflow');
+
+    expect(matchVendorIconId('https://api.minimaxi.com')).toBe('minimax');
+    expect(matchVendorIconId('https://api.cerebras.ai')).toBe('cerebras');
+    expect(matchVendorIconId('https://api.z.ai')).toBe('zai');
+    expect(matchVendorIconId('Z.ai')).toBe('zai');
+    expect(matchVendorIconId('zai-2')).toBe('zai');
+    expect(matchVendorIconId('https://opencode.ai/zen/go')).toBe('opencode');
+    expect(matchVendorIconId('https://open.bigmodel.cn')).toBe('zhipu');
+    // `zai` must not match inside unrelated words.
+    expect(matchVendorIconId('mosaic-relay')).toBeNull();
+    expect(matchVendorIconId('https://integrate.api.nvidia.com')).toBe(
+      'nvidia',
+    );
+    expect(matchVendorIconId('https://generativelanguage.googleapis.com')).toBe(
+      'gemini',
+    );
 
     expect(matchVendorIconId('newapi')).toBe('newapi');
     expect(matchVendorIconId('new-api')).toBe('newapi');
@@ -194,7 +206,9 @@ describe('<PoolIcon />', () => {
     const { container } = render(
       <PoolIcon provider="custom:my-relay" pool={unknownPool} size={14} />,
     );
-    expect(container.querySelector('[data-pool-icon="generic"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-pool-icon="generic"]'),
+    ).not.toBeNull();
     expect(container.querySelector('svg.lucide-server')).not.toBeNull();
   });
 });

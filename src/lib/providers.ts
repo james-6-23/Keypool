@@ -49,6 +49,9 @@ export function findCustomPool(
   return pools.find((p) => p.slug === slug) ?? null;
 }
 
+/** Local client dialects a copyable proxy snippet can target. */
+export type ProxyClientKind = 'claude' | 'openai' | 'gemini';
+
 /** Whether a provider pool supports a given local client dialect. */
 export function providerSupportsClient(
   provider: KeyProvider,
@@ -59,7 +62,12 @@ export function providerSupportsClient(
   const pool = findCustomPool(provider, pools);
   if (!pool) return true;
   if (pool.protocolPreset === 'dualRelay') return true;
-  if (pool.protocolPreset === 'openAiCompatible') return client === 'openai';
+  if (
+    pool.protocolPreset === 'openAiCompatible' ||
+    pool.protocolPreset === 'geminiNative'
+  ) {
+    return client === 'openai';
+  }
   return client === 'claude';
 }
 
@@ -70,7 +78,12 @@ export function defaultClientForProvider(
 ): 'claude' | 'openai' {
   if (!isCustomProvider(provider)) return 'claude';
   const pool = findCustomPool(provider, pools);
-  if (pool?.protocolPreset === 'openAiCompatible') return 'openai';
+  if (
+    pool?.protocolPreset === 'openAiCompatible' ||
+    pool?.protocolPreset === 'geminiNative'
+  ) {
+    return 'openai';
+  }
   return 'claude';
 }
 
@@ -80,12 +93,19 @@ export function defaultClientForProvider(
  */
 export function buildProxyClientSnippet(
   provider: KeyProvider,
-  client: 'claude' | 'openai',
+  client: ProxyClientKind,
   port: number,
   proxyApiKey: string,
 ): string {
   const token = proxyApiKey.trim() || 'dummy';
   const base = `http://127.0.0.1:${port}${providerRoutePrefix(provider)}`;
+  if (client === 'gemini') {
+    // Gemini CLI and the google-genai SDKs append `/v1beta/models/...`.
+    return [
+      `export GOOGLE_GEMINI_BASE_URL="${base}"`,
+      `export GEMINI_API_KEY="${token}"`,
+    ].join('\n');
+  }
   if (client === 'claude') {
     return [
       `export ANTHROPIC_BASE_URL="${base}"`,
@@ -103,6 +123,15 @@ export function buildProxyClientSnippet(
 export function customPoolEndpoints(pool: CustomPool): string[] {
   const prefix = `/p/${pool.slug}/v1`;
   const list: string[] = [];
+  if (pool.protocolPreset === 'geminiNative') {
+    // Native `/v1beta/models/{model}:…` paths are dynamic; the provider
+    // filter matches them by prefix.
+    return [
+      `${prefix}/chat/completions`,
+      `${prefix}/models`,
+      `/p/${pool.slug}/v1beta/models`,
+    ];
+  }
   if (
     pool.protocolPreset === 'openAiCompatible' ||
     pool.protocolPreset === 'dualRelay'
@@ -141,16 +170,26 @@ export function inferCustomPoolPreset(
         p.protocol === 'anthropicMessages' &&
         (p.status === 'verified' || p.status === 'partial'),
     );
+    const hasGemini = detected.protocols.some(
+      (p) =>
+        p.protocol === 'geminiNative' &&
+        (p.status === 'verified' || p.status === 'partial'),
+    );
+    if (hasGemini && !hasAnthropic) return 'geminiNative';
     if (hasOpenAi && hasAnthropic) return 'dualRelay';
     if (hasAnthropic && !hasOpenAi) return 'anthropicCompatible';
     if (hasOpenAi) return 'openAiCompatible';
   }
   if (effectiveProtocol === 'anthropicMessages') return 'anthropicCompatible';
+  if (effectiveProtocol === 'geminiNative') return 'geminiNative';
   return 'openAiCompatible';
 }
 
-/** Strips a trailing `/v1` or slash from an Endpoint Lab URL for pool root baseUrl. */
+/**
+ * Strips a trailing `/v1`, `/v1beta`, or `/v1beta/openai` (Gemini) or slash
+ * from an Endpoint Lab URL for pool root baseUrl.
+ */
 export function normalizePoolBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  return trimmed.replace(/\/v1$/i, '');
+  return trimmed.replace(/\/v1beta\/openai$/i, '').replace(/\/v1(beta)?$/i, '');
 }

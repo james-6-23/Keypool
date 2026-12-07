@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Row};
 use uuid::Uuid;
 
@@ -587,7 +587,7 @@ impl Store {
                     // benched it. Wiping that fresh cooldown would put a
                     // rate-limited key straight back into rotation.
                     conn.execute(
-                        "UPDATE keys SET consecutive_failures = 0, last_error = NULL, \
+                        "UPDATE keys SET consecutive_failures = 0, auth_failures = 0, last_error = NULL, \
                          status = CASE WHEN status = 'cooling' THEN 'active' ELSE status END, \
                          cooldown_until = CASE WHEN status = 'cooling' THEN NULL ELSE cooldown_until END \
                          WHERE id = ?1 AND NOT (status = 'cooling' AND cooldown_until > ?2)",
@@ -612,9 +612,35 @@ impl Store {
                     conn.execute(
                         "UPDATE keys SET status = 'dead', cooldown_until = NULL, \
                          consecutive_failures = consecutive_failures + 1, \
+                         auth_failures = auth_failures + 1, \
                          last_error = COALESCE(?1, last_error) \
                          WHERE id = ?2",
                         params![reason, id],
+                    )?;
+                }
+                KeyAction::Strike {
+                    threshold,
+                    cooldown,
+                } => {
+                    let until =
+                        Utc::now() + chrono::Duration::from_std(cooldown).unwrap_or_default();
+                    // This failure is strike number `auth_failures + 1`.
+                    // Reaching the threshold kills; anything earlier cools like
+                    // a `Cool` (and, like it, leaves dead/disabled keys alone).
+                    conn.execute(
+                        "UPDATE keys SET \
+                         status = CASE \
+                           WHEN status IN ('dead','disabled') THEN status \
+                           WHEN auth_failures + 1 >= ?1 THEN 'dead' \
+                           ELSE 'cooling' END, \
+                         cooldown_until = CASE \
+                           WHEN status IN ('dead','disabled') OR auth_failures + 1 >= ?1 THEN NULL \
+                           ELSE ?2 END, \
+                         consecutive_failures = consecutive_failures + 1, \
+                         auth_failures = auth_failures + 1, \
+                         last_error = COALESCE(?3, last_error) \
+                         WHERE id = ?4",
+                        params![threshold, encode_ts(until), reason, id],
                     )?;
                 }
             }
@@ -702,7 +728,7 @@ impl Store {
             let conn = self.lock();
             conn.execute(
                 "UPDATE keys SET status = 'active', cooldown_until = NULL, \
-                 consecutive_failures = 0, last_error = NULL \
+                 consecutive_failures = 0, auth_failures = 0, last_error = NULL \
                  WHERE id = ?1 AND status = 'cooling' \
                  AND (cooldown_until IS NULL OR cooldown_until <= ?2)",
                 params![id, encode_ts(Utc::now())],
@@ -716,11 +742,70 @@ impl Store {
             let conn = self.lock();
             conn.execute(
                 "UPDATE keys SET status = 'active', cooldown_until = NULL, \
-                 consecutive_failures = 0, last_error = NULL WHERE id = ?1",
+                 consecutive_failures = 0, auth_failures = 0, last_error = NULL WHERE id = ?1",
                 params![id],
             )?;
         }
         self.key_by_id(id)
+    }
+
+    /// §2.3: a probe that could not reach a verdict — transport error,
+    /// timeout, 408/429/5xx. Says nothing about the key, so it re-cools at the
+    /// key's *current* backoff step without counting as another failure: an
+    /// upstream outage must not ratchet every cooling key's backoff (or, with
+    /// [`KeyAction::Strike`], walk them towards `dead`).
+    pub fn mark_probe_inconclusive(&self, id: &str, base: Duration, error: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            let failures: u32 = conn.query_row(
+                "SELECT consecutive_failures FROM keys WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            let backoff = probe_backoff(base, failures.max(1));
+            let until = Utc::now() + chrono::Duration::from_std(backoff).unwrap_or_default();
+            conn.execute(
+                "UPDATE keys SET \
+                 status = CASE WHEN status IN ('disabled', 'dead') THEN status ELSE 'cooling' END, \
+                 cooldown_until = CASE WHEN status IN ('disabled', 'dead') THEN NULL ELSE ?1 END, \
+                 last_error = ?2 WHERE id = ?3",
+                params![encode_ts(until), error, id],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
+    /// §2.3: a probe the upstream rejected as unauthenticated. Counts as a
+    /// strike towards `threshold` (see [`KeyAction::Strike`]); short of it,
+    /// behaves like [`Self::mark_probe_failure`].
+    pub fn mark_probe_auth_failure(
+        &self,
+        id: &str,
+        base: Duration,
+        threshold: u32,
+        error: &str,
+    ) -> Result<ApiKey> {
+        let (auth_failures, status): (u32, String) = {
+            let conn = self.lock();
+            conn.query_row(
+                "SELECT auth_failures, status FROM keys WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+        };
+        // A parked key stays parked: the user's toggle outranks any probe.
+        if status != "disabled" && auth_failures + 1 >= threshold.max(1) {
+            self.apply_key_action_with_reason(id, KeyAction::Kill, Some(error))?;
+            return self.key_by_id(id);
+        }
+        {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE keys SET auth_failures = auth_failures + 1 WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        self.mark_probe_failure(id, base, error)
     }
 
     /// §2.3: a failed probe re-cools with the interval doubled, capped at 30
@@ -789,14 +874,45 @@ impl Store {
 /// not fall back into a Claude request.
 pub struct DbKeySource {
     store: Store,
+    /// Model-scoped benches (`key id → model → until`). In-memory only, like
+    /// [`crate::keypool::InMemoryKeyPool`]'s.
+    model_cooldowns: std::sync::Mutex<HashMap<String, HashMap<String, DateTime<Utc>>>>,
 }
 
 impl DbKeySource {
     pub fn new(store: Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            model_cooldowns: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Ids of keys whose access to `model` is benched right now.
+    fn benched_for(&self, model: &str) -> Vec<String> {
+        let now = Utc::now();
+        let guard = self
+            .model_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(_, models)| models.get(model).is_some_and(|until| *until > now))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn select(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
+        self.select_only(exclude, query, None)
+    }
+
+    /// [`Self::select`], optionally restricted to one key id (session
+    /// affinity's preferred key) under the same eligibility rules.
+    fn select_only(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        only: Option<&str>,
+    ) -> Option<KeyLease> {
         let now = encode_ts(Utc::now());
         let conn = self.store.reader();
 
@@ -817,6 +933,11 @@ impl DbKeySource {
                 .join(",");
             format!("AND id NOT IN ({list})")
         };
+        let only_clause = if only.is_some() {
+            format!("AND id = ?{}", exclude_param_start + exclude.len())
+        } else {
+            String::new()
+        };
 
         let order_clause = if is_claude {
             "credits_remaining DESC, last_used_at IS NOT NULL, last_used_at, rowid"
@@ -828,7 +949,7 @@ impl DbKeySource {
             "SELECT id, secret FROM keys \
              WHERE (status = 'active' OR (status = 'cooling' AND cooldown_until <= ?1)) \
              AND provider = ?2 \
-             {capability_clause} {placeholders} \
+             {capability_clause} {placeholders} {only_clause} \
              ORDER BY {order_clause} LIMIT 1"
         );
 
@@ -841,6 +962,10 @@ impl DbKeySource {
         }
         for id in exclude {
             params.push(id);
+        }
+        let only_owned = only.map(str::to_string);
+        if let Some(only) = &only_owned {
+            params.push(only);
         }
 
         conn.query_row(&sql, params.as_slice(), |r| {
@@ -864,6 +989,74 @@ impl KeySource for DbKeySource {
 
     fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
         self.select(exclude, query)
+    }
+
+    fn next_for_model(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        model: Option<&str>,
+    ) -> Option<KeyLease> {
+        let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+            return self.select(exclude, query);
+        };
+        let benched = self.benched_for(model);
+        if benched.is_empty() {
+            return self.select(exclude, query);
+        }
+        let mut widened = exclude.to_vec();
+        widened.extend(benched);
+        self.select(&widened, query.clone())
+            .or_else(|| self.select(exclude, query))
+    }
+
+    fn next_preferring(
+        &self,
+        exclude: &[String],
+        query: SelectionQuery,
+        model: Option<&str>,
+        preferred: &str,
+    ) -> Option<KeyLease> {
+        if exclude.iter().any(|e| e == preferred) {
+            return None;
+        }
+        if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            if self.benched_for(model).iter().any(|id| id == preferred) {
+                return None;
+            }
+        }
+        self.select_only(exclude, query, Some(preferred))
+    }
+
+    fn cool_model(&self, lease: &KeyLease, model: &str, duration: std::time::Duration) {
+        let Some(id) = &lease.id else { return };
+        let model = model.trim();
+        if model.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let until = now + chrono::Duration::from_std(duration).unwrap_or_default();
+        let mut guard = self
+            .model_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let models = guard.entry(id.clone()).or_default();
+        models.retain(|_, at| *at > now);
+        let slot = models.entry(model.to_string()).or_insert(until);
+        if *slot < until {
+            *slot = until;
+        }
+    }
+
+    fn model_succeeded(&self, lease: &KeyLease, model: &str) {
+        let Some(id) = &lease.id else { return };
+        let mut guard = self
+            .model_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(models) = guard.get_mut(id) {
+            models.remove(model.trim());
+        }
     }
 
     fn has_usable_key(&self, query: SelectionQuery) -> bool {
@@ -1305,5 +1498,37 @@ mod tests {
 
         // And it stays out of selection after the restart.
         assert!(DbKeySource::new(reopened).next(&[]).is_none());
+    }
+
+    #[test]
+    fn strikes_count_only_consecutive_auth_failures() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+        let strike = KeyAction::Strike {
+            threshold: 2,
+            cooldown: std::time::Duration::from_secs(60),
+        };
+        // A rate-limit cooldown in between is not an auth strike.
+        s.apply_key_action(&id, KeyAction::Cool(std::time::Duration::ZERO))
+            .unwrap();
+        s.apply_key_action(&id, strike).unwrap();
+        assert_eq!(s.key_by_id(&id).unwrap().status, KeyStatus::Cooling);
+
+        // A success in between resets the count.
+        s.mark_probe_success(&id).unwrap();
+        s.apply_key_action(&id, strike).unwrap();
+        assert_eq!(s.key_by_id(&id).unwrap().status, KeyStatus::Cooling);
+        s.apply_key_action(&id, strike).unwrap();
+        let dead = s.key_by_id(&id).unwrap();
+        assert_eq!(dead.status, KeyStatus::Dead);
+        assert_eq!(dead.cooldown_until, None);
+
+        // A disabled key is never promoted by a strike.
+        let parked = s.keys_add_bulk("sk-or-v1-bbbbbbbb").unwrap().added[0].clone();
+        s.keys_set_enabled(&parked, false).unwrap();
+        for _ in 0..3 {
+            s.apply_key_action(&parked, strike).unwrap();
+        }
+        assert_eq!(s.key_by_id(&parked).unwrap().status, KeyStatus::Disabled);
     }
 }

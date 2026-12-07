@@ -1898,3 +1898,196 @@ async fn anthropic_compatible_models_route_uses_anthropic_auth_override() {
     );
     assert!(!requests[1].has_header("x-api-key"));
 }
+
+#[tokio::test]
+async fn gemini_native_pool_routes_native_and_openai_compat_with_goog_auth() {
+    use arc_swap::ArcSwap;
+    use orp_core::keypool::InMemoryKeyPool;
+    use orp_core::provider::CustomPoolRegistry;
+    use orp_core::proxy::{build_http_client, router, AppState, RecordingObserver};
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+    use orp_core::Config;
+
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"candidates":[],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5,"thoughtsTokenCount":2}}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let make_pool = |slug: &str, preset| CreateCustomPoolInput {
+        slug: slug.into(),
+        display_name: slug.into(),
+        base_url: mock.base.clone(),
+        protocol_preset: preset,
+        openai_auth_scheme: None,
+        anthropic_auth_scheme: None,
+        openai_path_prefix: None,
+        anthropic_messages_path: None,
+        balance_mode: CustomPoolBalanceMode::None,
+        balance_path: None,
+        liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
+        liveness_model: None,
+        key_prefix_hint: None,
+    };
+    store
+        .custom_pools_create(make_pool("gemini", CustomPoolProtocolPreset::GeminiNative))
+        .unwrap();
+    store
+        .custom_pools_create(make_pool(
+            "plain",
+            CustomPoolProtocolPreset::OpenAiCompatible,
+        ))
+        .unwrap();
+    store
+        .keys_add_bulk_for("AIzaPooledGeminiKey", KeyProvider::Custom("gemini".into()))
+        .unwrap();
+    store
+        .keys_add_bulk_for("sk-plain-key", KeyProvider::Custom("plain".into()))
+        .unwrap();
+
+    let registry = Arc::new(ArcSwap::from_pointee(
+        CustomPoolRegistry::load_from_store(&store).unwrap(),
+    ));
+    let pool = Arc::new(InMemoryKeyPool::load_tracing(store).unwrap());
+    let observer = RecordingObserver::new();
+    let state = AppState::build_live_with_pools(
+        Arc::new(ArcSwap::from_pointee(Config {
+            port: 0,
+            proxy_api_key: "local-secret".into(),
+            ..Config::default()
+        })),
+        registry,
+        pool,
+        observer.clone(),
+        build_http_client().unwrap(),
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let proxy = format!("http://{addr}");
+
+    // 1. Native generateContent authenticated via `?key=`; the key param is
+    //    stripped and the pooled key is injected as `x-goog-api-key`.
+    let resp = client()
+        .post(format!(
+            "{proxy}/p/gemini/v1beta/models/gemini-2.5-flash:generateContent?key=local-secret"
+        ))
+        .body(r#"{"contents":[{"parts":[{"text":"hi"}]}]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // 2. Native model listing authenticated via `x-goog-api-key`, other query
+    //    params survive.
+    let resp = client()
+        .get(format!(
+            "{proxy}/p/gemini/v1beta/models?pageSize=5&key=dummy"
+        ))
+        .header("x-goog-api-key", "local-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // 3. OpenAI-compatible chat goes to Gemini's `/v1beta/openai` with Bearer.
+    let resp = client()
+        .post(format!("{proxy}/p/gemini/v1/chat/completions"))
+        .bearer_auth("local-secret")
+        .body(r#"{"model":"gemini-2.5-flash"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].path,
+        "/v1beta/models/gemini-2.5-flash:generateContent"
+    );
+    assert_eq!(requests[0].query, None);
+    assert_eq!(
+        requests[0].header("x-goog-api-key"),
+        Some("AIzaPooledGeminiKey")
+    );
+    assert!(!requests[0].has_header("authorization"));
+
+    assert_eq!(requests[1].path, "/v1beta/models");
+    assert_eq!(requests[1].query.as_deref(), Some("pageSize=5"));
+    assert_eq!(
+        requests[1].header("x-goog-api-key"),
+        Some("AIzaPooledGeminiKey")
+    );
+
+    assert_eq!(requests[2].path, "/v1beta/openai/chat/completions");
+    assert_eq!(
+        requests[2].header("authorization"),
+        Some("Bearer AIzaPooledGeminiKey")
+    );
+    assert!(!requests[2].has_header("x-goog-api-key"));
+
+    // Model comes from the native path; usage from `usageMetadata`
+    // (thinking tokens count as output).
+    let logs = observer.logs();
+    let native = logs
+        .iter()
+        .find(|l| l.endpoint.ends_with(":generateContent"))
+        .expect("native request logged");
+    assert_eq!(native.model.as_deref(), Some("gemini-2.5-flash"));
+    assert_eq!(native.prompt_tokens, Some(3));
+    assert_eq!(native.completion_tokens, Some(7));
+
+    // 4. Wrong proxy key → Google-shaped 401, never reaches upstream.
+    let resp = client()
+        .post(format!(
+            "{proxy}/p/gemini/v1beta/models/gemini-2.5-flash:generateContent?key=wrong"
+        ))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["status"], "UNAUTHENTICATED");
+    assert_eq!(body["error"]["code"], 401);
+
+    // 5. Native routes are refused on non-Gemini pools and outside `models/`.
+    for path in [
+        "/p/plain/v1beta/models/x:generateContent",
+        "/p/gemini/v1beta/files",
+        "/p/gemini/v1beta/models/a%2Fb:generateContent",
+    ] {
+        let resp = client()
+            .post(format!("{proxy}{path}"))
+            .header("x-goog-api-key", "local-secret")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404, "{path}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["error"]["status"], "NOT_FOUND", "{path}");
+    }
+    // 6. Gemini pools do not expose Anthropic Messages or Responses.
+    for path in ["/p/gemini/v1/messages", "/p/gemini/v1/responses"] {
+        let resp = client()
+            .post(format!("{proxy}{path}"))
+            .bearer_auth("local-secret")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404, "{path}");
+    }
+    assert_eq!(mock.requests().len(), 3);
+}

@@ -30,7 +30,7 @@ const HOP_BY_HOP: &[&str] = &[
 /// must never leak there — CONTRACT.md §1 rule 1. Clients are told to send a
 /// dummy value (`ANTHROPIC_AUTH_TOKEN="dummy"`), so passing it on would at
 /// best fail the request and at worst forward a real key from another service.
-const CLIENT_AUTH: &[&str] = &["authorization", "x-api-key", "api-key"];
+const CLIENT_AUTH: &[&str] = &["authorization", "x-api-key", "api-key", "x-goog-api-key"];
 
 /// OpenRouter attribution headers — CONTRACT.md §1 rule 5, marked optional.
 /// Injected only when the client did not set its own, so a caller that wants
@@ -38,6 +38,7 @@ const CLIENT_AUTH: &[&str] = &["authorization", "x-api-key", "api-key"];
 const REFERER: HeaderName = HeaderName::from_static("http-referer");
 const TITLE: HeaderName = HeaderName::from_static("x-title");
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
+const X_GOOG_API_KEY: HeaderName = HeaderName::from_static("x-goog-api-key");
 
 /// Policy for rewriting outbound request headers for a specific route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +63,8 @@ fn is_hop_by_hop(name: &str) -> bool {
 /// Validate the optional credential clients use to access this local proxy.
 ///
 /// OpenAI clients normally send `Authorization: Bearer ...`; Anthropic and
-/// Azure-compatible clients commonly use `x-api-key` or `api-key`. Supporting
-/// all three makes the setting work with the same clients whose credentials we
+/// Azure-compatible clients commonly use `x-api-key` or `api-key`, and Google
+/// Gemini SDKs use `x-goog-api-key`. Supporting all of them makes the setting work with the same clients whose credentials we
 /// already strip before forwarding.
 pub(crate) fn client_is_authorized(headers: &HeaderMap, configured: &str) -> bool {
     if configured.is_empty() {
@@ -84,13 +85,42 @@ pub(crate) fn client_is_authorized(headers: &HeaderMap, configured: &str) -> boo
         return true;
     }
 
-    ["x-api-key", "api-key"].iter().any(|name| {
-        headers.get_all(*name).iter().any(|value| {
-            value
-                .to_str()
-                .is_ok_and(|raw| constant_time_eq(raw.trim().as_bytes(), expected))
+    ["x-api-key", "api-key", "x-goog-api-key"]
+        .iter()
+        .any(|name| {
+            headers.get_all(*name).iter().any(|value| {
+                value
+                    .to_str()
+                    .is_ok_and(|raw| constant_time_eq(raw.trim().as_bytes(), expected))
+            })
         })
+}
+
+/// Gemini-style clients may authenticate with a `?key=<token>` query
+/// parameter instead of a header. Only consulted on Gemini native routes.
+pub(crate) fn client_query_key_is_authorized(query: Option<&str>, configured: &str) -> bool {
+    if configured.is_empty() {
+        return true;
+    }
+    let Some(query) = query else {
+        return false;
+    };
+    query.split('&').any(|pair| {
+        pair.strip_prefix("key=")
+            .is_some_and(|value| constant_time_eq(value.as_bytes(), configured.as_bytes()))
     })
+}
+
+/// Remove any client-supplied `key=` parameter from a query string so a
+/// dummy or proxy-only credential never reaches the upstream (CONTRACT.md §1
+/// rule 1, applied to Gemini's query-string auth). Returns `None` when
+/// nothing else remains.
+pub(crate) fn strip_query_key(query: Option<&str>) -> Option<String> {
+    let kept: Vec<&str> = query?
+        .split('&')
+        .filter(|pair| !pair.is_empty() && *pair != "key" && !pair.starts_with("key="))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("&"))
 }
 
 /// Origins a browser may call the proxy from.
@@ -216,6 +246,9 @@ pub fn upstream_request_headers(
         AuthScheme::XApiKey => HeaderValue::from_str(secret)
             .ok()
             .map(|value| (X_API_KEY, value)),
+        AuthScheme::GoogApiKey => HeaderValue::from_str(secret)
+            .ok()
+            .map(|value| (X_GOOG_API_KEY, value)),
     };
     if let Some((name, mut value)) = credential {
         value.set_sensitive(true); // keeps it out of hyper/tracing debug output
@@ -521,5 +554,43 @@ mod tests {
         assert!(out.get("connection").is_none());
         assert_eq!(out.get("content-encoding").unwrap(), "gzip");
         assert_eq!(out.get("content-type").unwrap(), "text/event-stream");
+    }
+
+    #[test]
+    fn gemini_query_key_is_checked_and_stripped() {
+        assert!(client_query_key_is_authorized(
+            Some("alt=sse&key=s3cret"),
+            "s3cret"
+        ));
+        assert!(!client_query_key_is_authorized(Some("key=wrong"), "s3cret"));
+        assert!(!client_query_key_is_authorized(None, "s3cret"));
+        assert!(client_query_key_is_authorized(None, ""));
+
+        assert_eq!(strip_query_key(Some("key=abc")), None);
+        assert_eq!(
+            strip_query_key(Some("alt=sse&key=abc&pageSize=2")).as_deref(),
+            Some("alt=sse&pageSize=2")
+        );
+        assert_eq!(
+            strip_query_key(Some("keyword=x")).as_deref(),
+            Some("keyword=x")
+        );
+        assert_eq!(strip_query_key(None), None);
+
+        let out = upstream_request_headers(
+            &hm(&[
+                ("x-goog-api-key", "client-dummy"),
+                ("content-type", "application/json"),
+            ]),
+            "AIzaPooled",
+            UpstreamHeaderPolicy::new(AuthScheme::GoogApiKey, false),
+        );
+        assert_eq!(out.get("x-goog-api-key").unwrap(), "AIzaPooled");
+        assert_eq!(out.get_all("x-goog-api-key").iter().count(), 1);
+        assert!(out.get("authorization").is_none());
+        assert!(client_is_authorized(
+            &hm(&[("x-goog-api-key", "s3cret")]),
+            "s3cret"
+        ));
     }
 }

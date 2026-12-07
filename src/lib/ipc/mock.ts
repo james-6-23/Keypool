@@ -869,6 +869,8 @@ const DEFAULT_SETTINGS: Settings = {
   cooldownServerErrorSecs: 15,
   probeIntervalSecs: 60,
   creditsConcurrency: 10,
+  sessionAffinity: true,
+  authFailureThreshold: 2,
   claudeProbeModel: DEFAULT_CLAUDE_PROBE_MODEL,
   openrouterProbeModel: '',
   autostartServer: false,
@@ -1077,7 +1079,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   ): ProbeModelResult => {
     const protocol = overrides.protocol ?? 'openaiChat';
     const returned = overrides.returnedModel ?? modelId;
-    const reply = overrides.fullReply ?? `I am ${modelId}, a large language model.`;
+    const reply =
+      overrides.fullReply ?? `I am ${modelId}, a large language model.`;
     const isAnthropic = protocol === 'anthropicMessages';
     const defaultReqUrl = isAnthropic
       ? 'POST https://api.anthropic.com/v1/messages'
@@ -1179,14 +1182,24 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             id: 'chatcmpl-mock-01',
             object: 'chat.completion.chunk',
             model: returned,
-            choices: [{ index: 0, delta: { role: 'assistant', content: reply }, finish_reason: null }],
+            choices: [
+              {
+                index: 0,
+                delta: { role: 'assistant', content: reply },
+                finish_reason: null,
+              },
+            ],
           })}`,
           `data: ${JSON.stringify({
             id: 'chatcmpl-mock-01',
             object: 'chat.completion.chunk',
             model: returned,
             choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-            usage: { prompt_tokens: 21, completion_tokens: 28, total_tokens: 49 },
+            usage: {
+              prompt_tokens: 21,
+              completion_tokens: 28,
+              total_tokens: 49,
+            },
           })}`,
           'data: [DONE]',
         ].join('\n\n');
@@ -1420,7 +1433,9 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       .map((p) => ({ ...p }));
   }
 
-  function normalizeOptionalString(value: string | null | undefined): string | null {
+  function normalizeOptionalString(
+    value: string | null | undefined,
+  ): string | null {
     if (value === undefined || value === null) return null;
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
@@ -1432,7 +1447,12 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     baseUrl: string;
     livenessMode?: CustomPool['livenessMode'];
     livenessModel?: string | null;
-  }): { slug: string; displayName: string; baseUrl: string; livenessModel: string | null } {
+  }): {
+    slug: string;
+    displayName: string;
+    baseUrl: string;
+    livenessModel: string | null;
+  } {
     const slug = input.slug.trim();
     if (!CUSTOM_POOL_SLUG_RE.test(slug)) {
       throw new Error(
@@ -1449,12 +1469,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     }
     const livenessModel = normalizeOptionalString(input.livenessModel);
     if (input.livenessMode === 'oneTokenModel' && livenessModel === null) {
-      throw new Error('A liveness model is required when using 1-token model probing.');
+      throw new Error(
+        'A liveness model is required when using 1-token model probing.',
+      );
     }
     return { slug, displayName, baseUrl, livenessModel };
   }
 
-  function findPoolByProvider(provider: ApiKey['provider']): CustomPool | undefined {
+  function findPoolByProvider(
+    provider: ApiKey['provider'],
+  ): CustomPool | undefined {
     const slug = customPoolSlug(provider);
     return slug === null ? undefined : customPools.find((p) => p.slug === slug);
   }
@@ -1822,7 +1846,10 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
       for (const plaintext of parsed.valid) {
         const masked = maskKey(plaintext);
-        if (existingInProvider.has(plaintext) || existingInProvider.has(masked)) {
+        if (
+          existingInProvider.has(plaintext) ||
+          existingInProvider.has(masked)
+        ) {
           duplicatesExisting += 1;
           continue;
         }
@@ -2770,19 +2797,13 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const protocols: ProtocolDetection[] = [
         {
           protocol: 'openaiChat',
-          status:
-            preferred === 'geminiNative'
-              ? 'unsupported'
-              : 'verified',
+          status: preferred === 'geminiNative' ? 'unsupported' : 'verified',
           endpointUrl: `${v1Base}/chat/completions`,
           detail: preferred === 'geminiNative' ? 'HTTP 404' : 'GET /models 200',
         },
         {
           protocol: 'openaiResponses',
-          status:
-            preferred === 'geminiNative'
-              ? 'unsupported'
-              : 'verified',
+          status: preferred === 'geminiNative' ? 'unsupported' : 'verified',
           endpointUrl: `${v1Base}/responses`,
           detail:
             preferred === 'geminiNative'
@@ -3085,13 +3106,19 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
                       max_tokens: 128,
                       stream: true,
                       messages: [
-                        { role: 'user', content: input.customPrompt || 'Identify yourself.' },
+                        {
+                          role: 'user',
+                          content: input.customPrompt || 'Identify yourself.',
+                        },
                       ],
                     }
                   : {
                       model: modelId,
                       messages: [
-                        { role: 'user', content: input.customPrompt || 'Identify yourself.' },
+                        {
+                          role: 'user',
+                          content: input.customPrompt || 'Identify yourself.',
+                        },
                       ],
                       stream: true,
                       max_tokens: 128,
@@ -3421,7 +3448,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
       const saved: EndpointPresetSummary = {
         id,
-        label: input.label.trim() || extractHost(input.baseUrl) || input.baseUrl,
+        label:
+          input.label.trim() || extractHost(input.baseUrl) || input.baseUrl,
         baseUrl: input.baseUrl,
         rawUrlMode: input.rawUrlMode,
         protocolHint: input.protocolHint,
@@ -3464,9 +3492,9 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const since = input.since ? Date.parse(input.since) : null;
       const matches = testerHistory.filter((run) => {
         if (term) {
-          const models =
-            testerHistoryDetails.get(run.id)?.results.map((r) => r.modelId) ??
-            [run.summaryJson];
+          const models = testerHistoryDetails
+            .get(run.id)
+            ?.results.map((r) => r.modelId) ?? [run.summaryJson];
           const haystack = [
             run.host,
             run.baseUrl,
@@ -3886,7 +3914,10 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             1,
           ),
           ...MOCK_CATALOG.filter((m) => m.providerId === 'google').slice(0, 1),
-          ...MOCK_CATALOG.filter((m) => m.providerId === 'deepseek').slice(0, 1),
+          ...MOCK_CATALOG.filter((m) => m.providerId === 'deepseek').slice(
+            0,
+            1,
+          ),
         ].slice(0, limit);
       }
       return {
@@ -3957,7 +3988,10 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     },
 
     async testerModelsCatalogLookup(input): Promise<CatalogModel | null> {
-      const needle = input.modelId.trim().toLowerCase().replace(/^[^/]+\//, '');
+      const needle = input.modelId
+        .trim()
+        .toLowerCase()
+        .replace(/^[^/]+\//, '');
       const results = await this.testerModelsCatalogSearch({
         query: needle,
         baseUrl: input.baseUrl,

@@ -271,7 +271,7 @@ async fn a_key_still_cooling_is_left_alone() {
 #[tokio::test]
 async fn a_failed_probe_doubles_the_cooldown() {
     let mock = MockUpstream::start(Behavior::Json {
-        status: 429,
+        status: 403,
         body: "{}".into(),
     })
     .await;
@@ -1028,4 +1028,71 @@ async fn anthropic_compatible_models_liveness_probe_sends_version_and_anthropic_
     );
     assert!(!requests[1].has_header("x-api-key"));
     assert_eq!(requests[1].header("anthropic-version"), Some("2023-06-01"));
+}
+
+#[tokio::test]
+async fn an_inconclusive_probe_recools_without_escalating() {
+    // 429/5xx/unreachable say nothing about the key: no new failure, no
+    // doubled backoff — an upstream outage must not ratchet the whole pool.
+    for status in [429u16, 503] {
+        let mock = MockUpstream::start(Behavior::Json {
+            status,
+            body: "{}".into(),
+        })
+        .await;
+        let store = Store::open(temp_db()).unwrap();
+        let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+        store
+            .apply_key_action_for_test(&id, Duration::from_millis(1))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let config = Config {
+            cooldown_server_error_secs: 10,
+            ..Config::default()
+        };
+        let (p, _) = prober(&mock.base, store.clone(), config);
+
+        p.sweep().await.unwrap();
+        let after = store.key_by_id(&id).unwrap();
+        assert_eq!(after.status, KeyStatus::Cooling, "{status}");
+        assert_eq!(
+            after.consecutive_failures, 1,
+            "{status} counted as a failure"
+        );
+        let until = after.cooldown_until.unwrap();
+        assert!(
+            until < chrono::Utc::now() + chrono::Duration::seconds(11),
+            "{status} escalated the backoff"
+        );
+    }
+}
+
+#[tokio::test]
+async fn repeated_auth_failures_on_probe_kill_at_the_threshold() {
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 401,
+        body: r#"{"error":{"message":"User not found."}}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap().added[0].clone();
+    // A rate-limit cooldown is not an auth strike.
+    store
+        .apply_key_action_for_test(&id, Duration::from_millis(1))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+
+    p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    assert_eq!(
+        store.key_by_id(&id).unwrap().status,
+        KeyStatus::Cooling,
+        "first auth strike only cools"
+    );
+    p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    assert_eq!(
+        store.key_by_id(&id).unwrap().status,
+        KeyStatus::Dead,
+        "second consecutive auth strike kills"
+    );
 }

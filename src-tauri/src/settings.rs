@@ -144,6 +144,9 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.credits_concurrency > 50 {
         return Err(t(lang, M::CreditsConcurrencyHigh));
     }
+    if !(1..=10).contains(&cfg.auth_failure_threshold) {
+        return Err(t(lang, M::AuthFailureThresholdRange));
+    }
     if !cfg.upstream_base.starts_with("http://") && !cfg.upstream_base.starts_with("https://") {
         return Err(t(lang, M::UpstreamBaseScheme));
     }

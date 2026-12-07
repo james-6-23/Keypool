@@ -27,6 +27,7 @@ pub enum M<'a> {
     RetryMaxZero,
     CreditsConcurrencyZero,
     CreditsConcurrencyHigh,
+    AuthFailureThresholdRange,
     UpstreamBaseScheme,
     UpstreamBaseEndsInV1,
     DeepSeekUpstreamBaseScheme,
@@ -80,6 +81,8 @@ pub fn t(lang: Language, m: M<'_>) -> String {
             "retryMax is the total number of attempts, so it must be at least 1".into()
         }
 
+        M::AuthFailureThresholdRange if zh => "认证失败阈值需在 1 到 10 之间".into(),
+        M::AuthFailureThresholdRange => "authFailureThreshold must be between 1 and 10".into(),
         M::CreditsConcurrencyZero if zh => "检测并发至少为 1".into(),
         M::CreditsConcurrencyZero => "creditsConcurrency must be at least 1".into(),
 

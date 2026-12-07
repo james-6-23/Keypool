@@ -5,19 +5,25 @@ import type {
   CustomPoolProtocolPreset,
 } from '@/lib/ipc/types';
 import { slugifyPoolName } from '@/lib/providers';
-import type { ProviderIconId } from '@/lib/tester/providerCatalog';
+import type { PoolBrandIconId } from '@/components/PoolIcon';
 
 export type CustomPoolPresetId =
   | 'openai'
   | 'anthropic'
-  | 'newapi'
-  | 'siliconflow'
+  | 'gemini'
   | 'xai'
   | 'groq'
+  | 'nvidia'
+  | 'cerebras'
+  | 'minimax'
+  | 'zhipu'
+  | 'zai'
+  | 'opencodeGo'
   | 'ollama'
+  | 'newapi'
   | 'custom';
 
-export type CustomPoolPresetIcon = ProviderIconId | 'newapi' | 'custom';
+export type CustomPoolPresetIcon = PoolBrandIconId | 'custom';
 
 export interface CustomPoolChannelPreset {
   id: CustomPoolPresetId;
@@ -33,6 +39,10 @@ export interface CustomPoolChannelPreset {
   protocolPreset: CustomPoolProtocolPreset;
   openaiAuthScheme: CustomPoolAuthScheme | null;
   anthropicAuthScheme: CustomPoolAuthScheme | null;
+  /** Optional OpenAI path prefix override (e.g. Gemini's `/v1beta/openai`). */
+  openaiPathPrefix?: string;
+  /** Optional Anthropic Messages path override (e.g. MiniMax's `/anthropic/v1/messages`). */
+  anthropicMessagesPath?: string;
   balanceMode: CustomPoolBalanceMode;
   livenessMode: CustomPoolLivenessMode;
   keyPrefixHint: string | null;
@@ -68,33 +78,18 @@ export const CUSTOM_POOL_CHANNEL_PRESETS: readonly CustomPoolChannelPreset[] = [
     keyPrefixHint: 'sk-ant-',
   },
   {
-    id: 'newapi',
-    icon: 'newapi',
-    labelKey: 'pools.presets.items.newapi.label',
-    displayNameKey: 'pools.presets.items.newapi.displayName',
-    defaultSlug: 'newapi',
-    baseUrl: 'https://',
-    requiresCustomBaseUrl: true,
-    protocolPreset: 'dualRelay',
-    openaiAuthScheme: null,
-    anthropicAuthScheme: null,
-    balanceMode: 'newApi',
-    livenessMode: 'modelsEndpoint',
-    keyPrefixHint: 'sk-',
-  },
-  {
-    id: 'siliconflow',
-    icon: 'siliconflow',
-    labelKey: 'pools.presets.items.siliconflow.label',
-    displayNameKey: 'pools.presets.items.siliconflow.displayName',
-    defaultSlug: 'siliconflow',
-    baseUrl: 'https://api.siliconflow.cn',
-    protocolPreset: 'openAiCompatible',
+    id: 'gemini',
+    icon: 'gemini',
+    labelKey: 'pools.presets.items.gemini.label',
+    displayNameKey: 'pools.presets.items.gemini.displayName',
+    defaultSlug: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    protocolPreset: 'geminiNative',
     openaiAuthScheme: null,
     anthropicAuthScheme: null,
     balanceMode: 'none',
     livenessMode: 'modelsEndpoint',
-    keyPrefixHint: 'sk-',
+    keyPrefixHint: 'AIza',
   },
   {
     id: 'xai',
@@ -125,6 +120,95 @@ export const CUSTOM_POOL_CHANNEL_PRESETS: readonly CustomPoolChannelPreset[] = [
     keyPrefixHint: 'gsk_',
   },
   {
+    id: 'nvidia',
+    icon: 'nvidia',
+    labelKey: 'pools.presets.items.nvidia.label',
+    displayNameKey: 'pools.presets.items.nvidia.displayName',
+    defaultSlug: 'nvidia',
+    baseUrl: 'https://integrate.api.nvidia.com',
+    protocolPreset: 'openAiCompatible',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    balanceMode: 'none',
+    livenessMode: 'modelsEndpoint',
+    keyPrefixHint: 'nvapi-',
+  },
+  {
+    id: 'cerebras',
+    icon: 'cerebras',
+    labelKey: 'pools.presets.items.cerebras.label',
+    displayNameKey: 'pools.presets.items.cerebras.displayName',
+    defaultSlug: 'cerebras',
+    baseUrl: 'https://api.cerebras.ai',
+    protocolPreset: 'openAiCompatible',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    balanceMode: 'none',
+    livenessMode: 'modelsEndpoint',
+    keyPrefixHint: 'csk-',
+  },
+  {
+    id: 'minimax',
+    icon: 'minimax',
+    labelKey: 'pools.presets.items.minimax.label',
+    displayNameKey: 'pools.presets.items.minimax.displayName',
+    defaultSlug: 'minimax',
+    baseUrl: 'https://api.minimaxi.com',
+    protocolPreset: 'dualRelay',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    anthropicMessagesPath: '/anthropic/v1/messages',
+    balanceMode: 'none',
+    livenessMode: 'trafficOnly',
+    keyPrefixHint: null,
+  },
+  {
+    id: 'zhipu',
+    icon: 'zhipu',
+    labelKey: 'pools.presets.items.zhipu.label',
+    displayNameKey: 'pools.presets.items.zhipu.displayName',
+    defaultSlug: 'zhipu',
+    baseUrl: 'https://open.bigmodel.cn',
+    protocolPreset: 'dualRelay',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    openaiPathPrefix: '/api/paas/v4',
+    anthropicMessagesPath: '/api/anthropic/v1/messages',
+    balanceMode: 'none',
+    livenessMode: 'trafficOnly',
+    keyPrefixHint: null,
+  },
+  {
+    id: 'zai',
+    icon: 'zai',
+    labelKey: 'pools.presets.items.zai.label',
+    displayNameKey: 'pools.presets.items.zai.displayName',
+    defaultSlug: 'zai',
+    baseUrl: 'https://api.z.ai',
+    protocolPreset: 'dualRelay',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    openaiPathPrefix: '/api/paas/v4',
+    anthropicMessagesPath: '/api/anthropic/v1/messages',
+    balanceMode: 'none',
+    livenessMode: 'trafficOnly',
+    keyPrefixHint: null,
+  },
+  {
+    id: 'opencodeGo',
+    icon: 'opencode',
+    labelKey: 'pools.presets.items.opencodeGo.label',
+    displayNameKey: 'pools.presets.items.opencodeGo.displayName',
+    defaultSlug: 'opencode-go',
+    baseUrl: 'https://opencode.ai/zen/go',
+    protocolPreset: 'dualRelay',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    balanceMode: 'none',
+    livenessMode: 'trafficOnly',
+    keyPrefixHint: null,
+  },
+  {
     id: 'ollama',
     icon: 'ollama',
     labelKey: 'pools.presets.items.ollama.label',
@@ -137,6 +221,21 @@ export const CUSTOM_POOL_CHANNEL_PRESETS: readonly CustomPoolChannelPreset[] = [
     balanceMode: 'none',
     livenessMode: 'modelsEndpoint',
     keyPrefixHint: null,
+  },
+  {
+    id: 'newapi',
+    icon: 'newapi',
+    labelKey: 'pools.presets.items.newapi.label',
+    displayNameKey: 'pools.presets.items.newapi.displayName',
+    defaultSlug: 'newapi',
+    baseUrl: 'https://',
+    requiresCustomBaseUrl: true,
+    protocolPreset: 'dualRelay',
+    openaiAuthScheme: null,
+    anthropicAuthScheme: null,
+    balanceMode: 'newApi',
+    livenessMode: 'modelsEndpoint',
+    keyPrefixHint: 'sk-',
   },
   {
     id: 'custom',

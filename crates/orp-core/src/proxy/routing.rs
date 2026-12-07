@@ -14,10 +14,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::provider::{
-    error_dialect_for_path, parse_custom_pool_path, provider_spec, route_by_client_path, ApiFormat,
-    CustomPoolRegistry, ErrorDialect,
+    error_dialect_for_path, gemini_native_tail, is_gemini_stream_path, parse_custom_pool_path,
+    provider_spec, route_by_client_path, ApiFormat, CustomPoolRegistry, ErrorDialect,
 };
-use crate::proxy::headers::UpstreamHeaderPolicy;
+use crate::proxy::headers::{strip_query_key, UpstreamHeaderPolicy};
 use crate::proxy::keysource::{KeyCapability, SelectionQuery};
 use crate::proxy::server::AppState;
 use crate::types::{ErrorKind, KeyProvider, RequestLog, RequestOrigin};
@@ -67,6 +67,10 @@ pub(crate) struct ResolvedRoute {
     pub header_policy: UpstreamHeaderPolicy,
     pub format: ApiFormat,
     pub dialect: ErrorDialect,
+    /// Relay incrementally even when the upstream response is not
+    /// `text/event-stream` (Gemini `:streamGenerateContent` without
+    /// `alt=sse` streams a chunked JSON array).
+    pub force_stream: bool,
 }
 
 /// Resolve a local client route into its upstream URL, isolated pool query,
@@ -95,18 +99,31 @@ pub(crate) fn resolve_route(
             ),
             format: route.format,
             dialect: route.error_dialect,
+            force_stream: false,
         });
     }
 
     if let Some((slug, format)) = parse_custom_pool_path(client_path) {
         let pool = custom_pools.get(slug)?;
         let resolved = pool.resolve_endpoint(format)?;
+        let (url, force_stream) = if format == ApiFormat::GeminiNative {
+            let (_, tail) = client_path.strip_prefix("/p/")?.split_once('/')?;
+            let native_tail = gemini_native_tail(tail)?;
+            let query = strip_query_key(query);
+            (
+                append_query(&pool.gemini_native_url(native_tail), query.as_deref()),
+                is_gemini_stream_path(client_path),
+            )
+        } else {
+            (append_query(&resolved.upstream_url, query), false)
+        };
         return Some(ResolvedRoute {
-            url: append_query(&resolved.upstream_url, query),
+            url,
             selection: SelectionQuery::provider(KeyProvider::Custom(pool.slug.clone())),
             header_policy: UpstreamHeaderPolicy::new(resolved.auth_scheme, false),
             format,
             dialect: resolved.error_dialect,
+            force_stream,
         });
     }
 
@@ -170,12 +187,38 @@ pub(crate) fn error_response(
                 "message": message,
             }
         }),
+        ErrorDialect::Google => json!({
+            "error": {
+                "code": status.as_u16(),
+                "message": message,
+                "status": google_status_name(status),
+            }
+        }),
     };
     let mut resp = Response::new(Body::from(payload.to_string()));
     *resp.status_mut() = status;
     resp.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     resp
+}
+
+/// Canonical Google RPC status name for an HTTP status (used by the Gemini
+/// error envelope so `google-genai` clients raise the right exception type).
+fn google_status_name(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        400 | 413 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 | 405 => "NOT_FOUND",
+        409 => "ABORTED",
+        429 => "RESOURCE_EXHAUSTED",
+        499 => "CANCELLED",
+        501 => "UNIMPLEMENTED",
+        503 => "UNAVAILABLE",
+        504 => "DEADLINE_EXCEEDED",
+        500..=599 => "INTERNAL",
+        _ => "UNKNOWN",
+    }
 }
 
 /// CONTRACT.md §3.1 `notRouted`: record a request the router refused, then

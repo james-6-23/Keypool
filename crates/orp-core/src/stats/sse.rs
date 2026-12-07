@@ -1,5 +1,6 @@
 //! Incremental, byte-preserving token usage extraction for OpenAI Chat
-//! Completions, OpenAI/DeepSeek Responses, and Anthropic Messages.
+//! Completions, OpenAI/DeepSeek Responses, Anthropic Messages, and Google
+//! Gemini native `generateContent` / `streamGenerateContent`.
 //!
 //! Operates strictly on a read-only tee of raw bytes: never mutates or buffers
 //! the relayed body, caps per-line scratch memory so a pathological upstream
@@ -114,6 +115,20 @@ pub fn extract_usage_from_body(format: ApiFormat, body: &[u8]) -> TokenUsage {
         return TokenUsage::default();
     };
     let trimmed = text.trim();
+    if format == ApiFormat::GeminiNative && trimmed.starts_with('[') {
+        // Gemini `:streamGenerateContent` without `alt=sse` returns a JSON
+        // array of chunks; the last chunk carrying `usageMetadata` wins.
+        let Ok(Value::Array(chunks)) = serde_json::from_str::<Value>(trimmed) else {
+            return TokenUsage::default();
+        };
+        let mut usage = TokenUsage::default();
+        for chunk in &chunks {
+            if let Some(extracted) = extract_usage_from_value(format, chunk) {
+                usage.merge(extracted);
+            }
+        }
+        return usage;
+    }
     if !trimmed.starts_with('{') {
         return TokenUsage::default();
     }
@@ -180,6 +195,23 @@ fn extract_usage_from_value(format: ApiFormat, v: &Value) -> Option<TokenUsage> 
                 completion_tokens: completion,
             })
         }
+        ApiFormat::GeminiNative => {
+            // `usageMetadata` appears on every streamed chunk (cumulative) and
+            // on non-streaming responses. Thinking tokens are billed as output.
+            let usage = v.get("usageMetadata")?;
+            let prompt = u64_field(usage, "promptTokenCount");
+            let candidates = u64_field(usage, "candidatesTokenCount");
+            let thoughts = u64_field(usage, "thoughtsTokenCount");
+            let completion = if candidates.is_some() || thoughts.is_some() {
+                Some(candidates.unwrap_or(0) + thoughts.unwrap_or(0))
+            } else {
+                None
+            };
+            (prompt.is_some() || completion.is_some()).then_some(TokenUsage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+            })
+        }
     }
 }
 
@@ -230,5 +262,32 @@ mod tests {
         let usage = extract_usage_from_body(ApiFormat::ChatCompletions, body);
         assert_eq!(usage.prompt_tokens, Some(10));
         assert_eq!(usage.completion_tokens, Some(20));
+    }
+
+    #[test]
+    fn gemini_native_usage_from_sse_json_and_chunk_array() {
+        let mut p = SseUsageParser::new(ApiFormat::GeminiNative);
+        p.push_chunk(b"data: {\"candidates\":[],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1}}\r\n\r\n");
+        p.push_chunk(b"data: {\"candidates\":[],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":9,\"thoughtsTokenCount\":3}}\r\n\r\n");
+        let usage = p.finish();
+        assert_eq!(usage.prompt_tokens, Some(4));
+        assert_eq!(usage.completion_tokens, Some(12));
+
+        let body =
+            br#"{"candidates":[],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":6}}"#;
+        let usage = extract_usage_from_body(ApiFormat::GeminiNative, body);
+        assert_eq!(usage.prompt_tokens, Some(2));
+        assert_eq!(usage.completion_tokens, Some(6));
+
+        let array = br#"[{"candidates":[]},{"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":8}}]"#;
+        let usage = extract_usage_from_body(ApiFormat::GeminiNative, array);
+        assert_eq!(usage.prompt_tokens, Some(7));
+        assert_eq!(usage.completion_tokens, Some(8));
+
+        // Arrays are only interpreted for Gemini.
+        assert_eq!(
+            extract_usage_from_body(ApiFormat::ChatCompletions, array),
+            TokenUsage::default()
+        );
     }
 }

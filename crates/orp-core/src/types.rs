@@ -119,6 +119,9 @@ pub enum CustomPoolProtocolPreset {
     OpenAiCompatible,
     AnthropicCompatible,
     DualRelay,
+    /// Google Gemini native API (`/v1beta/models/{model}:generateContent`,
+    /// `x-goog-api-key` auth) plus Gemini's OpenAI-compatible Chat Completions.
+    GeminiNative,
 }
 
 impl CustomPoolProtocolPreset {
@@ -127,6 +130,7 @@ impl CustomPoolProtocolPreset {
             Self::OpenAiCompatible => "openAiCompatible",
             Self::AnthropicCompatible => "anthropicCompatible",
             Self::DualRelay => "dualRelay",
+            Self::GeminiNative => "geminiNative",
         }
     }
 }
@@ -139,6 +143,7 @@ impl FromStr for CustomPoolProtocolPreset {
             "openAiCompatible" => Ok(Self::OpenAiCompatible),
             "anthropicCompatible" => Ok(Self::AnthropicCompatible),
             "dualRelay" => Ok(Self::DualRelay),
+            "geminiNative" => Ok(Self::GeminiNative),
             other => Err(format!("unknown custom pool protocol preset {other:?}")),
         }
     }
@@ -781,6 +786,10 @@ mod tests {
         assert_eq!(
             json_of(&CustomPoolProtocolPreset::DualRelay),
             "\"dualRelay\""
+        );
+        assert_eq!(
+            json_of(&CustomPoolProtocolPreset::GeminiNative),
+            "\"geminiNative\""
         );
         assert_eq!(json_of(&CustomPoolAuthScheme::Bearer), "\"bearer\"");
         assert_eq!(json_of(&CustomPoolAuthScheme::XApiKey), "\"xApiKey\"");

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Loader2,
   Lock,
@@ -57,7 +56,11 @@ import {
   type EndpointAuth,
   type PromotePresetToPoolResult,
 } from '@/lib/ipc';
-import { buildProxyClientSnippet, slugifyPoolName } from '@/lib/providers';
+import {
+  buildProxyClientSnippet,
+  slugifyPoolName,
+  type ProxyClientKind,
+} from '@/lib/providers';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -93,6 +96,40 @@ const PROTOCOL_PRESETS: readonly CustomPoolProtocolPreset[] = [
   'anthropicCompatible',
   'dualRelay',
 ];
+
+/**
+ * Gemini's native protocol is niche: it is only offered for the Gemini
+ * channel (or a pool already using it), alongside Gemini's OpenAI-compatible
+ * mode. Anthropic / dual-relay make no sense for Gemini upstreams.
+ */
+const GEMINI_OPENAI_COMPAT_PREFIX = '/v1beta/openai';
+
+const GEMINI_PROTOCOL_PRESETS: readonly CustomPoolProtocolPreset[] = [
+  'geminiNative',
+  'openAiCompatible',
+];
+
+const SNIPPET_CLIENT_LABELS: Record<ProxyClientKind, string> = {
+  openai: 'OpenAI SDK',
+  claude: 'Claude Code',
+  gemini: 'Gemini CLI',
+};
+
+/** Client snippets a protocol preset can serve, preferred first. */
+function snippetClientsFor(
+  preset: CustomPoolProtocolPreset,
+): readonly ProxyClientKind[] {
+  switch (preset) {
+    case 'anthropicCompatible':
+      return ['claude'];
+    case 'dualRelay':
+      return ['openai', 'claude'];
+    case 'geminiNative':
+      return ['gemini', 'openai'];
+    case 'openAiCompatible':
+      return ['openai'];
+  }
+}
 
 const BALANCE_MODES: readonly CustomPoolBalanceMode[] = ['none', 'newApi'];
 
@@ -157,8 +194,7 @@ export function CustomPoolDialog({
   const [baseUrl, setBaseUrl] = useState('');
   const [protocolPreset, setProtocolPreset] =
     useState<CustomPoolProtocolPreset>('openAiCompatible');
-  const [balanceMode, setBalanceMode] =
-    useState<CustomPoolBalanceMode>('none');
+  const [balanceMode, setBalanceMode] = useState<CustomPoolBalanceMode>('none');
   const [livenessMode, setLivenessMode] =
     useState<CustomPoolLivenessMode>('trafficOnly');
   const [livenessModel, setLivenessModel] = useState('');
@@ -172,10 +208,10 @@ export function CustomPoolDialog({
   const [balancePath, setBalancePath] = useState('');
   const [keyPrefixHint, setKeyPrefixHint] = useState('');
   const [keyLabel, setKeyLabel] = useState('');
-  const [copiedTarget, setCopiedTarget] = useState<'openai' | 'claude' | null>(
+  const [copiedTarget, setCopiedTarget] = useState<ProxyClientKind | null>(
     null,
   );
-  const [snippetTab, setSnippetTab] = useState<'openai' | 'claude'>('openai');
+  const [snippetTab, setSnippetTab] = useState<ProxyClientKind>('openai');
 
   useEffect(() => {
     if (!open) return;
@@ -200,17 +236,15 @@ export function CustomPoolDialog({
       setAdvancedOpen(
         Boolean(
           editingPool.openaiAuthScheme ||
-            editingPool.anthropicAuthScheme ||
-            editingPool.openaiPathPrefix ||
-            editingPool.anthropicMessagesPath ||
-            editingPool.balancePath ||
-            editingPool.keyPrefixHint,
+          editingPool.anthropicAuthScheme ||
+          editingPool.openaiPathPrefix ||
+          editingPool.anthropicMessagesPath ||
+          editingPool.balancePath ||
+          editingPool.keyPrefixHint,
         ),
       );
       setSnippetTab(
-        editingPool.protocolPreset === 'anthropicCompatible'
-          ? 'claude'
-          : 'openai',
+        snippetClientsFor(editingPool.protocolPreset)[0] ?? 'openai',
       );
     } else if (promoteContext) {
       setDisplayName(promoteContext.defaultDisplayName);
@@ -230,9 +264,7 @@ export function CustomPoolDialog({
       setKeyLabel('');
       setAdvancedOpen(false);
       setSnippetTab(
-        promoteContext.defaultProtocolPreset === 'anthropicCompatible'
-          ? 'claude'
-          : 'openai',
+        snippetClientsFor(promoteContext.defaultProtocolPreset)[0] ?? 'openai',
       );
     } else {
       setDisplayName('');
@@ -255,12 +287,36 @@ export function CustomPoolDialog({
     }
   }, [open, editingPool, promoteContext]);
 
-  useEffect(() => {
-    if (protocolPreset === 'anthropicCompatible') {
-      setSnippetTab('claude');
-    } else if (protocolPreset === 'openAiCompatible') {
-      setSnippetTab('openai');
+  const snippetClients = snippetClientsFor(protocolPreset);
+
+  const showGeminiProtocols =
+    selectedPresetId === 'gemini' ||
+    protocolPreset === 'geminiNative' ||
+    editingPool?.protocolPreset === 'geminiNative';
+  const protocolOptions = showGeminiProtocols
+    ? GEMINI_PROTOCOL_PRESETS
+    : PROTOCOL_PRESETS;
+
+  const handleSelectProtocol = (next: CustomPoolProtocolPreset) => {
+    setProtocolPreset(next);
+    if (!showGeminiProtocols) return;
+    // Gemini's OpenAI-compatible layer lives under `/v1beta/openai`; the
+    // native preset applies that prefix by default on the backend.
+    if (next === 'openAiCompatible' && !openaiPathPrefix.trim()) {
+      setOpenaiPathPrefix(GEMINI_OPENAI_COMPAT_PREFIX);
+    } else if (
+      next === 'geminiNative' &&
+      openaiPathPrefix.trim() === GEMINI_OPENAI_COMPAT_PREFIX
+    ) {
+      setOpenaiPathPrefix('');
     }
+  };
+
+  useEffect(() => {
+    const clients = snippetClientsFor(protocolPreset);
+    setSnippetTab((current) =>
+      clients.includes(current) ? current : (clients[0] ?? 'openai'),
+    );
   }, [protocolPreset]);
 
   const port = status.data?.port ?? settings.data?.port ?? 3100;
@@ -299,7 +355,7 @@ export function CustomPoolDialog({
 
   const previewSlug = trimmedSlug || 'my-relay';
   const localOpenAiRoute = `http://127.0.0.1:${port}/p/${previewSlug}/v1`;
-  const localClaudeRoute = `http://127.0.0.1:${port}/p/${previewSlug}`;
+  const localRootRoute = `http://127.0.0.1:${port}/p/${previewSlug}`;
 
   const previewSnippet = useMemo(
     () =>
@@ -312,7 +368,7 @@ export function CustomPoolDialog({
     [previewSlug, snippetTab, port, proxyApiKey],
   );
 
-  const copySnippet = async (target: 'openai' | 'claude') => {
+  const copySnippet = async (target: ProxyClientKind) => {
     const text = buildProxyClientSnippet(
       customProviderId(previewSlug),
       target,
@@ -376,13 +432,11 @@ export function CustomPoolDialog({
     setLivenessModel('');
     setOpenaiAuthScheme(preset.openaiAuthScheme ?? 'default');
     setAnthropicAuthScheme(preset.anthropicAuthScheme ?? 'default');
-    setOpenaiPathPrefix('');
-    setAnthropicMessagesPath('');
+    setOpenaiPathPrefix(preset.openaiPathPrefix ?? '');
+    setAnthropicMessagesPath(preset.anthropicMessagesPath ?? '');
     setBalancePath('');
     setKeyPrefixHint(preset.keyPrefixHint ?? '');
-    setSnippetTab(
-      preset.protocolPreset === 'anthropicCompatible' ? 'claude' : 'openai',
-    );
+    setSnippetTab(snippetClientsFor(preset.protocolPreset)[0] ?? 'openai');
 
     if (preset.requiresCustomBaseUrl) {
       window.setTimeout(() => {
@@ -399,8 +453,7 @@ export function CustomPoolDialog({
     displayName: trimmedName,
     baseUrl: trimmedUrl,
     protocolPreset,
-    openaiAuthScheme:
-      openaiAuthScheme === 'default' ? null : openaiAuthScheme,
+    openaiAuthScheme: openaiAuthScheme === 'default' ? null : openaiAuthScheme,
     anthropicAuthScheme:
       anthropicAuthScheme === 'default' ? null : anthropicAuthScheme,
     openaiPathPrefix: openaiPathPrefix.trim() || null,
@@ -484,11 +537,6 @@ export function CustomPoolDialog({
       ? t('pools.dialog.promoteDesc')
       : t('pools.dialog.createDesc');
 
-  const showOpenAiOption =
-    protocolPreset === 'openAiCompatible' || protocolPreset === 'dualRelay';
-  const showClaudeOption =
-    protocolPreset === 'anthropicCompatible' || protocolPreset === 'dualRelay';
-
   return (
     <Dialog
       open={open}
@@ -497,459 +545,495 @@ export function CustomPoolDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-h-[88vh] max-w-[38rem] overflow-y-auto">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[min(88vh,820px)] max-w-[42rem] flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b border-border/50 px-6 pb-4 pr-12 pt-5">
           <DialogTitle className="flex items-center gap-2">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
-              <PoolIcon
-                pool={{ slug, displayName, baseUrl }}
-                size={15}
-              />
+              <PoolIcon pool={{ slug, displayName, baseUrl }} size={15} />
             </span>
             <span>{title}</span>
           </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {isCreate && (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                <Label>{t('pools.presets.title')}</Label>
-                <span className="text-[11px] text-muted-foreground">
-                  {t('pools.presets.hint')}
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-6 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {isCreate && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                  <Label>{t('pools.presets.title')}</Label>
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('pools.presets.hint')}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label={t('pools.presets.title')}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {CUSTOM_POOL_CHANNEL_PRESETS.map((preset) => {
+                    const active = activePresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-preset-id={preset.id}
+                        onClick={() => handleSelectChannelPreset(preset)}
+                        className={cn(
+                          'inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          active
+                            ? 'border-primary/55 bg-primary/12 text-primary shadow-sm'
+                            : 'glass-pill text-foreground/90 hover:border-primary/40 hover:text-primary',
+                        )}
+                      >
+                        <span aria-hidden className="inline-flex shrink-0">
+                          <ChannelPresetIcon icon={preset.icon} size={14} />
+                        </span>
+                        <span>{t(preset.labelKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {isPromote && promoteContext && (
+              <div className="flex items-center gap-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-[11.5px] text-foreground/90">
+                <Lock
+                  className="h-3.5 w-3.5 shrink-0 text-primary"
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1">
+                  {promoteContext.auth.kind === 'preset'
+                    ? t('pools.promote.presetAuthNotice', {
+                        key: promoteContext.keyMaskedHint ?? '•••',
+                      })
+                    : promoteContext.auth.kind === 'historyRun'
+                      ? t('pools.promote.historyRunAuthNotice', {
+                          key: promoteContext.keyMaskedHint ?? '•••',
+                        })
+                      : promoteContext.auth.kind === 'ephemeral'
+                        ? t('pools.promote.ephemeralAuthNotice', {
+                            count:
+                              1 + (promoteContext.extraApiKeys?.length ?? 0),
+                          })
+                        : t('pools.promote.noAuthNotice')}
                 </span>
               </div>
+            )}
+
+            {/* Name & Slug */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="pool-display-name">
+                  {t('pools.field.displayName')}
+                </Label>
+                <Input
+                  id="pool-display-name"
+                  value={displayName}
+                  onChange={(e) => handleDisplayNameChange(e.target.value)}
+                  placeholder={t('pools.field.displayNamePlaceholder')}
+                  maxLength={64}
+                  autoFocus
+                />
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="pool-slug">{t('pools.field.slug')}</Label>
+                <Input
+                  id="pool-slug"
+                  value={slug}
+                  disabled={isEdit}
+                  onChange={(e) => {
+                    setSlugEdited(true);
+                    setSlug(e.target.value.toLowerCase());
+                  }}
+                  placeholder="new-api"
+                  className="font-mono text-[12px]"
+                  maxLength={32}
+                />
+                {trimmedSlug.length > 0 && !slugValid ? (
+                  <p className="text-[11px] text-status-dead">
+                    {t('pools.validation.slug')}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {isEdit
+                      ? t('pools.field.slugImmutable')
+                      : t('pools.field.slugHelp')}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Upstream Base URL */}
+            <div className="space-y-1.5">
+              <Label htmlFor="pool-base-url">{t('pools.field.baseUrl')}</Label>
+              <Input
+                ref={baseUrlInputRef}
+                id="pool-base-url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://relay.example.com"
+                className="font-mono text-[12px]"
+              />
+              {isSchemeOnlyUrl ? (
+                <p className="text-[11px] text-primary/90">
+                  {t('pools.presets.enterHostHint')}
+                </p>
+              ) : trimmedUrl.length > 0 && !urlValid ? (
+                <p className="text-[11px] text-status-dead">
+                  {t('settings.validation.urlScheme')}
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('pools.field.baseUrlHelp')}
+                </p>
+              )}
+            </div>
+
+            {/* Protocol Preset */}
+            <div className="space-y-1.5">
+              <Label>{t('pools.field.protocolPreset')}</Label>
               <div
-                role="group"
-                aria-label={t('pools.presets.title')}
-                className="flex flex-wrap items-center gap-1.5"
+                className={cn(
+                  'grid grid-cols-1 gap-2',
+                  protocolOptions.length === 2
+                    ? 'sm:grid-cols-2'
+                    : 'sm:grid-cols-3',
+                )}
               >
-                {CUSTOM_POOL_CHANNEL_PRESETS.map((preset) => {
-                  const active = activePresetId === preset.id;
+                {protocolOptions.map((preset) => {
+                  const active = protocolPreset === preset;
                   return (
                     <button
-                      key={preset.id}
+                      key={preset}
                       type="button"
                       aria-pressed={active}
-                      data-preset-id={preset.id}
-                      onClick={() => handleSelectChannelPreset(preset)}
+                      onClick={() => handleSelectProtocol(preset)}
                       className={cn(
-                        'inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'min-w-0 rounded-xl border px-3 py-2.5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         active
-                          ? 'border-primary/55 bg-primary/12 text-primary shadow-sm'
-                          : 'glass-pill text-foreground/90 hover:border-primary/40 hover:text-primary',
+                          ? 'border-primary/50 bg-primary/10 text-foreground shadow-sm'
+                          : 'border-border/65 bg-background/50 text-muted-foreground hover:border-foreground/25 hover:text-foreground',
                       )}
                     >
-                      <span aria-hidden className="inline-flex shrink-0">
-                        <ChannelPresetIcon icon={preset.icon} size={14} />
-                      </span>
-                      <span>{t(preset.labelKey)}</span>
+                      <div className="text-[12px] font-semibold">
+                        {t(`pools.protocol.${preset}.title`)}
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] leading-snug opacity-80">
+                        {t(`pools.protocol.${preset}.desc`)}
+                      </div>
                     </button>
                   );
                 })}
               </div>
             </div>
-          )}
 
-          {isPromote && promoteContext && (
-            <div className="flex items-center gap-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-[11.5px] text-foreground/90">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-              <span className="min-w-0 flex-1">
-                {promoteContext.auth.kind === 'preset'
-                  ? t('pools.promote.presetAuthNotice', {
-                      key: promoteContext.keyMaskedHint ?? '•••',
-                    })
-                  : promoteContext.auth.kind === 'historyRun'
-                    ? t('pools.promote.historyRunAuthNotice', {
-                        key: promoteContext.keyMaskedHint ?? '•••',
-                      })
-                    : promoteContext.auth.kind === 'ephemeral'
-                      ? t('pools.promote.ephemeralAuthNotice', {
-                          count:
-                            1 + (promoteContext.extraApiKeys?.length ?? 0),
-                        })
-                      : t('pools.promote.noAuthNotice')}
-              </span>
-            </div>
-          )}
-
-          {/* Name & Slug */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-display-name">
-                {t('pools.field.displayName')}
-              </Label>
-              <Input
-                id="pool-display-name"
-                value={displayName}
-                onChange={(e) => handleDisplayNameChange(e.target.value)}
-                placeholder={t('pools.field.displayNamePlaceholder')}
-                maxLength={64}
-                autoFocus
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-slug">{t('pools.field.slug')}</Label>
-              <Input
-                id="pool-slug"
-                value={slug}
-                disabled={isEdit}
-                onChange={(e) => {
-                  setSlugEdited(true);
-                  setSlug(e.target.value.toLowerCase());
-                }}
-                placeholder="new-api"
-                className="font-mono text-[12px]"
-                maxLength={32}
-              />
-              {trimmedSlug.length > 0 && !slugValid ? (
-                <p className="text-[11px] text-status-dead">
-                  {t('pools.validation.slug')}
-                </p>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  {isEdit
-                    ? t('pools.field.slugImmutable')
-                    : t('pools.field.slugHelp')}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Upstream Base URL */}
-          <div className="space-y-1.5">
-            <Label htmlFor="pool-base-url">{t('pools.field.baseUrl')}</Label>
-            <Input
-              ref={baseUrlInputRef}
-              id="pool-base-url"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="https://relay.example.com"
-              className="font-mono text-[12px]"
-            />
-            {isSchemeOnlyUrl ? (
-              <p className="text-[11px] text-primary/90">
-                {t('pools.presets.enterHostHint')}
-              </p>
-            ) : trimmedUrl.length > 0 && !urlValid ? (
-              <p className="text-[11px] text-status-dead">
-                {t('settings.validation.urlScheme')}
-              </p>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">
-                {t('pools.field.baseUrlHelp')}
-              </p>
-            )}
-          </div>
-
-          {/* Protocol Preset */}
-          <div className="space-y-1.5">
-            <Label>{t('pools.field.protocolPreset')}</Label>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {PROTOCOL_PRESETS.map((preset) => {
-                const active = protocolPreset === preset;
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setProtocolPreset(preset)}
-                    className={cn(
-                      'rounded-xl border px-3 py-2 text-left transition-all',
-                      active
-                        ? 'border-primary/50 bg-primary/10 text-foreground shadow-sm'
-                        : 'border-border/65 bg-background/50 text-muted-foreground hover:border-foreground/25 hover:text-foreground',
-                    )}
-                  >
-                    <div className="text-[12px] font-semibold">
-                      {t(`pools.protocol.${preset}.title`)}
+            {/* Live Route Preview & Env Snippet */}
+            <div className="min-w-0 overflow-hidden rounded-xl border border-border/65 bg-foreground/[0.025]">
+              <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-2.5">
+                <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-foreground">
+                  <Terminal
+                    className="h-3.5 w-3.5 shrink-0 text-primary"
+                    aria-hidden
+                  />
+                  <span className="truncate">{t('pools.preview.title')}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {snippetClients.length > 1 ? (
+                    <div
+                      role="tablist"
+                      className="flex items-center rounded-full border border-border/60 bg-background/50 p-0.5"
+                    >
+                      {snippetClients.map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          role="tab"
+                          aria-selected={snippetTab === tab}
+                          onClick={() => setSnippetTab(tab)}
+                          className={cn(
+                            'rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                            snippetTab === tab
+                              ? 'bg-primary/15 text-primary'
+                              : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {SNIPPET_CLIENT_LABELS[tab]}
+                        </button>
+                      ))}
                     </div>
-                    <div className="mt-0.5 text-[10.5px] leading-snug opacity-80">
-                      {t(`pools.protocol.${preset}.desc`)}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Live Route Preview & Env Snippet */}
-          <div className="rounded-xl border border-border/65 bg-foreground/[0.025] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-foreground">
-                <Terminal className="h-3.5 w-3.5 text-primary" aria-hidden />
-                <span>{t('pools.preview.title')}</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {showOpenAiOption && (
-                  <button
-                    type="button"
-                    onClick={() => setSnippetTab('openai')}
-                    className={cn(
-                      'rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors',
-                      snippetTab === 'openai'
-                        ? 'bg-primary/15 text-primary'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    OpenAI SDK
-                  </button>
-                )}
-                {showClaudeOption && (
-                  <button
-                    type="button"
-                    onClick={() => setSnippetTab('claude')}
-                    className={cn(
-                      'rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors',
-                      snippetTab === 'claude'
-                        ? 'bg-primary/15 text-primary'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    Claude Code
-                  </button>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-6 gap-1 rounded-full px-2 text-[10.5px]"
-                  onClick={() => void copySnippet(snippetTab)}
-                >
-                  {copiedTarget === snippetTab ? (
-                    <Check className="h-3 w-3 text-status-active" />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <span className="rounded-full bg-primary/12 px-2.5 py-0.5 text-[10.5px] font-medium text-primary">
+                      {SNIPPET_CLIENT_LABELS[snippetTab]}
+                    </span>
                   )}
-                  <span>{t('common.copy')}</span>
-                </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 gap-1 rounded-full px-2 text-[10.5px]"
+                    onClick={() => void copySnippet(snippetTab)}
+                  >
+                    {copiedTarget === snippetTab ? (
+                      <Check className="h-3 w-3 text-status-active" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{t('common.copy')}</span>
+                  </Button>
+                </div>
+              </div>
+              <div className="break-all px-3 pb-2 font-mono text-[11px] text-primary">
+                {snippetTab === 'openai' ? localOpenAiRoute : localRootRoute}
+              </div>
+              <pre className="whitespace-pre-wrap break-all border-t border-border/50 bg-zinc-950/90 px-3 py-2.5 font-mono text-[10.5px] leading-relaxed text-zinc-200">
+                <code>{previewSnippet}</code>
+              </pre>
+            </div>
+
+            {/* Balance & Liveness Strategy */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="pool-balance-mode">
+                  {t('pools.field.balanceMode')}
+                </Label>
+                <Select
+                  value={balanceMode}
+                  onValueChange={(v) =>
+                    setBalanceMode(v as CustomPoolBalanceMode)
+                  }
+                >
+                  <SelectTrigger
+                    id="pool-balance-mode"
+                    className="h-9 text-[12px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BALANCE_MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {t(`pools.balance.${m}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="pool-liveness-mode">
+                  {t('pools.field.livenessMode')}
+                </Label>
+                <Select
+                  value={livenessMode}
+                  onValueChange={(v) =>
+                    setLivenessMode(v as CustomPoolLivenessMode)
+                  }
+                >
+                  <SelectTrigger
+                    id="pool-liveness-mode"
+                    className="h-9 text-[12px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {LIVENESS_MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {t(`pools.liveness.${m}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
-            <div className="mt-1.5 font-mono text-[11px] text-primary">
-              {snippetTab === 'claude' ? localClaudeRoute : localOpenAiRoute}
-            </div>
-            <pre className="mt-2 overflow-x-auto rounded-lg bg-zinc-950/90 px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-zinc-200">
-              <code>{previewSnippet}</code>
-            </pre>
-          </div>
 
-          {/* Balance & Liveness Strategy */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-balance-mode">
-                {t('pools.field.balanceMode')}
-              </Label>
-              <Select
-                value={balanceMode}
-                onValueChange={(v) =>
-                  setBalanceMode(v as CustomPoolBalanceMode)
-                }
-              >
-                <SelectTrigger id="pool-balance-mode" className="h-9 text-[12px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {BALANCE_MODES.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {t(`pools.balance.${m}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-liveness-mode">
-                {t('pools.field.livenessMode')}
-              </Label>
-              <Select
-                value={livenessMode}
-                onValueChange={(v) =>
-                  setLivenessMode(v as CustomPoolLivenessMode)
-                }
-              >
-                <SelectTrigger id="pool-liveness-mode" className="h-9 text-[12px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {LIVENESS_MODES.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {t(`pools.liveness.${m}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {livenessMode === 'oneTokenModel' && (
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-liveness-model">
-                {t('pools.field.livenessModel')}
-              </Label>
-              <Input
-                id="pool-liveness-model"
-                value={livenessModel}
-                onChange={(e) => setLivenessModel(e.target.value)}
-                placeholder={t('pools.field.livenessModelPlaceholder')}
-                className="font-mono text-[12px]"
-              />
-              {!livenessValid && (
-                <p className="text-[11px] text-status-dead">
-                  {t('pools.validation.livenessModel')}
-                </p>
-              )}
-            </div>
-          )}
-
-          {isPromote && promoteContext && promoteContext.auth.kind !== 'none' && (
-            <div className="space-y-1.5">
-              <Label htmlFor="pool-promote-key-label">
-                {t('pools.promote.keyLabel')}
-              </Label>
-              <Input
-                id="pool-promote-key-label"
-                value={keyLabel}
-                onChange={(e) => setKeyLabel(e.target.value)}
-                placeholder={t('pools.promote.keyLabelPlaceholder')}
-                maxLength={64}
-              />
-            </div>
-          )}
-
-          {/* Optional Advanced Auth / Path Overrides */}
-          <div className="rounded-xl border border-border/60">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-3 py-2 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <span>{t('pools.field.advancedSection')}</span>
-              {advancedOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-              )}
-            </button>
-            {advancedOpen && (
-              <div className="space-y-3 border-t border-border/50 px-3 pb-3 pt-2.5">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-openai-auth">
-                      {t('pools.field.openaiAuthScheme')}
-                    </Label>
-                    <Select
-                      value={openaiAuthScheme}
-                      onValueChange={(v) =>
-                        setOpenaiAuthScheme(v as AuthSchemeOption)
-                      }
-                    >
-                      <SelectTrigger id="pool-openai-auth" className="h-8 text-[12px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="default">
-                          {t('pools.auth.defaultBearer')}
-                        </SelectItem>
-                        <SelectItem value="bearer">
-                          Authorization: Bearer
-                        </SelectItem>
-                        <SelectItem value="xApiKey">x-api-key</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-anthropic-auth">
-                      {t('pools.field.anthropicAuthScheme')}
-                    </Label>
-                    <Select
-                      value={anthropicAuthScheme}
-                      onValueChange={(v) =>
-                        setAnthropicAuthScheme(v as AuthSchemeOption)
-                      }
-                    >
-                      <SelectTrigger
-                        id="pool-anthropic-auth"
-                        className="h-8 text-[12px]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="default">
-                          {t('pools.auth.defaultXApiKey')}
-                        </SelectItem>
-                        <SelectItem value="xApiKey">x-api-key</SelectItem>
-                        <SelectItem value="bearer">
-                          Authorization: Bearer
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-openai-prefix">
-                      {t('pools.field.openaiPathPrefix')}
-                    </Label>
-                    <Input
-                      id="pool-openai-prefix"
-                      value={openaiPathPrefix}
-                      onChange={(e) => setOpenaiPathPrefix(e.target.value)}
-                      placeholder="/v1"
-                      className="h-8 font-mono text-[11.5px]"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-anthropic-path">
-                      {t('pools.field.anthropicMessagesPath')}
-                    </Label>
-                    <Input
-                      id="pool-anthropic-path"
-                      value={anthropicMessagesPath}
-                      onChange={(e) => setAnthropicMessagesPath(e.target.value)}
-                      placeholder="/v1/messages"
-                      className="h-8 font-mono text-[11.5px]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-balance-path">
-                      {t('pools.field.balancePath')}
-                    </Label>
-                    <Input
-                      id="pool-balance-path"
-                      value={balancePath}
-                      onChange={(e) => setBalancePath(e.target.value)}
-                      placeholder="/v1/dashboard/billing/subscription"
-                      className="h-8 font-mono text-[11.5px]"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pool-key-prefix-hint">
-                      {t('pools.field.keyPrefixHint')}
-                    </Label>
-                    <Input
-                      id="pool-key-prefix-hint"
-                      value={keyPrefixHint}
-                      onChange={(e) => setKeyPrefixHint(e.target.value)}
-                      placeholder="sk-"
-                      className="h-8 font-mono text-[11.5px]"
-                    />
-                  </div>
-                </div>
+            {livenessMode === 'oneTokenModel' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="pool-liveness-model">
+                  {t('pools.field.livenessModel')}
+                </Label>
+                <Input
+                  id="pool-liveness-model"
+                  value={livenessModel}
+                  onChange={(e) => setLivenessModel(e.target.value)}
+                  placeholder={t('pools.field.livenessModelPlaceholder')}
+                  className="font-mono text-[12px]"
+                />
+                {!livenessValid && (
+                  <p className="text-[11px] text-status-dead">
+                    {t('pools.validation.livenessModel')}
+                  </p>
+                )}
               </div>
             )}
+
+            {isPromote &&
+              promoteContext &&
+              promoteContext.auth.kind !== 'none' && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="pool-promote-key-label">
+                    {t('pools.promote.keyLabel')}
+                  </Label>
+                  <Input
+                    id="pool-promote-key-label"
+                    value={keyLabel}
+                    onChange={(e) => setKeyLabel(e.target.value)}
+                    placeholder={t('pools.promote.keyLabelPlaceholder')}
+                    maxLength={64}
+                  />
+                </div>
+              )}
+
+            {/* Optional Advanced Auth / Path Overrides */}
+            <div className="min-w-0 rounded-xl border border-border/60">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <SlidersHorizontal
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden
+                  />
+                  <span className="truncate">
+                    {t('pools.field.advancedSection')}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
+                    !advancedOpen && '-rotate-90',
+                  )}
+                  aria-hidden
+                />
+              </button>
+              {advancedOpen && (
+                <div className="space-y-3 border-t border-border/50 px-3 pb-3 pt-2.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-openai-auth">
+                        {t('pools.field.openaiAuthScheme')}
+                      </Label>
+                      <Select
+                        value={openaiAuthScheme}
+                        onValueChange={(v) =>
+                          setOpenaiAuthScheme(v as AuthSchemeOption)
+                        }
+                      >
+                        <SelectTrigger
+                          id="pool-openai-auth"
+                          className="h-8 text-[12px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="default">
+                            {t('pools.auth.defaultBearer')}
+                          </SelectItem>
+                          <SelectItem value="bearer">
+                            Authorization: Bearer
+                          </SelectItem>
+                          <SelectItem value="xApiKey">x-api-key</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-anthropic-auth">
+                        {t('pools.field.anthropicAuthScheme')}
+                      </Label>
+                      <Select
+                        value={anthropicAuthScheme}
+                        onValueChange={(v) =>
+                          setAnthropicAuthScheme(v as AuthSchemeOption)
+                        }
+                      >
+                        <SelectTrigger
+                          id="pool-anthropic-auth"
+                          className="h-8 text-[12px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="default">
+                            {t('pools.auth.defaultXApiKey')}
+                          </SelectItem>
+                          <SelectItem value="xApiKey">x-api-key</SelectItem>
+                          <SelectItem value="bearer">
+                            Authorization: Bearer
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-openai-prefix">
+                        {t('pools.field.openaiPathPrefix')}
+                      </Label>
+                      <Input
+                        id="pool-openai-prefix"
+                        value={openaiPathPrefix}
+                        onChange={(e) => setOpenaiPathPrefix(e.target.value)}
+                        placeholder="/v1"
+                        className="h-8 font-mono text-[11.5px]"
+                      />
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-anthropic-path">
+                        {t('pools.field.anthropicMessagesPath')}
+                      </Label>
+                      <Input
+                        id="pool-anthropic-path"
+                        value={anthropicMessagesPath}
+                        onChange={(e) =>
+                          setAnthropicMessagesPath(e.target.value)
+                        }
+                        placeholder="/v1/messages"
+                        className="h-8 font-mono text-[11.5px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-balance-path">
+                        {t('pools.field.balancePath')}
+                      </Label>
+                      <Input
+                        id="pool-balance-path"
+                        value={balancePath}
+                        onChange={(e) => setBalancePath(e.target.value)}
+                        placeholder="/v1/dashboard/billing/subscription"
+                        className="h-8 font-mono text-[11.5px]"
+                      />
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="pool-key-prefix-hint">
+                        {t('pools.field.keyPrefixHint')}
+                      </Label>
+                      <Input
+                        id="pool-key-prefix-hint"
+                        value={keyPrefixHint}
+                        onChange={(e) => setKeyPrefixHint(e.target.value)}
+                        placeholder="sk-"
+                        className="h-8 font-mono text-[11.5px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
-          <DialogFooter className="gap-2 pt-1">
+          <DialogFooter className="shrink-0 gap-2 border-t border-border/50 px-6 py-3.5">
             <Button
               type="button"
               variant="outline"

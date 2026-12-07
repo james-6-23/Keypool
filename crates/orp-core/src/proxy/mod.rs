@@ -1,3 +1,4 @@
+pub mod affinity;
 pub mod headers;
 pub mod keysource;
 pub mod observer;

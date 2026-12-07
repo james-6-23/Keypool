@@ -88,6 +88,16 @@ pub struct Config {
     /// which stays sequential on purpose.
     #[serde(default = "default_credits_concurrency")]
     pub credits_concurrency: u32,
+    /// Keep one conversation on one key so upstream prompt caches (scoped to
+    /// the account behind a key) keep hitting. A preference only: an
+    /// unavailable bound key falls back to normal rotation.
+    #[serde(default = "default_true")]
+    pub session_affinity: bool,
+    /// Consecutive authentication failures (401, or a body naming an invalid
+    /// key) before a key is marked dead. Earlier strikes only cool it briefly
+    /// so the probe can re-check. `1` restores kill-on-first-401.
+    #[serde(default = "default_auth_failure_threshold")]
+    pub auth_failure_threshold: u32,
     /// OpenRouter model used by the paid, one-token Claude availability test.
     /// Stored as a standard `anthropic/claude-*` model id returned by `GET /v1/models`.
     #[serde(default = "default_claude_probe_model")]
@@ -124,6 +134,14 @@ pub struct Config {
     /// from here on needs the same treatment.
     #[serde(default)]
     pub language: Language,
+}
+
+fn default_auth_failure_threshold() -> u32 {
+    2
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_credits_concurrency() -> u32 {
@@ -174,6 +192,8 @@ impl Default for Config {
             cooldown_server_error_secs: 15,
             probe_interval_secs: 60,
             credits_concurrency: default_credits_concurrency(),
+            session_affinity: true,
+            auth_failure_threshold: default_auth_failure_threshold(),
             claude_probe_model: default_claude_probe_model(),
             openrouter_probe_model: String::new(),
             autostart_server: false,

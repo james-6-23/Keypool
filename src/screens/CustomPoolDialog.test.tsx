@@ -130,7 +130,7 @@ describe('CustomPoolDialog channel presets', () => {
     __setIpcForTests(null);
   });
 
-  it('populates OpenAI, Anthropic, New API, SiliconFlow, xAI, Groq, and Ollama presets with exact fields and route preview', async () => {
+  it('populates built-in channel presets in order with exact fields and route preview', async () => {
     const user = userEvent.setup();
     renderDialog({ existingSlugs: [] });
 
@@ -184,27 +184,155 @@ describe('CustomPoolDialog channel presets', () => {
     expect(screen.getByLabelText(/Display Name/i)).toHaveValue('New API');
     expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('newapi');
     expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue('https://');
-    expect(
-      screen.getByRole('button', { name: /Dual Relay/i }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Dual Relay/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     expect(
       screen.getAllByText(/http:\/\/127\.0\.0\.1:3100\/p\/newapi\/v1/).length,
     ).toBeGreaterThan(0);
     // Submit stays disabled until a hostname is entered after https://
     expect(screen.getByRole('button', { name: /Create Pool/i })).toBeDisabled();
 
-    // SiliconFlow
+    // Presets render in order, with New API just before Custom.
+    const presetIds = Array.from(
+      presetGroup.querySelectorAll('[data-preset-id]'),
+    ).map((el) => el.getAttribute('data-preset-id'));
+    expect(presetIds).toEqual([
+      'openai',
+      'anthropic',
+      'gemini',
+      'xai',
+      'groq',
+      'nvidia',
+      'cerebras',
+      'minimax',
+      'zhipu',
+      'zai',
+      'opencodeGo',
+      'ollama',
+      'newapi',
+      'custom',
+    ]);
+
+    // Gemini: native protocol (OpenAI-compatible prefix is a backend default)
     await user.click(
-      within(presetGroup).getByRole('button', { name: /SiliconFlow/i }),
+      within(presetGroup).getByRole('button', { name: /^Gemini$/i }),
     );
-    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('siliconflow');
+    expect(screen.getByLabelText(/Display Name/i)).toHaveValue('Google Gemini');
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('gemini');
     expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
-      'https://api.siliconflow.cn',
+      'https://generativelanguage.googleapis.com',
     );
     expect(
-      screen.getAllByText(/http:\/\/127\.0\.0\.1:3100\/p\/siliconflow\/v1/)
-        .length,
-    ).toBeGreaterThan(0);
+      screen.getByRole('button', { name: /Gemini Native/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('tab', { name: 'Gemini CLI' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(
+      screen.getByText(
+        /GOOGLE_GEMINI_BASE_URL="http:\/\/127\.0\.0\.1:3100\/p\/gemini"/,
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /Advanced auth & path overrides/i }),
+    );
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue('');
+    expect(screen.getByLabelText(/Key Prefix/i)).toHaveValue('AIza');
+
+    // Gemini channel offers only Gemini Native + OpenAI Compatible.
+    expect(
+      screen.queryByRole('button', { name: /Dual Relay/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Anthropic Compatible/i }),
+    ).not.toBeInTheDocument();
+    // Switching to OpenAI Compatible fills Gemini's compat prefix, and back.
+    await user.click(
+      screen.getByRole('button', { name: /OpenAI Compatible/i }),
+    );
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue(
+      '/v1beta/openai',
+    );
+    await user.click(screen.getByRole('button', { name: /Gemini Native/i }));
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue('');
+
+    // Cerebras
+    await user.click(
+      within(presetGroup).getByRole('button', { name: /^Cerebras$/i }),
+    );
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('cerebras');
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://api.cerebras.ai',
+    );
+    expect(screen.getByLabelText(/Key Prefix/i)).toHaveValue('csk-');
+    expect(
+      screen.queryByRole('button', { name: /Gemini Native/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Dual Relay/i }),
+    ).toBeInTheDocument();
+
+    // Z.ai (dual relay with GLM OpenAI + Anthropic paths)
+    await user.click(
+      within(presetGroup).getByRole('button', { name: /^Z\.ai$/i }),
+    );
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('zai');
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://api.z.ai',
+    );
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue(
+      '/api/paas/v4',
+    );
+    expect(screen.getByLabelText(/Anthropic Messages Path/i)).toHaveValue(
+      '/api/anthropic/v1/messages',
+    );
+
+    // OpenCode Go
+    await user.click(
+      within(presetGroup).getByRole('button', { name: /OpenCode Go/i }),
+    );
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('opencode-go');
+    expect(screen.getByRole('button', { name: /Dual Relay/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://opencode.ai/zen/go',
+    );
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue('');
+
+    // NVIDIA NIM
+    await user.click(
+      within(presetGroup).getByRole('button', { name: /NVIDIA NIM/i }),
+    );
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('nvidia');
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://integrate.api.nvidia.com',
+    );
+    expect(screen.getByLabelText(/OpenAI Path Prefix/i)).toHaveValue('');
+    expect(screen.getByLabelText(/Key Prefix/i)).toHaveValue('nvapi-');
+
+    // MiniMax (dual relay, Anthropic messages under /anthropic)
+    await user.click(
+      within(presetGroup).getByRole('button', { name: /^MiniMax$/i }),
+    );
+    expect(screen.getByLabelText(/Route Slug/i)).toHaveValue('minimax');
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://api.minimaxi.com',
+    );
+    expect(screen.getByRole('button', { name: /Dual Relay/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByLabelText(/Anthropic Messages Path/i)).toHaveValue(
+      '/anthropic/v1/messages',
+    );
+    expect(
+      within(presetGroup).queryByRole('button', { name: /SiliconFlow/i }),
+    ).toBeNull();
 
     // xAI / Grok
     await user.click(
@@ -468,7 +596,9 @@ describe('CustomPoolDialog channel presets', () => {
         auth: { kind: 'none' },
       },
     });
-    expect(await screen.findByText(/Promote to Proxy Pool/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Promote to Proxy Pool/i),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole('group', { name: /Quick Channel Presets/i }),
     ).not.toBeInTheDocument();
@@ -482,11 +612,22 @@ describe('CustomPoolDialog channel presets', () => {
     const presetGroup = await screen.findByRole('group', {
       name: '快捷渠道预设',
     });
+    expect(
+      within(presetGroup).queryByRole('button', { name: '硅基流动' }),
+    ).toBeNull();
     await user.click(
-      within(presetGroup).getByRole('button', { name: '硅基流动' }),
+      within(presetGroup).getByRole('button', { name: 'Gemini' }),
     );
-    expect(screen.getByLabelText(/池名称/)).toHaveValue('硅基流动');
-    expect(screen.getByLabelText(/路由标识/)).toHaveValue('siliconflow');
+    expect(screen.getByLabelText(/池名称/)).toHaveValue('Google Gemini');
+    expect(screen.getByLabelText(/路由标识/)).toHaveValue('gemini');
+    await user.click(
+      within(presetGroup).getByRole('button', { name: '智谱开放平台' }),
+    );
+    expect(screen.getByLabelText(/池名称/)).toHaveValue('智谱开放平台');
+    expect(screen.getByLabelText(/路由标识/)).toHaveValue('zhipu');
+    expect(screen.getByLabelText(/上游 Base URL/)).toHaveValue(
+      'https://open.bigmodel.cn',
+    );
 
     await user.click(
       within(presetGroup).getByRole('button', { name: 'Ollama 本地' }),
