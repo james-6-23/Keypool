@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Claude, DeepSeek, Gemini, Ollama, OpenAI } from '@lobehub/icons';
 import {
@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Play,
   Plus,
+  RefreshCw,
   Repeat2,
   Search,
   SlidersHorizontal,
@@ -29,10 +30,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { getIpc } from '@/lib/ipc';
 import type {
   CapabilityBadge,
   CapabilityKey,
+  CatalogModel,
   DiscoveredModel,
+  ModelsCatalogRecommendations,
   ProbeModelResult,
   ProbeProfile,
   ProtocolKind,
@@ -40,6 +44,12 @@ import type {
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { CapabilityIcon, CapabilityIconBadge } from './CapabilityIcon';
+import {
+  catalogModelToCapabilities,
+  formatContextWindow,
+  formatModelCost,
+} from './catalogUtils';
+import { ModelAutocompleteInput } from './ModelAutocompleteInput';
 import {
   capabilityLabelKey,
   DEEP_PROBE_CAPABILITIES,
@@ -60,6 +70,8 @@ interface ModelListProps {
   onSelectModels: (ids: string[]) => void;
 
   effectiveProtocol: ProtocolKind;
+  baseUrl?: string;
+  vendorHint?: string | null;
   needsKeyHint: boolean;
   onFocusApiKey: () => void;
   onAddManualModels: (ids: string[], autoProbe: boolean) => void;
@@ -102,16 +114,36 @@ const PROBE_PROFILES: readonly ProbeProfile[] = [
   'custom',
 ];
 
-const QUICK_MODELS_BY_PROTOCOL: Record<ProtocolKind, readonly string[]> = {
+/** Instant first-frame fallback before `testerModelsCatalogRecommend` resolves. */
+const FALLBACK_QUICK_MODELS_BY_PROTOCOL: Record<
+  ProtocolKind,
+  readonly string[]
+> = {
   anthropicMessages: [
-    'claude-sonnet-4-5',
-    'claude-opus-4-1',
-    'claude-haiku-4-5',
-    'claude-3-7-sonnet-20250219',
+    'claude-fable-5-2',
+    'claude-haiku-5-5',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
   ],
-  openaiChat: ['gpt-5', 'gpt-4.1', 'gpt-4o', 'o4-mini', 'deepseek-chat'],
-  openaiResponses: ['gpt-5-pro', 'codex-mini-latest', 'o3-pro', 'gpt-5'],
-  geminiNative: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+  openaiChat: [
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'claude-sonnet-5-5',
+    'gemini-4-neon',
+    'deepseek-flash',
+  ],
+  openaiResponses: [
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+  ],
+  geminiNative: [
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+    'gemini-4-carbon',
+    'gemini-3.8-flash',
+  ],
 };
 
 function parseManualModelIds(raw: string): string[] {
@@ -432,6 +464,8 @@ export function ModelList({
   onToggleModel,
   onSelectModels,
   effectiveProtocol,
+  baseUrl,
+  vendorHint,
   needsKeyHint,
   onFocusApiKey,
   onAddManualModels,
@@ -458,6 +492,52 @@ export function ModelList({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [manualDraft, setManualDraft] = useState('');
   const [showInlineAdd, setShowInlineAdd] = useState(false);
+  const [catalogRec, setCatalogRec] =
+    useState<ModelsCatalogRecommendations | null>(null);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+
+  const loadRecommendations = useCallback(() => {
+    let cancelled = false;
+    void getIpc()
+      .testerModelsCatalogRecommend({
+        baseUrl: baseUrl || null,
+        vendorHint: vendorHint || null,
+        protocol: effectiveProtocol,
+        limit: 5,
+      })
+      .then((res) => {
+        if (!cancelled) setCatalogRec(res);
+      })
+      .catch(() => {
+        // Keep fallback chips if IPC isn't available in isolated unit tests.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl, vendorHint, effectiveProtocol]);
+
+  useEffect(() => loadRecommendations(), [loadRecommendations]);
+
+  const handleRefreshCatalog = async () => {
+    if (refreshingCatalog) return;
+    setRefreshingCatalog(true);
+    try {
+      const meta = await getIpc().testerModelsCatalogRefresh({ force: true });
+      toast.success(
+        t('lab.models.catalogRefreshedToast', { count: meta.modelCount }),
+      );
+      loadRecommendations();
+    } catch {
+      toast.warning(t('lab.models.catalogRefreshFailed'));
+    } finally {
+      setRefreshingCatalog(false);
+    }
+  };
+
+  const existingModelIds = useMemo(
+    () => new Set(models.map((m) => m.id)),
+    [models],
+  );
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -583,7 +663,25 @@ export function ModelList({
       ? rowVirtualizer.getTotalSize()
       : renderedRows.length * MODEL_ROW_ESTIMATE;
 
-  const quickChips = QUICK_MODELS_BY_PROTOCOL[effectiveProtocol];
+  const recommendedModels: CatalogModel[] = useMemo(() => {
+    if (catalogRec && catalogRec.models.length > 0) {
+      return catalogRec.models;
+    }
+    return FALLBACK_QUICK_MODELS_BY_PROTOCOL[effectiveProtocol].map((id) => ({
+      id,
+      name: id,
+      providerId: '',
+      providerName: '',
+      reasoning: false,
+      toolCall: false,
+      structuredOutput: false,
+      attachment: false,
+      vision: false,
+      pdf: false,
+      textOutput: true,
+      nonTextOutput: false,
+    }));
+  }, [catalogRec, effectiveProtocol]);
   const hasModels = models.length > 0;
 
   return (
@@ -834,20 +932,19 @@ export function ModelList({
               }}
               className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-primary/[0.03] px-4 py-2"
             >
-              <input
-                type="text"
+              <ModelAutocompleteInput
                 value={manualDraft}
-                onChange={(e) => setManualDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    submitManualModels(true);
-                  }
-                }}
+                onChange={setManualDraft}
+                onSubmitProbe={() => submitManualModels(true)}
+                baseUrl={baseUrl}
+                vendorHint={vendorHint}
+                protocol={effectiveProtocol}
+                existingModelIds={existingModelIds}
                 autoFocus
                 placeholder={t('lab.models.manualPlaceholder')}
-                aria-label={t('lab.models.manualPlaceholder')}
-                className="h-[30px] min-w-[240px] flex-1 rounded-xl border border-border/65 bg-background/70 px-3 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
+                ariaLabel={t('lab.models.manualPlaceholder')}
+                containerClassName="min-w-[240px]"
+                inputClassName="h-[30px] w-full rounded-xl border border-border/65 bg-background/70 px-3 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
               />
               <Button
                 type="submit"
@@ -918,7 +1015,7 @@ export function ModelList({
                 )}
               </div>
 
-              {/* Manual model input form */}
+              {/* Manual model input form with models.dev autocomplete */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -926,19 +1023,18 @@ export function ModelList({
                 }}
                 className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/60 bg-background/45 p-2 shadow-sm"
               >
-                <input
-                  type="text"
+                <ModelAutocompleteInput
                   value={manualDraft}
-                  onChange={(e) => setManualDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      submitManualModels(true);
-                    }
-                  }}
+                  onChange={setManualDraft}
+                  onSubmitProbe={() => submitManualModels(true)}
+                  baseUrl={baseUrl}
+                  vendorHint={vendorHint}
+                  protocol={effectiveProtocol}
+                  existingModelIds={existingModelIds}
                   placeholder={t('lab.models.manualPlaceholder')}
-                  aria-label={t('lab.models.manualPlaceholder')}
-                  className="h-[34px] min-w-[200px] flex-1 bg-transparent px-2.5 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus:outline-none"
+                  ariaLabel={t('lab.models.manualPlaceholder')}
+                  containerClassName="min-w-[200px]"
+                  inputClassName="h-[34px] w-full bg-transparent px-2.5 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus:outline-none"
                 />
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
@@ -964,24 +1060,128 @@ export function ModelList({
                 </div>
               </form>
 
-              {/* Protocol-aware quick-add model chips */}
+              {/* Provider & protocol-aware latest model recommendations from models.dev */}
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 <span className="text-[11px] text-muted-foreground">
-                  {t('lab.models.quickPickLabel', {
-                    protocol: t(protocolShortLabelKey(effectiveProtocol)),
-                  })}
+                  {catalogRec?.matchedProviderName
+                    ? t('lab.models.quickPickProviderLabel', {
+                        provider: catalogRec.matchedProviderName,
+                      })
+                    : t('lab.models.quickPickLabel', {
+                        protocol: t(protocolShortLabelKey(effectiveProtocol)),
+                      })}
                 </span>
-                {quickChips.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => onAddManualModels([id], false)}
-                    className="glass-pill inline-flex h-[26px] items-center gap-1 rounded-full px-2.5 font-mono text-[11px] text-foreground/85 transition-all hover:border-primary/45 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Plus className="h-2.5 w-2.5 opacity-70" />
-                    <span>{id}</span>
-                  </button>
-                ))}
+                {recommendedModels.map((item) => {
+                  const ctx = formatContextWindow(item.contextLimit);
+                  const cost = formatModelCost(
+                    item.inputCostPerM,
+                    item.outputCostPerM,
+                  );
+                  const caps = catalogModelToCapabilities(item).filter(
+                    (c) => c.capability !== 'structuredOutput',
+                  );
+                  const hasMeta = Boolean(
+                    item.releaseDate || ctx || cost || caps.length > 0,
+                  );
+                  const chipBtn = (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onAddManualModels([item.id], false)}
+                      className="glass-pill inline-flex h-[26px] items-center gap-1 rounded-full px-2.5 font-mono text-[11px] text-foreground/85 transition-all hover:border-primary/45 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <Plus className="h-2.5 w-2.5 opacity-70" />
+                      <span>{item.id}</span>
+                    </button>
+                  );
+                  if (!hasMeta) return chipBtn;
+                  return (
+                    <Tooltip key={item.id}>
+                      <TooltipTrigger asChild>{chipBtn}</TooltipTrigger>
+                      <TooltipContent
+                        side="bottom"
+                        className="max-w-[260px] space-y-1.5 px-3 py-2 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-foreground">
+                            {item.name}
+                          </span>
+                          {item.providerName && (
+                            <span className="text-[10px] text-muted-foreground">
+                              {item.providerName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10.5px] text-muted-foreground">
+                          {item.releaseDate && (
+                            <span>
+                              {t('lab.models.catalogRelease')} {item.releaseDate}
+                            </span>
+                          )}
+                          {ctx && (
+                            <span>
+                              {t('lab.models.catalogContext')} {ctx}
+                            </span>
+                          )}
+                          {cost && (
+                            <span>
+                              {t('lab.models.catalogPrice')} {cost}
+                            </span>
+                          )}
+                        </div>
+                        {caps.length > 0 && (
+                          <div className="flex items-center gap-1 pt-0.5">
+                            {caps.map((b) => (
+                              <CapabilityIcon
+                                key={b.capability}
+                                capability={b.capability}
+                                colored
+                                className="h-3 w-3"
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                })}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshCatalog()}
+                      disabled={refreshingCatalog}
+                      aria-label={t('lab.models.catalogRefresh')}
+                      className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-muted-foreground/75 transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <RefreshCw
+                        className={cn(
+                          'h-3 w-3',
+                          refreshingCatalog && 'animate-spin',
+                        )}
+                      />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className="text-[11px]">
+                    <p>{t('lab.models.catalogRefresh')}</p>
+                    {catalogRec?.meta && (
+                      <p className="mt-0.5 text-[10px] text-muted-foreground">
+                        {t('lab.models.catalogTooltipMeta', {
+                          source: t(
+                            catalogRec.meta.source === 'remote'
+                              ? 'lab.models.catalogSourceRemote'
+                              : catalogRec.meta.source === 'cache'
+                                ? 'lab.models.catalogSourceCache'
+                                : 'lab.models.catalogSourceBundled',
+                          ),
+                        })}
+                        {catalogRec.meta.fetchedAt
+                          ? ` · ${catalogRec.meta.fetchedAt.slice(0, 10)}`
+                          : ''}
+                      </p>
+                    )}
+                  </TooltipContent>
+                </Tooltip>
               </div>
             </div>
           </div>

@@ -5,6 +5,7 @@
 
 pub mod active_probes;
 pub mod capabilities;
+pub mod models_catalog;
 pub mod parser;
 pub mod protocols;
 pub mod runner;
@@ -18,6 +19,11 @@ use serde::{Deserialize, Serialize};
 
 pub use active_probes::run_active_probes;
 pub use capabilities::{infer_capabilities, should_skip_batch_by_default};
+pub use models_catalog::{
+    global_catalog, set_global_catalog, CatalogModel, CatalogProvider, CatalogSource,
+    CompactCatalogSnapshot, ModelsCatalog, ModelsCatalogMeta, ModelsCatalogRecommendations,
+    ModelsCatalogService,
+};
 pub use parser::{
     extract_host, is_loopback_or_lan_host, parse_endpoint_input, peek_clipboard_text,
 };

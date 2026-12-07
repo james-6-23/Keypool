@@ -75,7 +75,30 @@ pub fn infer_capabilities(model_id: &str, raw_meta: Option<&Value>) -> Vec<Capab
     }
 
     if !specialized_non_chat {
-        apply_model_id_heuristics(model_id, &mut badges);
+        if let Some(catalog_entry) = super::models_catalog::global_catalog().lookup(model_id, None, None) {
+            let src_detail = Some("models.dev".to_string());
+            if catalog_entry.vision {
+                insert_inferred(&mut badges, CapabilityKey::Vision, src_detail.clone());
+            }
+            if catalog_entry.tool_call {
+                insert_inferred(&mut badges, CapabilityKey::Tools, src_detail.clone());
+            }
+            if catalog_entry.reasoning {
+                insert_inferred(&mut badges, CapabilityKey::Reasoning, src_detail.clone());
+            }
+            if catalog_entry.structured_output {
+                insert_inferred(
+                    &mut badges,
+                    CapabilityKey::StructuredOutput,
+                    src_detail.clone(),
+                );
+            }
+            if catalog_entry.pdf || catalog_entry.attachment {
+                insert_inferred(&mut badges, CapabilityKey::Files, src_detail);
+            }
+        } else {
+            apply_model_id_heuristics(model_id, &mut badges);
+        }
     }
 
     badges.into_values().collect()
@@ -145,6 +168,16 @@ pub fn should_skip_batch_by_default(model_id: &str, raw_meta: Option<&Value>) ->
                     .filter_map(Value::as_str)
                     .any(|m| m.eq_ignore_ascii_case("generateContent"))
             {
+                return true;
+            }
+        }
+    }
+
+    if raw_meta.is_none() {
+        if let Some(catalog_entry) =
+            super::models_catalog::global_catalog().lookup(model_id, None, None)
+        {
+            if !catalog_entry.text_output {
                 return true;
             }
         }
@@ -699,5 +732,17 @@ mod tests {
                 ProtocolKind::AnthropicMessages,
             ]
         );
+    }
+
+    #[test]
+    fn infers_new_generation_models_from_models_dev_catalog() {
+        let badges = infer_capabilities("MiniMax-M4", None);
+        let has = |k| badges.iter().any(|b| b.capability == k);
+        assert!(has(CapabilityKey::Tools));
+        assert!(has(CapabilityKey::Reasoning));
+        assert!(has(CapabilityKey::Vision));
+        assert!(badges
+            .iter()
+            .any(|b| b.detail.as_deref() == Some("models.dev")));
     }
 }

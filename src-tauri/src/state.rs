@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use orp_core::keypool::{build_probe_http_client, InMemoryKeyPool};
 use orp_core::proxy::{build_http_client, KeyObserver, ServerHandle};
 use orp_core::store::Store;
-use orp_core::tester::build_tester_http_client;
+use orp_core::tester::{build_tester_http_client, ModelsCatalogService};
 use orp_core::types::ServerStatus;
 use orp_core::Config;
 use tokio::sync::watch;
@@ -32,6 +32,8 @@ pub struct Shared {
     pub tester_http: reqwest::Client,
     /// Active Endpoint Lab probe/chat cancellation handles keyed by `runId`.
     pub tester_runs: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// Dynamic `models.dev` catalog with local disk cache + ETag background refresh.
+    pub models_catalog: Arc<ModelsCatalogService>,
     pub server: tokio::sync::Mutex<Option<Running>>,
     pub last_error: Mutex<Option<String>>,
 }
@@ -78,6 +80,7 @@ impl Shared {
                     .build()?
             }
         };
+        let models_catalog = Arc::new(ModelsCatalogService::load(&data_dir));
         Ok(Self {
             data_dir,
             store,
@@ -88,6 +91,7 @@ impl Shared {
             probe_http,
             tester_http,
             tester_runs: Mutex::new(HashMap::new()),
+            models_catalog,
             server: tokio::sync::Mutex::new(None),
             last_error: Mutex::new(None),
         })

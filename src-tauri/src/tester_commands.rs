@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 use orp_core::store::{InsertProbeRunInput, SaveEndpointPresetInput, Store};
 use orp_core::tester::{
     chat_stream, detect_endpoint, extract_host, parse_endpoint_input, peek_clipboard_text,
-    run_probe_batch, BalanceSnapshot, BatchProbeOptions, CapabilityKey, ChatMessage,
+    run_probe_batch, BalanceSnapshot, BatchProbeOptions, CapabilityKey, CatalogModel, ChatMessage,
     ChatStreamEvent, ChatStreamRequest, DetectEndpointRequest, DetectedEndpoint, EndpointAuth,
-    EndpointPresetSummary, ParsedEndpointInput, ProbeErrorCategory, ProbeHistoryPage,
-    ProbeHistoryQuery, ProbeModelResult, ProbeModelStatus, ProbeProfile, ProbeRunDetail,
-    ProbeRunSummary, ProtocolKind, SecretString, TesterClipboardPeek, TesterProbeModelsResult,
+    EndpointPresetSummary, ModelsCatalogMeta, ModelsCatalogRecommendations, ParsedEndpointInput,
+    ProbeErrorCategory, ProbeHistoryPage, ProbeHistoryQuery, ProbeModelResult, ProbeModelStatus,
+    ProbeProfile, ProbeRunDetail, ProbeRunSummary, ProtocolKind, SecretString,
+    TesterClipboardPeek, TesterProbeModelsResult,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -785,6 +786,108 @@ pub async fn tester_history_clear(
         }
     })
     .await
+}
+
+// ── models.dev Catalog Commands ─────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterModelsCatalogRecommendInput {
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub vendor_hint: Option<String>,
+    pub protocol: ProtocolKind,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterModelsCatalogSearchInput {
+    pub query: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub vendor_hint: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<ProtocolKind>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterModelsCatalogLookupInput {
+    pub model_id: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub vendor_hint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TesterModelsCatalogRefreshInput {
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_models_catalog_recommend(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterModelsCatalogRecommendInput,
+) -> Result<ModelsCatalogRecommendations, String> {
+    let catalog = shared.models_catalog.current();
+    Ok(catalog.recommend(
+        input.base_url.as_deref(),
+        input.vendor_hint.as_deref(),
+        input.protocol,
+        input.limit.unwrap_or(5),
+    ))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_models_catalog_search(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterModelsCatalogSearchInput,
+) -> Result<Vec<CatalogModel>, String> {
+    let catalog = shared.models_catalog.current();
+    Ok(catalog.search(
+        &input.query,
+        input.base_url.as_deref(),
+        input.vendor_hint.as_deref(),
+        input.protocol,
+        input.limit.unwrap_or(10),
+    ))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_models_catalog_lookup(
+    shared: State<'_, Arc<Shared>>,
+    input: TesterModelsCatalogLookupInput,
+) -> Result<Option<CatalogModel>, String> {
+    let catalog = shared.models_catalog.current();
+    Ok(catalog
+        .lookup(
+            &input.model_id,
+            input.base_url.as_deref(),
+            input.vendor_hint.as_deref(),
+        )
+        .cloned())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tester_models_catalog_refresh(
+    shared: State<'_, Arc<Shared>>,
+    input: Option<TesterModelsCatalogRefreshInput>,
+) -> Result<ModelsCatalogMeta, String> {
+    let force = input.map(|i| i.force).unwrap_or(true);
+    shared
+        .models_catalog
+        .refresh(&shared.probe_http, force)
+        .await
+        .map_err(|e| ui(&shared, orp_core::Error::Other(e)))
 }
 
 #[cfg(test)]

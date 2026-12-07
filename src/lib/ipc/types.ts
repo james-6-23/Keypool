@@ -875,6 +875,75 @@ export type TesterHistoryClearArgs = {
   includePinned: boolean;
 };
 
+// models.dev Catalog types & command inputs
+
+export type CatalogSource = 'bundled' | 'cache' | 'remote';
+
+export interface CatalogModel {
+  id: string;
+  name: string;
+  providerId: string;
+  providerName: string;
+  family?: string | null;
+  releaseDate?: string | null;
+  knowledge?: string | null;
+  status?: string | null;
+  reasoning: boolean;
+  toolCall: boolean;
+  structuredOutput: boolean;
+  attachment: boolean;
+  vision: boolean;
+  pdf: boolean;
+  textOutput: boolean;
+  nonTextOutput: boolean;
+  contextLimit?: number | null;
+  outputLimit?: number | null;
+  inputCostPerM?: number | null;
+  outputCostPerM?: number | null;
+  cacheReadCostPerM?: number | null;
+}
+
+export interface ModelsCatalogMeta {
+  source: CatalogSource;
+  fetchedAt: string | null;
+  etag: string | null;
+  providerCount: number;
+  modelCount: number;
+  stale: boolean;
+}
+
+export interface ModelsCatalogRecommendations {
+  matchedProviderId: string | null;
+  matchedProviderName: string | null;
+  models: CatalogModel[];
+  meta: ModelsCatalogMeta;
+}
+
+export type TesterModelsCatalogRecommendArgs = {
+  baseUrl?: string | null;
+  vendorHint?: string | null;
+  protocol: ProtocolKind;
+  limit?: number;
+};
+
+export type TesterModelsCatalogSearchArgs = {
+  query: string;
+  baseUrl?: string | null;
+  vendorHint?: string | null;
+  protocol?: ProtocolKind | null;
+  limit?: number;
+};
+
+export type TesterModelsCatalogLookupArgs = {
+  modelId: string;
+  baseUrl?: string | null;
+  vendorHint?: string | null;
+};
+
+export type TesterModelsCatalogRefreshArgs = {
+  force?: boolean;
+};
+
 export interface IpcEventMap {
   'server:status': ServerStatus;
   'key:updated': ApiKey;
@@ -966,6 +1035,18 @@ export interface IpcApi {
   testerHistoryClear(
     input: TesterHistoryClearArgs,
   ): Promise<{ deleted: number }>;
+  testerModelsCatalogRecommend(
+    input: TesterModelsCatalogRecommendArgs,
+  ): Promise<ModelsCatalogRecommendations>;
+  testerModelsCatalogSearch(
+    input: TesterModelsCatalogSearchArgs,
+  ): Promise<CatalogModel[]>;
+  testerModelsCatalogLookup(
+    input: TesterModelsCatalogLookupArgs,
+  ): Promise<CatalogModel | null>;
+  testerModelsCatalogRefresh(
+    input?: TesterModelsCatalogRefreshArgs,
+  ): Promise<ModelsCatalogMeta>;
 
   listen<E extends IpcEventName>(
     event: E,

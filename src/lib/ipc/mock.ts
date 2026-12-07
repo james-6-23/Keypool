@@ -32,6 +32,7 @@ import type {
   BalanceSnapshot,
   BulkImportResult,
   CapabilityKey,
+  CatalogModel,
   DetectedEndpoint,
   DiscoveredModel,
   EndpointPresetSummary,
@@ -43,6 +44,8 @@ import type {
   KeysDeleteArgs,
   KeysProbeArgs,
   KeysRefreshCreditsArgs,
+  ModelsCatalogMeta,
+  ModelsCatalogRecommendations,
   KeysSetEnabledArgs,
   KeysSetLabelArgs,
   KeyStatus,
@@ -3049,6 +3052,411 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         }
       }
       return { deleted: before - testerHistory.length };
+    },
+
+    async testerModelsCatalogRecommend(
+      input,
+    ): Promise<ModelsCatalogRecommendations> {
+      const MOCK_CATALOG: CatalogModel[] = [
+        {
+          id: 'gpt-6.2-astra',
+          name: 'GPT-6.2 Astra',
+          providerId: 'openai',
+          providerName: 'OpenAI',
+          family: 'gpt-astra',
+          releaseDate: '2026-11-17',
+          knowledge: '2026-05-18',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_050_000,
+          outputLimit: 128_000,
+          inputCostPerM: 8,
+          outputCostPerM: 40,
+          cacheReadCostPerM: 0.4,
+        },
+        {
+          id: 'gpt-6.2-sol',
+          name: 'GPT-6.2 Sol',
+          providerId: 'openai',
+          providerName: 'OpenAI',
+          family: 'gpt-sol',
+          releaseDate: '2026-11-17',
+          knowledge: '2026-05-18',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_050_000,
+          outputLimit: 128_000,
+          inputCostPerM: 2,
+          outputCostPerM: 10,
+          cacheReadCostPerM: 0.2,
+        },
+        {
+          id: 'gpt-6.1-terra',
+          name: 'GPT-6.1 Terra',
+          providerId: 'openai',
+          providerName: 'OpenAI',
+          family: 'gpt-terra',
+          releaseDate: '2026-10-26',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_050_000,
+          outputLimit: 128_000,
+          inputCostPerM: 1,
+          outputCostPerM: 5,
+        },
+        {
+          id: 'gpt-6-luna',
+          name: 'GPT-6 Luna',
+          providerId: 'openai',
+          providerName: 'OpenAI',
+          family: 'gpt-luna',
+          releaseDate: '2026-09-22',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_050_000,
+          outputLimit: 128_000,
+          inputCostPerM: 0.1,
+          outputCostPerM: 0.5,
+        },
+        {
+          id: 'claude-fable-5-2',
+          name: 'Claude Fable 5.2',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          family: 'claude-fable',
+          releaseDate: '2026-11-09',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_000_000,
+          outputLimit: 128_000,
+          inputCostPerM: 8,
+          outputCostPerM: 40,
+        },
+        {
+          id: 'claude-haiku-5-5',
+          name: 'Claude Haiku 5.5',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          family: 'claude-haiku',
+          releaseDate: '2026-10-07',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_000_000,
+          outputLimit: 64_000,
+          inputCostPerM: 0.1,
+          outputCostPerM: 0.5,
+        },
+        {
+          id: 'claude-sonnet-5-5',
+          name: 'Claude Sonnet 5.5',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          family: 'claude-sonnet',
+          releaseDate: '2026-09-28',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_000_000,
+          outputLimit: 128_000,
+          inputCostPerM: 2,
+          outputCostPerM: 10,
+        },
+        {
+          id: 'claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          family: 'claude-opus',
+          releaseDate: '2026-09-22',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_000_000,
+          outputLimit: 128_000,
+          inputCostPerM: 4,
+          outputCostPerM: 20,
+        },
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          providerId: 'google',
+          providerName: 'Google',
+          family: 'gemini',
+          releaseDate: '2026-11-18',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_048_576,
+          outputLimit: 65_536,
+          inputCostPerM: 3,
+          outputCostPerM: 15,
+        },
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          providerId: 'google',
+          providerName: 'Google',
+          family: 'gemini',
+          releaseDate: '2026-11-12',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_048_576,
+          outputLimit: 65_536,
+          inputCostPerM: 1.5,
+          outputCostPerM: 7.5,
+        },
+        {
+          id: 'gemini-3.8-flash',
+          name: 'Gemini 3.8 Flash',
+          providerId: 'google',
+          providerName: 'Google',
+          family: 'gemini-flash',
+          releaseDate: '2026-09-02',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: true,
+          vision: true,
+          pdf: true,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_048_576,
+          outputLimit: 65_536,
+          inputCostPerM: 0.75,
+          outputCostPerM: 3.75,
+        },
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash',
+          providerId: 'deepseek',
+          providerName: 'DeepSeek',
+          family: 'deepseek-flash',
+          releaseDate: '2026-10-17',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: false,
+          vision: true,
+          pdf: false,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_048_576,
+          outputLimit: 65_536,
+          inputCostPerM: 0.15,
+          outputCostPerM: 0.6,
+        },
+        {
+          id: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          providerId: 'deepseek',
+          providerName: 'DeepSeek',
+          family: 'deepseek-pro',
+          releaseDate: '2026-08-13',
+          reasoning: true,
+          toolCall: true,
+          structuredOutput: true,
+          attachment: false,
+          vision: false,
+          pdf: false,
+          textOutput: true,
+          nonTextOutput: false,
+          contextLimit: 1_048_576,
+          outputLimit: 65_536,
+          inputCostPerM: 0.66,
+          outputCostPerM: 1.98,
+        },
+      ];
+      const url = (input.baseUrl ?? '').toLowerCase();
+      const hint = (input.vendorHint ?? '').toLowerCase();
+      const matched =
+        url.includes('api.openai.com') || hint === 'openai'
+          ? { id: 'openai', name: 'OpenAI' }
+          : url.includes('api.anthropic.com') || hint === 'anthropic'
+            ? { id: 'anthropic', name: 'Anthropic' }
+            : url.includes('generativelanguage.googleapis.com') ||
+                hint.includes('gemini')
+              ? { id: 'google', name: 'Google' }
+              : url.includes('deepseek.com') || hint === 'deepseek'
+                ? { id: 'deepseek', name: 'DeepSeek' }
+                : null;
+      const limit = input.limit ?? 5;
+      let models: CatalogModel[];
+      if (matched) {
+        models = MOCK_CATALOG.filter((m) => m.providerId === matched.id).slice(
+          0,
+          limit,
+        );
+      } else if (input.protocol === 'anthropicMessages') {
+        models = MOCK_CATALOG.filter((m) => m.providerId === 'anthropic').slice(
+          0,
+          limit,
+        );
+      } else if (input.protocol === 'geminiNative') {
+        models = MOCK_CATALOG.filter((m) => m.providerId === 'google').slice(
+          0,
+          limit,
+        );
+      } else if (input.protocol === 'openaiResponses') {
+        models = MOCK_CATALOG.filter((m) => m.providerId === 'openai').slice(
+          0,
+          limit,
+        );
+      } else {
+        models = [
+          ...MOCK_CATALOG.filter((m) => m.providerId === 'openai').slice(0, 2),
+          ...MOCK_CATALOG.filter((m) => m.providerId === 'anthropic').slice(
+            0,
+            1,
+          ),
+          ...MOCK_CATALOG.filter((m) => m.providerId === 'google').slice(0, 1),
+          ...MOCK_CATALOG.filter((m) => m.providerId === 'deepseek').slice(0, 1),
+        ].slice(0, limit);
+      }
+      return {
+        matchedProviderId: matched?.id ?? null,
+        matchedProviderName: matched?.name ?? null,
+        models,
+        meta: {
+          source: 'bundled',
+          fetchedAt: new Date().toISOString(),
+          etag: null,
+          providerCount: 24,
+          modelCount: MOCK_CATALOG.length,
+          stale: false,
+        },
+      };
+    },
+
+    async testerModelsCatalogSearch(input): Promise<CatalogModel[]> {
+      const rec = await this.testerModelsCatalogRecommend({
+        baseUrl: input.baseUrl,
+        vendorHint: input.vendorHint,
+        protocol: input.protocol ?? 'openaiChat',
+        limit: 12,
+      });
+      const q = input.query.trim().toLowerCase();
+      const all = [
+        ...rec.models,
+        ...(
+          await this.testerModelsCatalogRecommend({
+            protocol: 'anthropicMessages',
+            limit: 6,
+          })
+        ).models,
+        ...(
+          await this.testerModelsCatalogRecommend({
+            protocol: 'geminiNative',
+            limit: 6,
+          })
+        ).models,
+        ...(
+          await this.testerModelsCatalogRecommend({
+            protocol: 'openaiResponses',
+            limit: 6,
+          })
+        ).models,
+        ...(
+          await this.testerModelsCatalogRecommend({
+            baseUrl: 'https://api.deepseek.com/v1',
+            protocol: 'openaiChat',
+            limit: 4,
+          })
+        ).models,
+      ];
+      const dedup = new Map<string, CatalogModel>();
+      for (const m of all) {
+        if (!dedup.has(m.id)) dedup.set(m.id, m);
+      }
+      const list = [...dedup.values()];
+      const filtered = q
+        ? list.filter(
+            (m) =>
+              m.id.toLowerCase().includes(q) ||
+              m.name.toLowerCase().includes(q) ||
+              m.providerName.toLowerCase().includes(q),
+          )
+        : list;
+      return filtered.slice(0, input.limit ?? 10);
+    },
+
+    async testerModelsCatalogLookup(input): Promise<CatalogModel | null> {
+      const needle = input.modelId.trim().toLowerCase().replace(/^[^/]+\//, '');
+      const results = await this.testerModelsCatalogSearch({
+        query: needle,
+        baseUrl: input.baseUrl,
+        vendorHint: input.vendorHint,
+        limit: 5,
+      });
+      return results.find((m) => m.id.toLowerCase() === needle) ?? null;
+    },
+
+    async testerModelsCatalogRefresh(): Promise<ModelsCatalogMeta> {
+      await lag();
+      return {
+        source: 'remote',
+        fetchedAt: new Date().toISOString(),
+        etag: '"mock-etag"',
+        providerCount: 24,
+        modelCount: 579,
+        stale: false,
+      };
     },
 
     async listen<E extends IpcEventName>(

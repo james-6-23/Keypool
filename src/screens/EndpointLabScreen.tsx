@@ -46,6 +46,7 @@ import { ModelInspectorDrawer } from '@/features/endpoint-lab/ModelInspectorDraw
 import { ModelList } from '@/features/endpoint-lab/ModelList';
 import { OmniPasteBar } from '@/features/endpoint-lab/OmniPasteBar';
 import { ProtocolStrip } from '@/features/endpoint-lab/ProtocolStrip';
+import { catalogModelToCapabilities } from '@/features/endpoint-lab/catalogUtils';
 import {
   DEEP_PROBE_CAPABILITIES,
   type DeepProbeCapability,
@@ -99,13 +100,18 @@ function inferManualCapabilities(modelId: string): CapabilityBadge[] {
   if (
     lower.includes('claude-3') ||
     lower.includes('claude-4') ||
-    lower.includes('claude-sonnet-4') ||
-    lower.includes('claude-opus-4') ||
-    lower.includes('claude-haiku-4') ||
+    lower.includes('claude-5') ||
+    lower.includes('claude-sonnet-') ||
+    lower.includes('claude-opus-') ||
+    lower.includes('claude-haiku-') ||
+    lower.includes('claude-fable') ||
     lower.includes('gpt-4o') ||
     lower.includes('gpt-4.1') ||
     lower.includes('gpt-5') ||
+    lower.includes('gpt-6') ||
     lower.includes('gemini-2') ||
+    lower.includes('gemini-3') ||
+    lower.includes('gemini-4') ||
     lower.includes('gemini-1.5') ||
     lower.includes('vision') ||
     lower.includes('vl')
@@ -117,7 +123,10 @@ function inferManualCapabilities(modelId: string): CapabilityBadge[] {
     lower.includes('gpt-') ||
     lower.includes('gemini') ||
     lower.includes('deepseek') ||
-    lower.includes('qwen')
+    lower.includes('qwen') ||
+    lower.includes('minimax') ||
+    lower.includes('glm') ||
+    lower.includes('kimi')
   ) {
     add('tools');
   }
@@ -127,20 +136,34 @@ function inferManualCapabilities(modelId: string): CapabilityBadge[] {
     lower.includes('reasoner') ||
     lower.includes('thinking') ||
     lower.includes('gpt-5') ||
+    lower.includes('gpt-6') ||
     lower.includes('claude-sonnet-4') ||
     lower.includes('claude-opus-4') ||
+    lower.includes('claude-sonnet-5') ||
+    lower.includes('claude-opus-5') ||
+    lower.includes('claude-haiku-5') ||
+    lower.includes('claude-fable') ||
     lower.includes('claude-3-7') ||
-    lower.includes('gemini-2.5')
+    lower.includes('gemini-2.5') ||
+    lower.includes('gemini-3') ||
+    lower.includes('gemini-4') ||
+    lower.includes('deepseek-v4') ||
+    lower.includes('deepseek-flash')
   ) {
     add('reasoning');
   }
   if (
     lower.includes('claude-3') ||
     lower.includes('claude-4') ||
-    lower.includes('claude-sonnet-4') ||
-    lower.includes('claude-opus-4') ||
+    lower.includes('claude-5') ||
+    lower.includes('claude-sonnet-') ||
+    lower.includes('claude-opus-') ||
+    lower.includes('claude-fable') ||
     lower.includes('gemini-2') ||
-    lower.includes('gpt-5')
+    lower.includes('gemini-3') ||
+    lower.includes('gemini-4') ||
+    lower.includes('gpt-5') ||
+    lower.includes('gpt-6')
   ) {
     add('files');
   }
@@ -1117,6 +1140,35 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         toast.success(
           t('lab.models.addedManualToast', { count: created.length }),
         );
+        // Enrich newly added manual models asynchronously from models.dev catalog.
+        const lookupBaseUrl = baseUrl || detected?.normalizedBaseUrl || null;
+        const lookupVendor = vendorHint || detected?.vendorHint || null;
+        void Promise.all(
+          created.map((item) =>
+            getIpc()
+              .testerModelsCatalogLookup({
+                modelId: item.id,
+                baseUrl: lookupBaseUrl,
+                vendorHint: lookupVendor,
+              })
+              .then((found) => ({ id: item.id, found }))
+              .catch(() => ({ id: item.id, found: null })),
+          ),
+        ).then((enriched) => {
+          const updates = new Map<string, CapabilityBadge[]>();
+          for (const { id, found } of enriched) {
+            if (found) {
+              updates.set(id, catalogModelToCapabilities(found));
+            }
+          }
+          if (updates.size === 0) return;
+          setManualModels((prev) =>
+            prev.map((m) => {
+              const nextCaps = updates.get(m.id);
+              return nextCaps ? { ...m, capabilities: nextCaps } : m;
+            }),
+          );
+        });
       }
       setSelectedModels((prev) => {
         const next = new Set(prev);
@@ -1127,7 +1179,15 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         void runProbeForModels(ids);
       }
     },
-    [effectiveProtocol, models, runProbeForModels, t],
+    [
+      baseUrl,
+      detected,
+      effectiveProtocol,
+      models,
+      runProbeForModels,
+      t,
+      vendorHint,
+    ],
   );
 
   const handleRemoveManualModel = useCallback((modelId: string) => {
@@ -1253,6 +1313,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
               }
               onSelectModels={(ids) => setSelectedModels(new Set(ids))}
               effectiveProtocol={effectiveProtocol}
+              baseUrl={baseUrl || detected?.normalizedBaseUrl || ''}
+              vendorHint={vendorHint || detected?.vendorHint || null}
               needsKeyHint={needsKeyHint}
               onFocusApiKey={() => apiKeyInputRef.current?.focus()}
               onAddManualModels={handleAddManualModels}
@@ -1341,6 +1403,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         modelId={inspectedModelId}
         initialTab={inspectorTab}
         baseUrl={baseUrl || detected?.normalizedBaseUrl || ''}
+        vendorHint={vendorHint || detected?.vendorHint || null}
         rawUrlMode={rawUrlMode}
         protocol={effectiveProtocol}
         auth={buildAuth()}

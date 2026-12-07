@@ -122,6 +122,18 @@ pub fn run() {
                 });
             }
 
+            // Non-blocking background refresh of the models.dev catalog if cache
+            // is missing or older than 24 hours. Failures stay silent and keep
+            // the bundled/cached snapshot active.
+            {
+                let shared = shared.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = shared.models_catalog.refresh(&shared.probe_http, false).await {
+                        tracing::debug!(error = %err, "background models.dev catalog refresh skipped");
+                    }
+                });
+            }
+
             Ok(())
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -201,6 +213,10 @@ pub fn run() {
             tester_commands::tester_history_get,
             tester_commands::tester_history_set_pinned,
             tester_commands::tester_history_clear,
+            tester_commands::tester_models_catalog_recommend,
+            tester_commands::tester_models_catalog_search,
+            tester_commands::tester_models_catalog_lookup,
+            tester_commands::tester_models_catalog_refresh,
         ])
         .build(tauri::generate_context!())
         .expect("Keypool failed to start")

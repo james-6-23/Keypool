@@ -370,24 +370,24 @@ describe('EndpointLabScreen', () => {
     expect(screen.queryByPlaceholderText(/Filter models/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Copy Report/i })).toBeDisabled();
 
-    // Quick-add a Claude model chip -> appears in model list and enables Copy Report
+    // Quick-add a latest Claude model chip from models.dev -> appears in model list and enables Copy Report
     await user.click(
-      screen.getByRole('button', { name: /claude-sonnet-4-5/i }),
+      await screen.findByRole('button', { name: /claude-sonnet-5-5/i }),
     );
-    expect(await screen.findByText('claude-sonnet-4-5')).toBeInTheDocument();
+    expect(await screen.findByText('claude-sonnet-5-5')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Copy Report/i })).toBeEnabled();
 
     // Add another model via inline manual adder and probe immediately
     await user.click(screen.getByRole('button', { name: /Add Model/i }));
     const manualInput = screen.getByPlaceholderText(/Enter model IDs/i);
-    await user.type(manualInput, 'claude-opus-4-1');
+    await user.type(manualInput, 'claude-opus-5-5');
     await user.click(screen.getByRole('button', { name: /Add & Test/i }));
 
     await waitFor(() =>
       expect(probeSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           protocol: 'anthropicMessages',
-          models: ['claude-opus-4-1'],
+          models: ['claude-opus-5-5'],
         }),
       ),
     );
@@ -727,5 +727,73 @@ describe('EndpointLabScreen', () => {
       );
       expect(screen.getByText('gpt-6-astra')).toBeInTheDocument();
     });
+  });
+
+  it('supports models.dev autocomplete, catalog refresh, and inspector reference specs', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(ipc, 'testerDetectEndpoint').mockResolvedValueOnce({
+      normalizedBaseUrl: 'https://api.deepseek.com/v1',
+      rawUrlMode: false,
+      vendorHint: 'DeepSeek',
+      preferredProtocol: 'openaiChat',
+      protocols: [
+        {
+          protocol: 'openaiChat',
+          status: 'partial',
+          endpointUrl: 'https://api.deepseek.com/v1/models',
+          detail: 'HTTP 401 unauthorized',
+        },
+      ],
+      models: [],
+      balance: null,
+      warnings: [],
+    });
+    const refreshSpy = vi.spyOn(ipc, 'testerModelsCatalogRefresh');
+
+    renderLab();
+
+    const textarea = await screen.findByPlaceholderText(
+      /Paste chat snippet, URL \+ Key/i,
+    );
+    await user.type(textarea, 'https://api.deepseek.com/v1');
+    await user.click(screen.getByRole('button', { name: /Parse & Detect/i }));
+
+    // Provider-aware DeepSeek latest recommendation appears
+    expect(
+      await screen.findByText(/Latest DeepSeek models:/i),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: /deepseek-flash/i }),
+    ).toBeInTheDocument();
+
+    // Refresh button triggers live models.dev sync
+    await user.click(
+      screen.getByRole('button', {
+        name: /Sync latest catalog from models\.dev/i,
+      }),
+    );
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+
+    // Typing into manual input surfaces models.dev autocomplete listbox
+    const manualInput = screen.getByPlaceholderText(/Enter model IDs/i);
+    await user.type(manualInput, 'gpt-6.2-a');
+    const option = await screen.findByRole('option', {
+      name: /gpt-6\.2-astra/i,
+    });
+    await user.click(option);
+    expect(manualInput).toHaveValue('gpt-6.2-astra');
+
+    // Submit and open inspector drawer -> shows models.dev Reference Specs card
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    expect(await screen.findByText('gpt-6.2-astra')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /Chat \/ Inspect/i }),
+    );
+    await user.click(screen.getByRole('tab', { name: /Inspect/i }));
+
+    expect(
+      await screen.findByText(/Reference Specs \(models\.dev\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/GPT-6\.2 Astra/i)).toBeInTheDocument();
   });
 });

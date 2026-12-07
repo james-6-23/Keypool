@@ -11,6 +11,7 @@ import { listen as tauriListen } from '@tauri-apps/api/event';
 import type {
   ApiKey,
   BulkImportResult,
+  CatalogModel,
   ChatStreamEvent,
   DetectedEndpoint,
   EndpointPresetSummary,
@@ -26,6 +27,8 @@ import type {
   KeysSetLabelArgs,
   LogsListArgs,
   LogsListResult,
+  ModelsCatalogMeta,
+  ModelsCatalogRecommendations,
   OpenRouterModel,
   ParsedEndpointInput,
   ProbeRunSummary,
@@ -44,6 +47,10 @@ import type {
   TesterHistoryGetArgs,
   TesterHistoryListArgs,
   TesterHistorySetPinnedArgs,
+  TesterModelsCatalogLookupArgs,
+  TesterModelsCatalogRecommendArgs,
+  TesterModelsCatalogRefreshArgs,
+  TesterModelsCatalogSearchArgs,
   TesterParseInputArgs,
   TesterPresetDeleteArgs,
   TesterPresetSaveArgs,
@@ -142,6 +149,18 @@ export function createRealIpc(): IpcApi {
       invoke<{ ok: boolean }>('tester_history_set_pinned', { input }),
     testerHistoryClear: (input: TesterHistoryClearArgs) =>
       invoke<{ deleted: number }>('tester_history_clear', { input }),
+    testerModelsCatalogRecommend: (input: TesterModelsCatalogRecommendArgs) =>
+      invoke<ModelsCatalogRecommendations>('tester_models_catalog_recommend', {
+        input,
+      }),
+    testerModelsCatalogSearch: (input: TesterModelsCatalogSearchArgs) =>
+      invoke<CatalogModel[]>('tester_models_catalog_search', { input }),
+    testerModelsCatalogLookup: (input: TesterModelsCatalogLookupArgs) =>
+      invoke<CatalogModel | null>('tester_models_catalog_lookup', { input }),
+    testerModelsCatalogRefresh: (input?: TesterModelsCatalogRefreshArgs) =>
+      invoke<ModelsCatalogMeta>('tester_models_catalog_refresh', {
+        input: input ?? { force: true },
+      }),
 
     listen: async <E extends IpcEventName>(
       event: E,

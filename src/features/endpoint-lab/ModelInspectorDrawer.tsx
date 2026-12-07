@@ -24,6 +24,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { getIpc } from '@/lib/ipc';
 import type {
+  CatalogModel,
   ChatMessage,
   ChatStreamEvent,
   EndpointAuth,
@@ -34,6 +35,11 @@ import { buildClientSnippet } from '@/lib/tester/clientSnippets';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { CapabilityIcon } from './CapabilityIcon';
+import {
+  catalogModelToCapabilities,
+  formatContextWindow,
+  formatModelCost,
+} from './catalogUtils';
 import { HttpExchangeViewer } from './HttpExchangeViewer';
 import {
   capabilityLabelKey,
@@ -79,6 +85,7 @@ export interface ModelInspectorDrawerProps {
   modelId: string | null;
   initialTab: 'playground' | 'inspect';
   baseUrl: string;
+  vendorHint?: string | null;
   rawUrlMode: boolean;
   protocol: ProtocolKind;
   auth: EndpointAuth;
@@ -93,6 +100,7 @@ export function ModelInspectorDrawer({
   modelId,
   initialTab,
   baseUrl,
+  vendorHint,
   rawUrlMode,
   protocol,
   auth,
@@ -110,6 +118,7 @@ export function ModelInspectorDrawer({
   const [streaming, setStreaming] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<StreamTelemetry | null>(null);
+  const [catalogSpec, setCatalogSpec] = useState<CatalogModel | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // The current stream. Events from any other (stale) session are ignored.
   const sessionRef = useRef<StreamSession | null>(null);
@@ -201,6 +210,29 @@ export function ModelInspectorDrawer({
     setTelemetry(null);
     setDraft('');
   }, [modelId, cancelActiveStream]);
+
+  useEffect(() => {
+    if (!open || !modelId) {
+      setCatalogSpec(null);
+      return;
+    }
+    let cancelled = false;
+    void getIpc()
+      .testerModelsCatalogLookup({
+        modelId,
+        baseUrl: baseUrl || null,
+        vendorHint: vendorHint || null,
+      })
+      .then((spec) => {
+        if (!cancelled) setCatalogSpec(spec);
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogSpec(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, modelId, baseUrl, vendorHint]);
 
   useEffect(
     () => () => cancelActiveStream({ keepPartial: false }),
@@ -393,6 +425,32 @@ export function ModelInspectorDrawer({
               <SheetDescription className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
                 {t(protocolShortLabelKey(protocol))} · {baseUrl}
               </SheetDescription>
+              {catalogSpec && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+                  {formatContextWindow(catalogSpec.contextLimit) && (
+                    <span className="rounded-md bg-foreground/[0.05] px-1.5 py-0.5">
+                      {formatContextWindow(catalogSpec.contextLimit)} ctx
+                    </span>
+                  )}
+                  {formatModelCost(
+                    catalogSpec.inputCostPerM,
+                    catalogSpec.outputCostPerM,
+                  ) && (
+                    <span className="rounded-md bg-foreground/[0.05] px-1.5 py-0.5">
+                      {formatModelCost(
+                        catalogSpec.inputCostPerM,
+                        catalogSpec.outputCostPerM,
+                      )}
+                      /1M
+                    </span>
+                  )}
+                  {catalogSpec.releaseDate && (
+                    <span className="rounded-md bg-foreground/[0.05] px-1.5 py-0.5">
+                      {catalogSpec.releaseDate}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-3 flex items-center justify-between gap-2">
@@ -600,6 +658,97 @@ export function ModelInspectorDrawer({
               style={{ overflowAnchor: 'none' }}
               className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-4 text-[12px]"
             >
+              {catalogSpec && (
+                <section>
+                  <h3 className="mb-1.5 px-1 text-[11px] font-medium text-muted-foreground">
+                    {t('lab.drawer.catalogSpecTitle')}
+                  </h3>
+                  <div className="surface-card overflow-hidden rounded-xl divide-y divide-border/50">
+                    <div className="flex items-center justify-between gap-3 px-3 py-2">
+                      <span className="text-muted-foreground">
+                        {t('lab.drawer.catalogSpecProvider')}
+                      </span>
+                      <span className="truncate font-medium">
+                        {catalogSpec.providerName} · {catalogSpec.name}
+                      </span>
+                    </div>
+                    {catalogSpec.releaseDate && (
+                      <div className="flex items-center justify-between px-3 py-2">
+                        <span className="text-muted-foreground">
+                          {t('lab.drawer.catalogSpecRelease')}
+                        </span>
+                        <span className="tabular font-mono text-[11.5px]">
+                          {catalogSpec.releaseDate}
+                        </span>
+                      </div>
+                    )}
+                    {catalogSpec.knowledge && (
+                      <div className="flex items-center justify-between px-3 py-2">
+                        <span className="text-muted-foreground">
+                          {t('lab.drawer.catalogSpecKnowledge')}
+                        </span>
+                        <span className="tabular font-mono text-[11.5px]">
+                          {catalogSpec.knowledge}
+                        </span>
+                      </div>
+                    )}
+                    {(catalogSpec.contextLimit || catalogSpec.outputLimit) && (
+                      <div className="flex items-center justify-between px-3 py-2">
+                        <span className="text-muted-foreground">
+                          {t('lab.drawer.catalogSpecContext')}
+                        </span>
+                        <span className="tabular font-mono text-[11.5px]">
+                          {formatContextWindow(catalogSpec.contextLimit) ?? '—'}{' '}
+                          /{' '}
+                          {formatContextWindow(catalogSpec.outputLimit) ?? '—'}
+                        </span>
+                      </div>
+                    )}
+                    {formatModelCost(
+                      catalogSpec.inputCostPerM,
+                      catalogSpec.outputCostPerM,
+                    ) && (
+                      <div className="flex items-center justify-between px-3 py-2">
+                        <span className="text-muted-foreground">
+                          {t('lab.drawer.catalogSpecPrice')}
+                        </span>
+                        <span className="tabular font-mono text-[11.5px]">
+                          {formatModelCost(
+                            catalogSpec.inputCostPerM,
+                            catalogSpec.outputCostPerM,
+                          )}
+                          {catalogSpec.cacheReadCostPerM != null
+                            ? ` (${t('lab.drawer.catalogSpecCacheRead')} $${Number(catalogSpec.cacheReadCostPerM.toFixed(3))})`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                    {catalogModelToCapabilities(catalogSpec).length > 0 && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2">
+                        <span className="text-muted-foreground">
+                          {t('lab.drawer.catalogSpecCapabilities')}
+                        </span>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {catalogModelToCapabilities(catalogSpec).map((b) => (
+                            <span
+                              key={b.capability}
+                              className="inline-flex items-center gap-1 rounded-full bg-foreground/[0.05] px-2 py-0.5 text-[10.5px]"
+                            >
+                              <CapabilityIcon
+                                capability={b.capability}
+                                colored
+                                className="h-3 w-3"
+                              />
+                              <span>{t(capabilityLabelKey(b.capability))}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
               {!probeResult ? (
                 <div className="py-10 text-center text-muted-foreground">
                   {t('lab.drawer.inspectEmpty')}
