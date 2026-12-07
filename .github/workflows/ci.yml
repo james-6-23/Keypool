@@ -71,6 +71,14 @@ jobs:
     name: Tauri shell (clippy)
     # src-tauri needs the macOS SDK, and `generate_context!` embeds the built
     # frontend, so this runs on macOS after `pnpm build`.
+    # When the release job runs it performs this same clippy gate itself
+    # (saving a second macOS runner queue), so this job only covers the
+    # cases where release is skipped: PRs and `[skip release]` pushes.
+    # Keep this condition the exact negation of `release.if`.
+    if: >-
+      ${{ !(github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip release]')))) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +100,9 @@ jobs:
 
   release:
     name: Release macOS DMG
-    needs: [backend, frontend, desktop-shell]
+    # desktop-shell is intentionally not a dependency: its clippy gate runs
+    # inline below so only one macOS runner has to be queued.
+    needs: [backend, frontend]
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -134,9 +144,21 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      # Same gate as the desktop-shell job; fails the release before any
+      # artifact is built or tagged. `generate_context!` needs dist/.
+      - name: Build frontend for clippy
+        run: pnpm build
+      - name: Tauri shell clippy
+        run: cargo clippy -p keypool-app --all-targets -- -D warnings
+
       - name: Build macOS Universal App
         env:
           CI: true
+          # Fat LTO + a single codegen unit serialises the whole crate graph
+          # onto one core and runs twice (aarch64 + x86_64); thin LTO keeps
+          # nearly the same output while letting the build use every core.
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: pnpm tauri build --target universal-apple-darwin --bundles app --config src-tauri/tauri.production.conf.json
 
       - name: Verify Universal binary and bundle signature
