@@ -169,6 +169,7 @@
     "reason": {
       "badPrefix": "不是以 sk-or-v1- 开头",
       "badPrefixDeepSeek": "不是以 sk- 开头，或其实是 OpenRouter key",
+      "invalidCustom": "包含非法控制字符",
       "tooShort": "长度不足，不像是一个 key"
     },
     "result": {
@@ -193,8 +194,11 @@
     },
     "placeholder": "粘贴 OpenRouter Key（sk-or-v1-...），支持换行或逗号分隔…",
     "placeholderDeepSeek": "粘贴 DeepSeek Key（sk-...），支持换行或逗号分隔…",
+    "placeholderCustom": "粘贴任意非空 Key（如 sk-... 或本机占位值 ollama），支持换行或逗号分隔…",
+    "placeholderCustomHint": "粘贴 Key（常见前缀 {{prefix}}...，支持任意非空格式），支持换行或逗号分隔…",
     "desc": "粘贴或拖入 OpenRouter Key。明文仅存于本地后端，永不回传前端。",
     "descDeepSeek": "粘贴或拖入 DeepSeek Key。导入后立即校验余额并自动剔除 HTTP 401 无效 Key。",
+    "descCustom": "粘贴或拖入「{{pool}}」的 Key。支持任意非空且不含控制字符的格式（包括本机 Ollama 占位值），仅在当前池内去重。",
     "providerLabel": "目标密钥池",
     "invalidHeading": "有 {{count}} 行包含无效密钥（已隐藏原文）",
     "invalidLine": "第 {{line}} 行：{{reasons}}"
@@ -1104,6 +1108,7 @@
     "activeShort": "可用",
     "claudeReadyHint": "Claude 可调度 Key 数（探测通过且余额 > $5）",
     "directPool": "直连池",
+    "customPool": "自定义池",
     "requests24h": "24h 请求",
     "successRate": "成功率",
     "tokens24h": "24h Token",
@@ -1417,6 +1422,7 @@
       "savePreset": "收藏预设",
       "presetLabelPlaceholder": "输入预设名称…",
       "copyConfig": "复制配置",
+      "promoteToPool": "提升为代理池",
       "importToKeypool": "导入 {{provider}} 池"
     },
     "toast": {
@@ -1432,7 +1438,7 @@
       "savedListsFailed": "无法加载已保存的预设与历史记录",
       "runRecorded": "测试完成：{{passed}}/{{total}} 通过，已记录到验真历史",
       "viewRecord": "查看记录",
-      "historyKeyNeeded": "历史记录不保存明文 Key（当时使用 {{key}}），请重新粘贴 Key 后复测"
+      "historyKeyNeeded": "该历史记录未保存 Key（当时使用 {{key}}），请重新粘贴 Key 后复测"
     }
   },
   "history": {
@@ -1552,7 +1558,8 @@
       "batchDeleted": "已批量删除 {{count}} 条记录",
       "replyCopied": "已复制回复内容",
       "errorCopied": "已复制错误详情",
-      "presetSavedFromHistory": "已保存为预设「{{label}}」（不含明文 Key）",
+      "presetSavedFromHistory": "已保存为预设「{{label}}」（未含 Key）",
+      "presetSavedFromHistoryWithKey": "已保存为预设「{{label}}」（已自动保留原 Key）",
       "pinned": "已星标，这条记录不会被自动清理",
       "unpinned": "已取消星标",
       "deleted": "已删除记录",
@@ -1652,5 +1659,135 @@
     "description": "Keypool 的其他部分仍在正常运行。可以重新加载此页面；若反复出错，请重启应用。",
     "reloadScreen": "重新加载页面",
     "reloadApp": "重新加载应用"
+  },
+  "pools": {
+    "newButton": "新建自定义池",
+    "editButton": "编辑池配置",
+    "deleteButton": "删除池",
+    "copyEnv": "复制接入配置",
+    "dialog": {
+      "createTitle": "新建自定义代理池",
+      "createDesc": "创建一个独立隔离的自定义上游密钥池，挂载在 /p/<slug>/v1，适用于 New API、One API、第三方中转站或本机 Ollama/vLLM。",
+      "createSubmit": "创建代理池",
+      "editTitle": "编辑自定义代理池",
+      "editDesc": "修改后经 ArcSwap 热生效，无需重启代理，也不会中断正在进行的流式响应。",
+      "promoteTitle": "提升为代理池",
+      "promoteDesc": "基于当前接口配置一键创建自定义代理池，并直接导入验真凭证。",
+      "promoteSubmit": "创建并导入"
+    },
+    "presets": {
+      "title": "快捷渠道预设",
+      "hint": "一键预填常见渠道，各项配置仍可自由修改",
+      "enterHostHint": "请在 https:// 后补全中转站域名（例如 https://relay.example.com）",
+      "items": {
+        "openai": {
+          "label": "OpenAI",
+          "displayName": "OpenAI"
+        },
+        "anthropic": {
+          "label": "Anthropic",
+          "displayName": "Anthropic"
+        },
+        "newapi": {
+          "label": "New API / One API",
+          "displayName": "New API"
+        },
+        "siliconflow": {
+          "label": "硅基流动",
+          "displayName": "硅基流动"
+        },
+        "xai": {
+          "label": "xAI / Grok",
+          "displayName": "xAI (Grok)"
+        },
+        "groq": {
+          "label": "Groq",
+          "displayName": "Groq"
+        },
+        "ollama": {
+          "label": "Ollama 本地",
+          "displayName": "Ollama 本地"
+        },
+        "custom": {
+          "label": "自定义"
+        }
+      }
+    },
+    "promote": {
+      "presetAuthNotice": "收藏预设的密钥（{{key}}）将在 Rust 侧直接入池，明文永不跨 IPC 传输。",
+      "historyRunAuthNotice": "历史记录中保存的密钥（{{key}}）将在 Rust 侧直接入池，明文永不跨 IPC 传输。",
+      "ephemeralAuthNotice": "当前接口验真会话中的 {{count}} 把 Key 将一并导入新创建的代理池。",
+      "noAuthNotice": "当前未载入 API Key。将先创建空代理池，随后可在密钥页批量导入。",
+      "keyLabel": "初始 Key 备注（可选）",
+      "keyLabelPlaceholder": "例如：主力中转 Key"
+    },
+    "field": {
+      "displayName": "池名称",
+      "displayNamePlaceholder": "例如：New API 主力站",
+      "slug": "路由标识（Slug）",
+      "slugHelp": "1–32 位小写字母、数字或连字符（如 new-api）",
+      "slugImmutable": "创建后路由标识不可修改",
+      "baseUrl": "上游 Base URL",
+      "baseUrlHelp": "上游中转站或本地服务根地址（如 https://relay.example.com 或 http://127.0.0.1:11434）",
+      "protocolPreset": "协议预设",
+      "balanceMode": "余额查询模式",
+      "livenessMode": "探活与恢复策略",
+      "livenessModel": "1-Token 探活模型",
+      "livenessModelPlaceholder": "例如：gpt-4o-mini 或 claude-haiku-4-5",
+      "advancedSection": "高级认证头与路径覆写（可选）",
+      "openaiAuthScheme": "OpenAI 认证头",
+      "anthropicAuthScheme": "Anthropic 认证头",
+      "openaiPathPrefix": "OpenAI 路径前缀",
+      "anthropicMessagesPath": "Anthropic Messages 路径",
+      "balancePath": "自定义余额路径",
+      "keyPrefixHint": "Key 前缀提示"
+    },
+    "validation": {
+      "slug": "需符合 ^[a-z0-9][a-z0-9-]{0,31}$ 格式（仅限小写字母、数字与连字符）",
+      "livenessModel": "使用 1-Token 模型探活时必须填写模型 ID"
+    },
+    "protocol": {
+      "openAiCompatible": {
+        "title": "OpenAI 兼容",
+        "desc": "Chat / Responses / Models（Bearer 认证）"
+      },
+      "anthropicCompatible": {
+        "title": "Anthropic 兼容",
+        "desc": "Messages / Models（x-api-key 认证）"
+      },
+      "dualRelay": {
+        "title": "双协议中转（New API）",
+        "desc": "同池同时支持 OpenAI 与 Claude Code"
+      }
+    },
+    "preview": {
+      "title": "本地代理接入预览"
+    },
+    "balance": {
+      "none": "无余额接口（跳过余额刷新）",
+      "newApi": "New API / One API 额度接口"
+    },
+    "liveness": {
+      "trafficOnly": "冷却到期由真实流量验活（零额外开销）",
+      "modelsEndpoint": "0-Token 探活（GET /models）",
+      "oneTokenModel": "1-Token 最小模型探活"
+    },
+    "auth": {
+      "defaultBearer": "预设默认（Bearer）",
+      "defaultXApiKey": "预设默认（x-api-key）"
+    },
+    "confirmDelete": {
+      "title": "确认删除自定义池「{{name}}」？",
+      "desc": "删除「{{name}}」将级联永久删除该池内的全部 {{count}} 把 Key，并立即停用其 /p/ 本地路由；历史请求日志会被完整保留。",
+      "confirm": "确认删除池及 Key"
+    },
+    "toast": {
+      "created": "已创建自定义池「{{name}}」",
+      "updated": "已更新自定义池「{{name}}」",
+      "deleted": "已删除自定义池「{{name}}」（级联移除 {{count}} 把 Key，已保留历史日志）",
+      "promoted": "已将「{{name}}」提升为代理池（导入 {{count}} 把 Key）",
+      "openPool": "查看代理池",
+      "snippetCopied": "已复制客户端环境变量配置"
+    }
   }
 }

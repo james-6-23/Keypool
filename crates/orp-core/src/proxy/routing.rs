@@ -8,14 +8,14 @@ use axum::extract::Request;
 use axum::response::Response;
 use chrono::Utc;
 use http::header::CONTENT_TYPE;
-use http::{HeaderValue, StatusCode};
+use http::{HeaderValue, Method, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::provider::{
-    error_dialect_for_path, provider_spec, route_by_client_path, ApiFormat, AuthScheme,
-    ErrorDialect,
+    error_dialect_for_path, parse_custom_pool_path, provider_spec, route_by_client_path, ApiFormat,
+    CustomPoolRegistry, ErrorDialect,
 };
 use crate::proxy::headers::UpstreamHeaderPolicy;
 use crate::proxy::keysource::{KeyCapability, SelectionQuery};
@@ -72,43 +72,57 @@ pub(crate) struct ResolvedRoute {
 /// Resolve a local client route into its upstream URL, isolated pool query,
 /// header policy, and wire format. Provider choice comes strictly from the
 /// route prefix — never from the model name.
+///
+/// Returns `None` when the path is an unknown custom pool slug or an endpoint
+/// disabled by that custom pool's `protocolPreset`, so the caller emits a
+/// `404 notRouted` in the caller's error dialect.
 pub(crate) fn resolve_route(
     config: &Config,
+    custom_pools: &CustomPoolRegistry,
     client_path: &str,
     query: Option<&str>,
     model: Option<&str>,
-) -> ResolvedRoute {
+) -> Option<ResolvedRoute> {
     if let Some(route) = route_by_client_path(client_path) {
-        let spec = provider_spec(route.provider);
+        let spec = provider_spec(&route.provider)?;
         let base = spec.upstream_base(config);
-        return ResolvedRoute {
+        return Some(ResolvedRoute {
             url: upstream_url(base, route.upstream_path, query),
-            selection: selection_for_route(route.provider, model),
+            selection: selection_for_route(route.provider.clone(), model),
             header_policy: UpstreamHeaderPolicy::new(
                 route.auth_scheme,
                 spec.send_openrouter_attribution,
             ),
             format: route.format,
             dialect: route.error_dialect,
-        };
+        });
     }
 
-    // Defensive fallback for tests that invoke `forward` directly with a custom path.
-    let spec = provider_spec(KeyProvider::OpenRouter);
-    ResolvedRoute {
-        url: upstream_url(spec.upstream_base(config), client_path, query),
-        selection: selection_for_route(KeyProvider::OpenRouter, model),
-        header_policy: UpstreamHeaderPolicy::new(AuthScheme::Bearer, true),
-        format: ApiFormat::ChatCompletions,
-        dialect: error_dialect_for_path(client_path),
+    if let Some((slug, format)) = parse_custom_pool_path(client_path) {
+        let pool = custom_pools.get(slug)?;
+        let resolved = pool.resolve_endpoint(format)?;
+        return Some(ResolvedRoute {
+            url: append_query(&resolved.upstream_url, query),
+            selection: SelectionQuery::provider(KeyProvider::Custom(pool.slug.clone())),
+            header_policy: UpstreamHeaderPolicy::new(resolved.auth_scheme, false),
+            format,
+            dialect: resolved.error_dialect,
+        });
     }
+
+    None
 }
 
 pub(crate) fn upstream_url(base: &str, path: &str, query: Option<&str>) -> String {
     let base = base.trim_end_matches('/');
+    let full = format!("{base}{path}");
+    append_query(&full, query)
+}
+
+fn append_query(url: &str, query: Option<&str>) -> String {
     match query {
-        Some(q) if !q.is_empty() => format!("{base}{path}?{q}"),
-        _ => format!("{base}{path}"),
+        Some(q) if !q.is_empty() => format!("{url}?{q}"),
+        _ => url.to_string(),
     }
 }
 
@@ -171,8 +185,17 @@ pub(crate) fn log_not_routed(
     req: &Request,
     client_status: StatusCode,
 ) -> Response {
-    let endpoint = req.uri().path().to_string();
-    let method = req.method().to_string();
+    log_not_routed_parts(state, req.method(), req.uri().path(), client_status)
+}
+
+pub(crate) fn log_not_routed_parts(
+    state: &AppState,
+    method: &Method,
+    path: &str,
+    client_status: StatusCode,
+) -> Response {
+    let endpoint = path.to_string();
+    let method = method.to_string();
     let dialect = error_dialect_for_path(&endpoint);
     let port = state.config.load().port;
 
@@ -180,8 +203,9 @@ pub(crate) fn log_not_routed(
         "{method} {endpoint} is not a route this proxy serves. Use \
          http://127.0.0.1:{port}/v1 for OpenRouter OpenAI clients, \
          http://127.0.0.1:{port} for OpenRouter Claude clients, \
-         http://127.0.0.1:{port}/deepseek/v1 for DeepSeek OpenAI clients, or \
-         http://127.0.0.1:{port}/deepseek for DeepSeek Anthropic clients."
+         http://127.0.0.1:{port}/deepseek/v1 for DeepSeek OpenAI clients, \
+         http://127.0.0.1:{port}/deepseek for DeepSeek Anthropic clients, or \
+         http://127.0.0.1:{port}/p/<slug>/v1 for configured custom pools."
     );
 
     tracing::warn!(%method, %endpoint, status = client_status.as_u16(), "request not routed");

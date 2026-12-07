@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
-import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
+import { Claude } from '@lobehub/icons';
 import { Activity, RefreshCw } from 'lucide-react';
+import { PoolIcon } from '@/components/PoolIcon';
+import { usePools } from '@/hooks/useIpc';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
 import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
+import { getProviderDisplayName } from '@/lib/providers';
 import { useTranslation } from '@/lib/i18n';
 
 interface BackgroundTask {
@@ -30,6 +33,7 @@ function percentage(completed: number, total: number): number {
  */
 export function BackgroundTaskCenter() {
   const { t } = useTranslation();
+  const poolsQuery = usePools();
   const importProgress = useKeyImportProgress();
   const probeTask = useKeyProbeTask();
   const creditTask = useKeyCreditRefreshTask();
@@ -41,7 +45,11 @@ export function BackgroundTaskCenter() {
       id: 'import',
       title: t('import.progress.title', {
         count: importProgress.phaseTotal,
-        provider: t(`providers.${importProgress.provider}`),
+        provider: getProviderDisplayName(
+          importProgress.provider,
+          poolsQuery.data ?? [],
+          t,
+        ),
       }),
       detail: t(
         isClaude ? 'import.progress.claude' : 'import.progress.credits',
@@ -54,10 +62,12 @@ export function BackgroundTaskCenter() {
       total: importProgress.total,
       icon: isClaude ? (
         <Claude.Color size={18} aria-hidden />
-      ) : importProgress.provider === 'deepSeek' ? (
-        <DeepSeek.Color size={18} aria-hidden />
       ) : (
-        <OpenRouter size={18} aria-hidden />
+        <PoolIcon
+          provider={importProgress.provider}
+          pools={poolsQuery.data ?? []}
+          size={18}
+        />
       ),
     });
   }

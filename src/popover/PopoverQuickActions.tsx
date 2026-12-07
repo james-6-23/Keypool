@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import {
   Activity,
   Check,
@@ -11,6 +11,7 @@ import {
   Power,
   Settings2,
 } from 'lucide-react';
+import { PoolIcon } from '@/components/PoolIcon';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,12 +19,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import type { KeyProvider } from '@/lib/ipc';
+import {
+  customProviderId,
+  type CustomPool,
+  type KeyProvider,
+} from '@/lib/ipc';
+import {
+  buildProxyClientSnippet,
+  providerSupportsClient,
+} from '@/lib/providers';
 import { useTranslation } from '@/lib/i18n';
 
 interface PopoverQuickActionsProps {
   port: number;
   proxyApiKey: string;
+  customPools?: CustomPool[];
   keyCount: number;
   probeBusy: boolean;
   probeProgress: { completed: number; total: number } | null;
@@ -43,27 +53,13 @@ export function buildClientEnvSnippet(
   port: number,
   proxyApiKey: string,
 ): string {
-  const token = proxyApiKey.trim() || 'dummy';
-  const base =
-    provider === 'deepSeek'
-      ? `http://127.0.0.1:${port}/deepseek`
-      : `http://127.0.0.1:${port}`;
-  if (client === 'claude') {
-    return [
-      `export ANTHROPIC_BASE_URL="${base}"`,
-      `export ANTHROPIC_AUTH_TOKEN="${token}"`,
-      'export ANTHROPIC_API_KEY=""',
-    ].join('\n');
-  }
-  return [
-    `export OPENAI_BASE_URL="${base}/v1"`,
-    `export OPENAI_API_KEY="${token}"`,
-  ].join('\n');
+  return buildProxyClientSnippet(provider, client, port, proxyApiKey);
 }
 
 export function PopoverQuickActions({
   port,
   proxyApiKey,
+  customPools = [],
   keyCount,
   probeBusy,
   probeProgress,
@@ -128,8 +124,9 @@ export function PopoverQuickActions({
             sideOffset={6}
             className="w-56"
           >
-            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
-              OpenRouter
+            <div className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+              <PoolIcon provider="openRouter" size={12} />
+              <span>OpenRouter</span>
             </div>
             <DropdownMenuItem
               onSelect={() => copySnippet('openRouter', 'claude')}
@@ -144,8 +141,9 @@ export function PopoverQuickActions({
               OpenRouter · OpenAI SDK
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
-              DeepSeek
+            <div className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+              <PoolIcon provider="deepSeek" size={12} />
+              <span>DeepSeek</span>
             </div>
             <DropdownMenuItem
               onSelect={() => copySnippet('deepSeek', 'claude')}
@@ -159,6 +157,44 @@ export function PopoverQuickActions({
             >
               DeepSeek · OpenAI SDK
             </DropdownMenuItem>
+            {customPools.map((pool) => {
+              const pid = customProviderId(pool.slug);
+              const canClaude = providerSupportsClient(
+                pid,
+                'claude',
+                customPools,
+              );
+              const canOpenAi = providerSupportsClient(
+                pid,
+                'openai',
+                customPools,
+              );
+              return (
+                <Fragment key={pool.slug}>
+                  <DropdownMenuSeparator />
+                  <div className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                    <PoolIcon provider={pid} pool={pool} size={12} />
+                    <span className="truncate">{pool.displayName}</span>
+                  </div>
+                  {canClaude && (
+                    <DropdownMenuItem
+                      onSelect={() => copySnippet(pid, 'claude')}
+                      className="text-[12px]"
+                    >
+                      {pool.displayName} · Claude Code
+                    </DropdownMenuItem>
+                  )}
+                  {canOpenAi && (
+                    <DropdownMenuItem
+                      onSelect={() => copySnippet(pid, 'openai')}
+                      className="text-[12px]"
+                    >
+                      {pool.displayName} · OpenAI SDK
+                    </DropdownMenuItem>
+                  )}
+                </Fragment>
+              );
+            })}
           </DropdownMenuContent>
         </DropdownMenu>
 

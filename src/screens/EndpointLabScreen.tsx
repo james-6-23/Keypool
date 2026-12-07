@@ -5,7 +5,17 @@ import { Button } from '@/components/ui/button';
 import { useAddKeys, useInvalidateProbeHistory } from '@/hooks/useIpc';
 import { useTauriEvent } from '@/hooks/useTauriEvent';
 import { getIpc } from '@/lib/ipc';
+import { customProviderId } from '@/lib/ipc';
 import { getUiPreferences, useUiPreferences } from '@/lib/preferences';
+import {
+  inferCustomPoolPreset,
+  normalizePoolBaseUrl,
+  slugifyPoolName,
+} from '@/lib/providers';
+import {
+  CustomPoolDialog,
+  type PromotePoolContext,
+} from '@/screens/CustomPoolDialog';
 import type {
   BalanceSnapshot,
   CapabilityBadge,
@@ -206,6 +216,11 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const [presetId, setPresetId] = useState<string | null>(null);
   const [presetLabel, setPresetLabel] = useState<string | null>(null);
   const [presetKeyMasked, setPresetKeyMasked] = useState<string | null>(null);
+  // History-run-backed auth state (plaintext stays in Rust SQLite)
+  const [historyRunId, setHistoryRunId] = useState<string | null>(null);
+  const [historyRunKeyMasked, setHistoryRunKeyMasked] = useState<string | null>(
+    null,
+  );
 
   // Detection & model probe state
   const [detecting, setDetecting] = useState(false);
@@ -256,6 +271,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const [presets, setPresets] = useState<EndpointPresetSummary[]>([]);
   const [history, setHistory] = useState<ProbeRunSummary[]>([]);
   const [savingPreset, setSavingPreset] = useState(false);
+  const [promoteContext, setPromoteContext] =
+    useState<PromotePoolContext | null>(null);
 
   // The run whose progress events we accept. Set synchronously, before the
   // probe command is invoked, from a client-generated id — so the very first
@@ -269,6 +286,9 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const lastResetNonceRef = useRef(wb.labResetNonce);
 
   const activeKey = apiKeys[activeKeyIndex] ?? '';
+  const storedKeyMasked =
+    (presetId !== null ? presetKeyMasked : null) ??
+    (historyRunId !== null ? historyRunKeyMasked : null);
   const effectiveProtocol: ProtocolKind =
     protocolSelection === 'auto'
       ? (detected?.preferredProtocol ?? 'openaiChat')
@@ -289,9 +309,12 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       if (presetId !== null && presetKeyMasked !== null) {
         return { kind: 'preset', presetId };
       }
+      if (historyRunId !== null && historyRunKeyMasked !== null) {
+        return { kind: 'historyRun', runId: historyRunId };
+      }
       return { kind: 'none' };
     },
-    [activeKey, presetId, presetKeyMasked],
+    [activeKey, presetId, presetKeyMasked, historyRunId, historyRunKeyMasked],
   );
 
   const refreshSavedLists = useCallback(async () => {
@@ -417,6 +440,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setPresetId(null);
     setPresetLabel(null);
     setPresetKeyMasked(null);
+    setHistoryRunId(null);
+    setHistoryRunKeyMasked(null);
     setDetected(null);
     setManualModels([]);
     setProtocolSelection('auto');
@@ -649,6 +674,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           setPresetId(null);
           setPresetLabel(null);
           setPresetKeyMasked(null);
+          setHistoryRunId(null);
+          setHistoryRunKeyMasked(null);
           setCandidateModels(parsed.candidateModels);
           setAwaitingProviderChoice(true);
           return;
@@ -666,6 +693,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       setPresetId(null);
       setPresetLabel(null);
       setPresetKeyMasked(null);
+      setHistoryRunId(null);
+      setHistoryRunKeyMasked(null);
       setProtocolSelection(parsed.protocolHint ?? 'auto');
 
       if (opts?.hadExplicitUrl === false && parsed.vendorHint) {
@@ -712,6 +741,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       setPresetId(null);
       setPresetLabel(null);
       setPresetKeyMasked(null);
+      setHistoryRunId(null);
+      setHistoryRunKeyMasked(null);
       setCandidateModels([]);
       if (overrideKey !== undefined) {
         setApiKeys(keyToUse ? [keyToUse] : []);
@@ -848,6 +879,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     setPresetId(preset.id);
     setPresetLabel(preset.label);
     setPresetKeyMasked(preset.keyMasked);
+    setHistoryRunId(null);
+    setHistoryRunKeyMasked(null);
     const protocolHint = fromRun?.protocol ?? preset.protocolHint;
     setProtocolSelection(protocolHint ?? 'auto');
 
@@ -869,9 +902,11 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   };
 
   /**
-   * Re-open a recorded run: same endpoint, protocol, probe settings and model
-   * selection. History never stores a plaintext key, so a run made with a
-   * pasted (non-preset) key needs that key pasted again.
+   * Re-open a recorded run: same endpoint, protocol, probe settings, model
+   * selection and (when stored in Rust SQLite) its API key without exposing
+   * plaintext over IPC. Legacy pre-v14 runs without a saved key fall back to
+   * matching presets / newer runs for the same host + masked key before
+   * prompting the user to paste the key again.
    */
   const handleLoadHistoryRun = async (
     run: ProbeRunSummary,
@@ -890,35 +925,83 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       if (caps.length > 0) setDeepCapabilities(caps);
     }
 
+    let presetList = presets;
     let linkedPreset = run.presetId
-      ? (presets.find((p) => p.id === run.presetId) ?? null)
+      ? (presetList.find((p) => p.id === run.presetId) ?? null)
       : null;
-    if (!linkedPreset && run.presetId) {
+    if (
+      (!linkedPreset && run.presetId) ||
+      (!run.hasKey && run.keyMasked && presetList.length === 0)
+    ) {
       // The Lab may have been mounted by this very action, before its
       // preset list loaded.
       try {
-        const list = await getIpc().testerPresetsList();
-        setPresets(list);
-        linkedPreset = list.find((p) => p.id === run.presetId) ?? null;
+        presetList = await getIpc().testerPresetsList();
+        setPresets(presetList);
+        if (run.presetId) {
+          linkedPreset = presetList.find((p) => p.id === run.presetId) ?? null;
+        }
       } catch {
-        /* fall through to a key-less reload */
+        /* fall through */
       }
     }
-    if (linkedPreset) {
+    if (linkedPreset && (linkedPreset.hasKey || !run.hasKey)) {
       handleLoadPreset(linkedPreset, { protocol: run.protocol, models });
       return;
     }
+
+    // For legacy pre-v14 runs that have no saved key on the row itself, check
+    // whether a saved preset or a newer history run for the same host + masked
+    // key already stores the secret.
+    const runHost = (extractHost(run.baseUrl) ?? run.host).toLowerCase();
+    let fallbackPreset: EndpointPresetSummary | null = null;
+    let fallbackHistoryRun: ProbeRunSummary | null = null;
+    if (!run.hasKey && run.keyMasked) {
+      fallbackPreset =
+        presetList.find(
+          (p) =>
+            p.hasKey &&
+            p.keyMasked === run.keyMasked &&
+            (extractHost(p.baseUrl) ?? '').toLowerCase() === runHost,
+        ) ?? null;
+      if (!fallbackPreset) {
+        fallbackHistoryRun =
+          history.find(
+            (h) =>
+              h.hasKey &&
+              h.keyMasked === run.keyMasked &&
+              (extractHost(h.baseUrl) ?? h.host).toLowerCase() === runHost,
+          ) ?? null;
+      }
+    }
+
+    if (fallbackPreset) {
+      handleLoadPreset(fallbackPreset, { protocol: run.protocol, models });
+      return;
+    }
+
+    const activeHistoryAuthRun = run.hasKey ? run : fallbackHistoryRun;
+    const auth: EndpointAuth = activeHistoryAuthRun
+      ? { kind: 'historyRun', runId: activeHistoryAuthRun.id }
+      : { kind: 'none' };
+
     setBaseUrl(run.baseUrl);
     setRawUrlMode(run.rawUrlMode);
     setApiKeys([]);
     setActiveKeyIndex(0);
     setVendorHint(run.vendorHint);
     setCandidateModels([]);
-    setPresetId(null);
-    setPresetLabel(null);
+    setPresetId(linkedPreset?.id ?? null);
+    setPresetLabel(linkedPreset?.label ?? null);
     setPresetKeyMasked(null);
+    setHistoryRunId(activeHistoryAuthRun?.id ?? null);
+    setHistoryRunKeyMasked(
+      activeHistoryAuthRun
+        ? (activeHistoryAuthRun.keyMasked ?? run.keyMasked ?? '•••')
+        : null,
+    );
     setProtocolSelection(run.protocol);
-    if (run.keyMasked) {
+    if (!activeHistoryAuthRun && run.keyMasked) {
       toast.info(t('lab.toast.historyKeyNeeded', { key: run.keyMasked }), {
         id: 'lab-history-key-needed',
       });
@@ -927,11 +1010,11 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     void runDetect({
       baseUrl: run.baseUrl,
       rawUrlMode: run.rawUrlMode,
-      auth: { kind: 'none' },
+      auth,
       protocolHint: run.protocol,
       vendorHint: run.vendorHint,
       candidateModels: [],
-      presetId: null,
+      presetId: linkedPreset?.id ?? null,
       triggerAutoTest: false,
       preselectModels: models,
     });
@@ -956,6 +1039,8 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       setPresetId(saved.id);
       setPresetLabel(saved.label);
       setPresetKeyMasked(saved.keyMasked);
+      setHistoryRunId(null);
+      setHistoryRunKeyMasked(null);
       toast.success(t('lab.toast.presetSaved', { label: saved.label }));
       void refreshSavedLists();
     } catch (err) {
@@ -1009,6 +1094,10 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
   const handleDeleteHistoryRun = async (id: string) => {
     try {
       await getIpc().testerHistoryDelete({ id });
+      if (historyRunId === id) {
+        setHistoryRunId(null);
+        setHistoryRunKeyMasked(null);
+      }
       void refreshSavedLists();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -1019,7 +1108,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     if (!detected) return;
     const keyMaskedDisplay = activeKey.trim()
       ? maskApiKey(activeKey.trim())
-      : presetKeyMasked;
+      : storedKeyMasked;
     const { reportMasked, reportTemplateWithKeyPlaceholder } =
       buildCopyReportPayload({
         format: reportFormat,
@@ -1066,7 +1155,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
       rawUrlMode,
       protocol: effectiveProtocol,
       apiKey: includeFullKey && plainKey ? plainKey : null,
-      keyMasked: plainKey ? maskApiKey(plainKey) : presetKeyMasked,
+      keyMasked: plainKey ? maskApiKey(plainKey) : storedKeyMasked,
       modelId: firstModel,
       vendorHint,
       includeSecret: includeFullKey && Boolean(plainKey),
@@ -1105,6 +1194,73 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         onError: (err) => toast.error(err.message),
       },
     );
+  };
+
+  const handleOpenPromoteCurrent = () => {
+    const rawBase = (baseUrl || detected?.normalizedBaseUrl || '').trim();
+    if (!rawBase) return;
+    const normalizedBase = normalizePoolBaseUrl(rawBase);
+    const label =
+      presetLabel ||
+      vendorHint ||
+      detected?.vendorHint ||
+      extractHost(normalizedBase) ||
+      'Custom Relay';
+    const slugCandidate =
+      slugifyPoolName(presetLabel || extractHost(normalizedBase) || label) ||
+      'custom-pool';
+    const auth = buildAuth();
+    const extraApiKeys =
+      auth.kind === 'ephemeral'
+        ? apiKeys
+            .filter((_, idx) => idx !== activeKeyIndex)
+            .map((k) => k.trim())
+            .filter(Boolean)
+        : [];
+    const balanceSource = (detected?.balance?.source ?? '').toLowerCase();
+    const vendorLower = (vendorHint ?? detected?.vendorHint ?? '').toLowerCase();
+    const isNewApi =
+      balanceSource.includes('new') ||
+      vendorLower.includes('new api') ||
+      vendorLower.includes('one api');
+
+    setPromoteContext({
+      defaultDisplayName: label,
+      defaultSlug: slugCandidate,
+      defaultBaseUrl: normalizedBase,
+      defaultProtocolPreset: inferCustomPoolPreset(detected, effectiveProtocol),
+      defaultBalanceMode: isNewApi ? 'newApi' : 'none',
+      auth,
+      extraApiKeys,
+      keyMaskedHint:
+        auth.kind === 'preset' || auth.kind === 'historyRun'
+          ? storedKeyMasked
+          : activeKey.trim()
+            ? maskApiKey(activeKey.trim())
+            : null,
+    });
+  };
+
+  const handleOpenPromotePreset = (preset: EndpointPresetSummary) => {
+    const normalizedBase = normalizePoolBaseUrl(preset.baseUrl);
+    const slugCandidate =
+      slugifyPoolName(preset.label || extractHost(normalizedBase) || 'pool') ||
+      'custom-pool';
+    const vendorLower = (preset.vendorHint ?? '').toLowerCase();
+    const isNewApi =
+      vendorLower.includes('new api') || vendorLower.includes('one api');
+
+    setPromoteContext({
+      defaultDisplayName: preset.label,
+      defaultSlug: slugCandidate,
+      defaultBaseUrl: normalizedBase,
+      defaultProtocolPreset: inferCustomPoolPreset(null, preset.protocolHint),
+      defaultBalanceMode: isNewApi ? 'newApi' : 'none',
+      auth: preset.hasKey
+        ? { kind: 'preset', presetId: preset.id }
+        : { kind: 'none' },
+      keyMaskedHint: preset.keyMasked,
+    });
   };
 
   const hasSession = Boolean(baseUrl.trim() || detected);
@@ -1201,9 +1357,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     });
   }, []);
 
-  const hasAnyAuth = Boolean(
-    activeKey.trim() || (presetId !== null && presetKeyMasked !== null),
-  );
+  const hasAnyAuth = Boolean(activeKey.trim() || storedKeyMasked !== null);
   const needsKeyHint = Boolean(
     !hasAnyAuth &&
       ((detected &&
@@ -1269,11 +1423,15 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           }
           presetId={presetId}
           presetLabel={presetLabel}
-          presetKeyMasked={presetKeyMasked}
+          presetKeyMasked={storedKeyMasked}
+          hasStoredSecret={historyRunId !== null && historyRunKeyMasked !== null}
           onClearPresetKey={() => {
             setPresetKeyMasked(null);
+            setHistoryRunId(null);
+            setHistoryRunKeyMasked(null);
             setApiKeys(['']);
             setActiveKeyIndex(0);
+            window.setTimeout(() => apiKeyInputRef.current?.focus(), 0);
           }}
           presets={presets}
           onLoadPreset={handleLoadPreset}
@@ -1377,6 +1535,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
               importableProvider={importableProvider}
               importingToPool={addKeys.isPending}
               onImportToKeypool={handleImportToKeypool}
+              onPromoteToPool={handleOpenPromoteCurrent}
             />
           </>
         ) : hasSession ? (
@@ -1509,7 +1668,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         auth={buildAuth()}
         ephemeralApiKey={activeKey.trim() || null}
         keyMasked={
-          activeKey.trim() ? maskApiKey(activeKey.trim()) : presetKeyMasked
+          activeKey.trim() ? maskApiKey(activeKey.trim()) : storedKeyMasked
         }
         probeResult={
           inspectedModelId ? (results[inspectedModelId] ?? null) : null
@@ -1524,6 +1683,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         presets={presets}
         history={history}
         onLoadPreset={handleLoadPreset}
+        onPromotePreset={handleOpenPromotePreset}
         onRenamePreset={(preset, nextLabel) =>
           void handleRenamePreset(preset, nextLabel)
         }
@@ -1531,6 +1691,32 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
         onLoadHistoryRun={(run) => void handleLoadHistoryRun(run)}
         onOpenHistoryRun={(id) => wbActions.openHistoryRun(id)}
         onDeleteHistoryRun={(id) => void handleDeleteHistoryRun(id)}
+      />
+
+      <CustomPoolDialog
+        open={promoteContext !== null}
+        onOpenChange={(open) => {
+          if (!open) setPromoteContext(null);
+        }}
+        promoteContext={promoteContext}
+        onPromoted={(res) => {
+          toast.success(
+            t('pools.toast.promoted', {
+              name: res.pool.displayName,
+              count: res.importedKeys,
+            }),
+            {
+              action: {
+                label: t('pools.toast.openPool'),
+                onClick: () =>
+                  wbActions.openKeysWithView(
+                    'all',
+                    customProviderId(res.pool.slug),
+                  ),
+              },
+            },
+          );
+        }}
       />
     </div>
   );

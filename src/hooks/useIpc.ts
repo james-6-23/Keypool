@@ -15,6 +15,9 @@ import { getIpc } from '@/lib/ipc';
 import type {
   ApiKey,
   BulkImportResult,
+  CreateCustomPoolInput,
+  CustomPool,
+  DeleteCustomPoolResult,
   KeysAddBulkArgs,
   LogsListArgs,
   LogsListResult,
@@ -22,8 +25,11 @@ import type {
   ProbeHistoryPage,
   ProbeHistoryQuery,
   ProbeRunDetail,
+  PromotePresetToPoolInput,
+  PromotePresetToPoolResult,
   ServerStatus,
   Settings,
+  UpdateCustomPoolInput,
   UsageSummary,
   UsageSummaryArgs,
 } from '@/lib/ipc';
@@ -31,6 +37,7 @@ import type {
 export const queryKeys = {
   serverStatus: ['server', 'status'] as const,
   keys: ['keys'] as const,
+  pools: ['pools'] as const,
   settings: ['settings'] as const,
   models: ['models'] as const,
   logs: (args: LogsListArgs, token: number) => ['logs', args, token] as const,
@@ -217,6 +224,79 @@ export function useRevealKey(): UseMutationResult<string, Error, string> {
 export function useCopyKeys(): UseMutationResult<void, Error, string[]> {
   return useMutation({
     mutationFn: (ids: string[]) => getIpc().keysCopyBulk({ ids }),
+  });
+}
+
+// --- custom pools ----------------------------------------------------------
+
+export function usePools<T = CustomPool[]>(
+  select?: (pools: CustomPool[]) => T,
+): UseQueryResult<T> {
+  return useQuery({
+    queryKey: queryKeys.pools,
+    queryFn: () => getIpc().poolsList(),
+    select,
+  });
+}
+
+export function useCreatePool(): UseMutationResult<
+  CustomPool,
+  Error,
+  CreateCustomPoolInput
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateCustomPoolInput) => getIpc().poolsCreate(input),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.pools });
+    },
+  });
+}
+
+export function useUpdatePool(): UseMutationResult<
+  CustomPool,
+  Error,
+  UpdateCustomPoolInput
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateCustomPoolInput) => getIpc().poolsUpdate(input),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.pools });
+    },
+  });
+}
+
+export function useDeletePool(): UseMutationResult<
+  DeleteCustomPoolResult,
+  Error,
+  string
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (slug: string) => getIpc().poolsDelete({ slug }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.pools });
+      void qc.invalidateQueries({ queryKey: queryKeys.keys });
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
+  });
+}
+
+export function usePromotePresetToPool(): UseMutationResult<
+  PromotePresetToPoolResult,
+  Error,
+  PromotePresetToPoolInput
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: PromotePresetToPoolInput) =>
+      getIpc().poolsPromoteFromPreset(input),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.pools });
+      void qc.invalidateQueries({ queryKey: queryKeys.keys });
+      void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
+    },
   });
 }
 

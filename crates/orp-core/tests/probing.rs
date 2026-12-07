@@ -762,3 +762,270 @@ async fn default_probe_tests_both_claude_and_configured_openrouter_general_model
     assert_eq!(requests[2].path, "/v1/messages");
     assert_eq!(requests[3].path, "/v1/chat/completions");
 }
+
+#[tokio::test]
+async fn custom_pool_none_balance_and_traffic_only_liveness() {
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[{"id":"llama3"}]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "local-ollama".into(),
+            display_name: "Local Ollama".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+
+    // import_and_verify skips balance HTTP calls for balanceMode = none.
+    let imported = p
+        .import_and_verify("ollama", KeyProvider::Custom("local-ollama".into()))
+        .await
+        .unwrap();
+    assert_eq!(imported.added.len(), 1);
+    assert!(
+        mock.requests().is_empty(),
+        "balanceMode=none must not hit the upstream on import"
+    );
+    let key_id = imported.added[0].clone();
+
+    // Cooldown expiry under trafficOnly recovers to Active with ZERO HTTP calls.
+    store
+        .apply_key_action_for_test(&key_id, Duration::ZERO)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(p.sweep().await.unwrap(), 1);
+    assert_eq!(store.key_by_id(&key_id).unwrap().status, KeyStatus::Active);
+    assert!(
+        mock.requests().is_empty(),
+        "trafficOnly sweep must recover without hitting upstream"
+    );
+
+    // Manual probe falls back to 0-token GET /v1/models and still skips balance.
+    let manual = p.probe(Some(std::slice::from_ref(&key_id))).await.unwrap();
+    assert_eq!(manual.len(), 1);
+    assert_eq!(manual[0].status, KeyStatus::Active);
+    assert_eq!(manual[0].credits_error, None);
+    let req = mock.only_request();
+    assert_eq!(req.method, "GET");
+    assert_eq!(req.path, "/v1/models");
+    assert_eq!(req.header("authorization"), Some("Bearer ollama"));
+    assert!(!req.has_header("anthropic-version"));
+}
+
+#[tokio::test]
+async fn custom_pool_new_api_balance_and_one_token_liveness() {
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        // 1. Background sweep one-token probe fails with 401 -> must stay cooling
+        Behavior::Json {
+            status: 401,
+            body: r#"{"error":{"message":"invalid token"}}"#.into(),
+        },
+        // 2. Manual one-token probe succeeds -> returns Active
+        Behavior::Json {
+            status: 200,
+            body: r#"{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#.into(),
+        },
+        // 3. New API subscription balance
+        Behavior::Json {
+            status: 200,
+            body: r#"{"hard_limit_usd": 50.0}"#.into(),
+        },
+        // 4. New API usage in cents (1250 = $12.50)
+        Behavior::Json {
+            status: 200,
+            body: r#"{"total_usage": 1250.0}"#.into(),
+        },
+    ]))
+    .await;
+
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "newapi-relay".into(),
+            display_name: "New API Relay".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::DualRelay,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::NewApi,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-4o-mini".into()),
+            key_prefix_hint: None,
+        })
+        .unwrap();
+    let key_id = store
+        .keys_add_bulk_for("sk-newapi-key", KeyProvider::Custom("newapi-relay".into()))
+        .unwrap()
+        .added[0]
+        .clone();
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+
+    // Step 1: cooling key due -> sweep sends 1-token chat completion -> 401 keeps it cooling.
+    store
+        .apply_key_action_for_test(&key_id, Duration::ZERO)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(p.sweep().await.unwrap(), 1);
+    assert_eq!(store.key_by_id(&key_id).unwrap().status, KeyStatus::Cooling);
+
+    // Step 2: manual probe runs 1-token chat completion (200) + New API balance -> Active + $37.50 remaining.
+    let updated = p.probe(Some(std::slice::from_ref(&key_id))).await.unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].status, KeyStatus::Active);
+    assert_eq!(updated[0].credits_total, Some(50.0));
+    assert_eq!(updated[0].credits_used, Some(12.5));
+    assert_eq!(updated[0].credits_remaining, Some(37.5));
+    assert_eq!(updated[0].credits_currency.as_deref(), Some("USD"));
+    assert_eq!(updated[0].claude_usable, None);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].path, "/v1/chat/completions");
+    assert_eq!(requests[1].path, "/v1/chat/completions");
+    assert_eq!(requests[2].path, "/v1/dashboard/billing/subscription");
+    assert_eq!(requests[3].path, "/v1/dashboard/billing/usage");
+}
+
+#[tokio::test]
+async fn anthropic_compatible_models_liveness_probe_sends_version_and_anthropic_auth() {
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolAuthScheme, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    // 1. ModelsEndpoint liveness (automatic sweep + default x-api-key auth):
+    // Official Anthropic `/v1/models` requires `anthropic-version: 2023-06-01`
+    // alongside `x-api-key`.
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"data":[{"id":"claude-sonnet-4-20250514"}]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "anthropic-official".into(),
+            display_name: "Anthropic".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::AnthropicCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
+            liveness_model: None,
+            key_prefix_hint: Some("sk-ant-".into()),
+        })
+        .unwrap();
+
+    // 2. TrafficOnly manual liveness with `anthropic_auth_scheme: Bearer`
+    // (`openai_auth_scheme: None`): manual probe hits `/v1/models` with
+    // `authorization: Bearer ...` and `anthropic-version: 2023-06-01`.
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "anthropic-bearer".into(),
+            display_name: "Anthropic Bearer".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::AnthropicCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: Some(CustomPoolAuthScheme::Bearer),
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    let official_key_id = store
+        .keys_add_bulk_for(
+            "sk-ant-api03-officialkey",
+            KeyProvider::Custom("anthropic-official".into()),
+        )
+        .unwrap()
+        .added[0]
+        .clone();
+    let bearer_key_id = store
+        .keys_add_bulk_for(
+            "sk-ant-bearer-override",
+            KeyProvider::Custom("anthropic-bearer".into()),
+        )
+        .unwrap()
+        .added[0]
+        .clone();
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+
+    // Automatic sweep on cooling ModelsEndpoint key sends x-api-key + anthropic-version.
+    store
+        .apply_key_action_for_test(&official_key_id, Duration::ZERO)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(p.sweep().await.unwrap(), 1);
+    assert_eq!(
+        store.key_by_id(&official_key_id).unwrap().status,
+        KeyStatus::Active
+    );
+
+    // Manual probe on TrafficOnly pool with Bearer override sends Bearer + anthropic-version.
+    let probed = p
+        .probe(Some(std::slice::from_ref(&bearer_key_id)))
+        .await
+        .unwrap();
+    assert_eq!(probed.len(), 1);
+    assert_eq!(probed[0].status, KeyStatus::Active);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/v1/models");
+    assert_eq!(
+        requests[0].header("x-api-key"),
+        Some("sk-ant-api03-officialkey")
+    );
+    assert!(!requests[0].has_header("authorization"));
+    assert_eq!(requests[0].header("anthropic-version"), Some("2023-06-01"));
+
+    assert_eq!(requests[1].method, "GET");
+    assert_eq!(requests[1].path, "/v1/models");
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some("Bearer sk-ant-bearer-override")
+    );
+    assert!(!requests[1].has_header("x-api-key"));
+    assert_eq!(requests[1].header("anthropic-version"), Some("2023-06-01"));
+}

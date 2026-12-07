@@ -8,6 +8,7 @@ import {
   PanelRightOpen,
   Pencil,
   Play,
+  Server,
   Trash2,
   X,
   XCircle,
@@ -34,6 +35,7 @@ interface LabHistoryRailProps {
   presets: EndpointPresetSummary[];
   history: ProbeRunSummary[];
   onLoadPreset: (preset: EndpointPresetSummary) => void;
+  onPromotePreset?: (preset: EndpointPresetSummary) => void;
   onRenamePreset: (preset: EndpointPresetSummary, nextLabel: string) => void;
   onDeletePreset: (id: string) => void;
   onLoadHistoryRun: (run: ProbeRunSummary) => void;
@@ -48,6 +50,7 @@ export function LabHistoryRail({
   presets,
   history,
   onLoadPreset,
+  onPromotePreset,
   onRenamePreset,
   onDeletePreset,
   onLoadHistoryRun,
@@ -189,6 +192,22 @@ export function LabHistoryRail({
                           >
                             <Play className="h-3.5 w-3.5 text-primary" />
                           </Button>
+                          {onPromotePreset && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title={t('lab.actionBar.promoteToPool')}
+                              aria-label={t('lab.actionBar.promoteToPool')}
+                              onClick={() => {
+                                onPromotePreset(preset);
+                                onOpenChange(false);
+                              }}
+                            >
+                              <Server className="h-3.5 w-3.5 text-primary" />
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="ghost"

@@ -297,13 +297,13 @@ impl Store {
         let mut filters = Vec::new();
         let mut args: Vec<SqlValue> = Vec::new();
 
-        if let Some(provider) = q.provider {
+        if let Some(provider) = &q.provider {
             let paths = provider_client_paths(provider);
             let placeholders: Vec<String> = paths
-                .iter()
+                .into_iter()
                 .map(|path| {
                     let pos = args.len() + 1;
-                    args.push(SqlValue::Text((*path).to_string()));
+                    args.push(SqlValue::Text(path));
                     format!("?{pos}")
                 })
                 .collect();
@@ -457,13 +457,13 @@ impl Store {
 
         let mut base_args: Vec<SqlValue> =
             vec![SqlValue::Text(lo.clone()), SqlValue::Text(hi.clone())];
-        let provider_clause = if let Some(provider) = provider {
+        let provider_clause = if let Some(provider) = &provider {
             let paths = provider_client_paths(provider);
             let placeholders: Vec<String> = paths
-                .iter()
+                .into_iter()
                 .map(|path| {
                     let pos = base_args.len() + 1;
-                    base_args.push(SqlValue::Text((*path).to_string()));
+                    base_args.push(SqlValue::Text(path));
                     format!("?{pos}")
                 })
                 .collect();

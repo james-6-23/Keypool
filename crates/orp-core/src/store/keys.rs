@@ -1,7 +1,7 @@
 //! Key CRUD and bulk import. CONTRACT.md §3.2 / §3.2.1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-
+use std::str::FromStr;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -58,19 +58,8 @@ fn status_from_str(s: &str) -> Result<KeyStatus> {
     })
 }
 
-fn provider_to_str(provider: KeyProvider) -> &'static str {
-    match provider {
-        KeyProvider::OpenRouter => "openRouter",
-        KeyProvider::DeepSeek => "deepSeek",
-    }
-}
-
 fn provider_from_str(provider: &str) -> Result<KeyProvider> {
-    Ok(match provider {
-        "openRouter" => KeyProvider::OpenRouter,
-        "deepSeek" => KeyProvider::DeepSeek,
-        other => return Err(Error::Config(format!("unknown key provider {other:?}"))),
-    })
+    KeyProvider::from_str(provider).map_err(Error::Config)
 }
 
 /// Maps a row to the wire type. Note `secret` is read but only ever masked —
@@ -241,7 +230,7 @@ impl Store {
         ))?;
         let rows = stmt.query_map([], |row| {
             let key = row_to_api_key(row)?;
-            let secret: String = row.get(1)?;
+            let secret: String = row.get("secret")?;
             let rowid: i64 = row.get("rowid")?;
             Ok(StoredKeyRecord { key, secret, rowid })
         })?;
@@ -274,9 +263,10 @@ impl Store {
 
     pub fn keys_count_for(&self, provider: KeyProvider) -> Result<usize> {
         let conn = self.reader();
+        let provider_wire = provider.as_wire_str();
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM keys WHERE provider = ?1",
-            params![provider_to_str(provider)],
+            params![provider_wire.as_ref()],
             |r| r.get(0),
         )?;
         Ok(n as usize)
@@ -291,7 +281,8 @@ impl Store {
     }
 
     pub fn keys_add_bulk_for(&self, raw: &str, provider: KeyProvider) -> Result<BulkImportResult> {
-        let parsed = parse_bulk_for(raw, provider);
+        let parsed = parse_bulk_for(raw, &provider);
+        let provider_wire = provider.as_wire_str();
 
         let mut conn = self.lock();
         // One transaction: a paste of 300 keys is 300 inserts, and committing
@@ -299,8 +290,9 @@ impl Store {
         let tx = conn.transaction()?;
 
         let existing: HashSet<String> = {
-            let mut stmt = tx.prepare("SELECT secret FROM keys")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut stmt = tx.prepare("SELECT secret FROM keys WHERE provider = ?1")?;
+            let rows =
+                stmt.query_map(params![provider_wire.as_ref()], |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<HashSet<_>>>()?
         };
 
@@ -318,7 +310,7 @@ impl Store {
                 "INSERT INTO keys (id, secret, provider, label, status, consecutive_failures, \
                  total_requests, total_tokens, created_at) \
                  VALUES (?1, ?2, ?3, '', 'active', 0, 0, 0, ?4)",
-                params![&id, &candidate.secret, provider_to_str(provider), &now],
+                params![&id, &candidate.secret, provider_wire.as_ref(), &now],
             )?;
             added.push(id);
         }
@@ -808,7 +800,8 @@ impl DbKeySource {
         let now = encode_ts(Utc::now());
         let conn = self.store.reader();
 
-        let is_claude = query.capability == Some(KeyCapability::Claude);
+        let is_claude = query.provider == KeyProvider::OpenRouter
+            && query.capability == Some(KeyCapability::Claude);
         let (capability_clause, exclude_param_start) = if is_claude {
             ("AND claude_usable = 1 AND credits_remaining > ?3", 4)
         } else {
@@ -840,8 +833,9 @@ impl DbKeySource {
         );
 
         let minimum_credits = CLAUDE_MIN_REMAINING_CREDITS;
-        let provider = provider_to_str(query.provider);
-        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &provider];
+        let provider_wire = query.provider.as_wire_str();
+        let provider_ref: &str = provider_wire.as_ref();
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &provider_ref];
         if is_claude {
             params.push(&minimum_credits);
         }

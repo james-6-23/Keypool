@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { DeepSeek, OpenRouter } from '@lobehub/icons';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -14,8 +13,10 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { AnimatedNumber } from '@/components/AnimatedNumber';
 import { OutcomeCell } from '@/components/FailureCell';
+import { PoolIcon } from '@/components/PoolIcon';
 import {
   useKeys,
+  usePools,
   useServerStatus,
   useServerToggle,
   useSettings,
@@ -33,43 +34,34 @@ import {
 } from '@/lib/keyHealth';
 import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
 import { useTranslation } from '@/lib/i18n';
-import type { ApiKey, KeyProvider } from '@/lib/ipc';
+import {
+  customProviderId,
+  isCustomProvider,
+  isEndpointForProvider,
+  type ApiKey,
+  type CustomPool,
+  type KeyProvider,
+} from '@/lib/ipc';
+import {
+  buildProxyClientSnippet,
+  defaultClientForProvider,
+  getProviderDisplayName,
+  providerSupportsClient,
+} from '@/lib/providers';
 import { useLiveFeed } from '@/stores/LiveFeedProvider';
 import { useWorkbench } from '@/stores/workbenchStore';
 import { QueryErrorState } from '@/components/QueryErrorState';
 import { cn, formatClock, formatCompact, formatNumber, formatUptime } from '@/lib/utils';
 
-function buildClientSnippet(
-  provider: KeyProvider,
-  client: 'claude' | 'openai',
-  port: number,
-  proxyApiKey: string,
-): string {
-  const token = proxyApiKey.trim() || 'dummy';
-  const base =
-    provider === 'deepSeek'
-      ? `http://127.0.0.1:${port}/deepseek`
-      : `http://127.0.0.1:${port}`;
-  if (client === 'claude') {
-    return [
-      `export ANTHROPIC_BASE_URL="${base}"`,
-      `export ANTHROPIC_AUTH_TOKEN="${token}"`,
-      'export ANTHROPIC_API_KEY=""',
-    ].join('\n');
-  }
-  return [
-    `export OPENAI_BASE_URL="${base}/v1"`,
-    `export OPENAI_API_KEY="${token}"`,
-  ].join('\n');
-}
-
 function PoolCard({
   provider,
+  customPool,
   keys,
   probeModel,
   onSelectView,
 }: {
   provider: KeyProvider;
+  customPool?: CustomPool;
   keys: ApiKey[];
   probeModel: string;
   onSelectView: (view: Parameters<ReturnType<typeof useWorkbench>['openKeysWithView']>[0]) => void;
@@ -106,13 +98,13 @@ function PoolCard({
   return (
     <section className="panel flex flex-col">
       <div className="panel-header">
-        <div className="flex items-center gap-2">
-          {provider === 'openRouter' ? (
-            <OpenRouter size={16} />
-          ) : (
-            <DeepSeek.Color size={16} />
-          )}
-          <span className="panel-title">{t(`providers.${provider}`)}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <PoolIcon provider={provider} pool={customPool} size={16} />
+          <span className="panel-title truncate">
+            {customPool
+              ? customPool.displayName
+              : t(`providers.${provider}`)}
+          </span>
           <span className="tabular rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
             {total}
           </span>
@@ -240,6 +232,15 @@ function PoolCard({
                 <strong className="tabular">{claudeAvail}</strong>
               </button>
             </>
+          ) : customPool ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground">
+              <code className="code-chip text-[10.5px]">
+                /p/{customPool.slug}/v1
+              </code>
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+                {t(`pools.protocol.${customPool.protocolPreset}.title`)}
+              </span>
+            </div>
           ) : (
             <span className="text-muted-foreground">
               {t('dashboard.balances.checkedCount', {
@@ -270,6 +271,8 @@ export function DashboardScreen() {
   const status = useServerStatus();
   const toggleServer = useServerToggle();
   const keys = useKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
   const settings = useSettings();
   const liveFeed = useLiveFeed();
 
@@ -291,7 +294,7 @@ export function DashboardScreen() {
   const usage24h = useUsageSummary(usageArgs);
 
   const [connectProvider, setConnectProvider] = useState<KeyProvider>(
-    wb.providerScope === 'deepSeek' ? 'deepSeek' : 'openRouter',
+    wb.providerScope === 'all' ? 'openRouter' : wb.providerScope,
   );
   const [connectClient, setConnectClient] = useState<'claude' | 'openai'>(
     'claude',
@@ -304,6 +307,20 @@ export function DashboardScreen() {
       setConnectProvider(wb.providerScope);
     }
   }, [wb.providerScope]);
+
+  useEffect(() => {
+    if (
+      isCustomProvider(connectProvider) &&
+      poolsQuery.isSuccess &&
+      !customPools.some((p) => customProviderId(p.slug) === connectProvider)
+    ) {
+      setConnectProvider('openRouter');
+      return;
+    }
+    if (!providerSupportsClient(connectProvider, connectClient, customPools)) {
+      setConnectClient(defaultClientForProvider(connectProvider, customPools));
+    }
+  }, [connectProvider, connectClient, customPools, poolsQuery.isSuccess]);
 
   const running = status.data?.running ?? false;
   const port = status.data?.port ?? settings.data?.port ?? 3100;
@@ -324,11 +341,10 @@ export function DashboardScreen() {
 
   const scopedLiveFeed = useMemo<LiveRequest[]>(() => {
     if (wb.providerScope === 'all') return liveFeed;
+    const scope = wb.providerScope;
     return liveFeed.filter((item) => {
       const ep = item.state === 'inFlight' ? item.started.endpoint : item.log.endpoint;
-      return wb.providerScope === 'deepSeek'
-        ? ep.startsWith('/deepseek/')
-        : ep.startsWith('/v1/');
+      return isEndpointForProvider(ep, scope);
     });
   }, [liveFeed, wb.providerScope]);
 
@@ -343,8 +359,29 @@ export function DashboardScreen() {
   }, [completed]);
 
   const snippet = useMemo(
-    () => buildClientSnippet(connectProvider, connectClient, port, proxyApiKey),
+    () =>
+      buildProxyClientSnippet(
+        connectProvider,
+        connectClient,
+        port,
+        proxyApiKey,
+      ),
     [connectProvider, connectClient, port, proxyApiKey],
+  );
+  const connectProviderLabel = getProviderDisplayName(
+    connectProvider,
+    customPools,
+    t,
+  );
+  const supportsClaude = providerSupportsClient(
+    connectProvider,
+    'claude',
+    customPools,
+  );
+  const supportsOpenAi = providerSupportsClient(
+    connectProvider,
+    'openai',
+    customPools,
   );
 
   const writeClipboard = async (text: string): Promise<boolean> => {
@@ -369,7 +406,7 @@ export function DashboardScreen() {
     setCopiedSnippet(true);
     toast.success(
       t('workbench.command.copiedSnippet', {
-        provider: t(`providers.${connectProvider}`),
+        provider: connectProviderLabel,
         client: connectClient === 'claude' ? 'Claude Code' : 'OpenAI SDK',
       }),
     );
@@ -548,6 +585,25 @@ export function DashboardScreen() {
               onSelectView={(view) => wb.openKeysWithView(view, 'deepSeek')}
             />
           )}
+          {customPools
+            .filter(
+              (pool) =>
+                wb.providerScope === 'all' ||
+                wb.providerScope === customProviderId(pool.slug),
+            )
+            .map((pool) => {
+              const pid = customProviderId(pool.slug);
+              return (
+                <PoolCard
+                  key={pool.slug}
+                  provider={pid}
+                  customPool={pool}
+                  keys={allKeys.filter((k) => k.provider === pid)}
+                  probeModel={probeModel}
+                  onSelectView={(view) => wb.openKeysWithView(view, pid)}
+                />
+              );
+            })}
         </div>
 
         {/* Client Quick Connect Guide */}
@@ -558,41 +614,54 @@ export function DashboardScreen() {
               <span>{t('dashboard.connect.title')}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="seg-track">
-                {(['openRouter', 'deepSeek'] as const).map((p) => (
+              <div className="seg-track max-w-full overflow-x-auto">
+                {(
+                  [
+                    { id: 'openRouter' as KeyProvider, label: t('providers.openRouter') },
+                    { id: 'deepSeek' as KeyProvider, label: t('providers.deepSeek') },
+                    ...customPools.map((pool) => ({
+                      id: customProviderId(pool.slug) as KeyProvider,
+                      label: pool.displayName,
+                    })),
+                  ]
+                ).map((item) => (
                   <button
-                    key={p}
+                    key={item.id}
                     type="button"
-                    data-active={connectProvider === p}
-                    onClick={() => setConnectProvider(p)}
-                    className="seg-item"
+                    data-active={connectProvider === item.id}
+                    onClick={() => setConnectProvider(item.id)}
+                    className="seg-item shrink-0"
                   >
-                    {p === 'openRouter' ? (
-                      <OpenRouter size={12} />
-                    ) : (
-                      <DeepSeek.Color size={12} />
-                    )}
-                    <span>{t(`providers.${p}`)}</span>
+                    <PoolIcon
+                      provider={item.id}
+                      pools={customPools}
+                      size={12}
+                    />
+                    <span className="max-w-[8rem] truncate">{item.label}</span>
                   </button>
                 ))}
               </div>
               <div className="seg-track">
-                <button
-                  type="button"
-                  data-active={connectClient === 'claude'}
-                  onClick={() => setConnectClient('claude')}
-                  className="seg-item"
-                >
-                  Claude Code
-                </button>
-                <button
-                  type="button"
-                  data-active={connectClient === 'openai'}
-                  onClick={() => setConnectClient('openai')}
-                  className="seg-item"
-                >
-                  OpenAI SDK
-                </button>
+                {supportsClaude && (
+                  <button
+                    type="button"
+                    data-active={connectClient === 'claude'}
+                    onClick={() => setConnectClient('claude')}
+                    className="seg-item"
+                  >
+                    Claude Code
+                  </button>
+                )}
+                {supportsOpenAi && (
+                  <button
+                    type="button"
+                    data-active={connectClient === 'openai'}
+                    onClick={() => setConnectClient('openai')}
+                    className="seg-item"
+                  >
+                    OpenAI SDK
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -601,7 +670,7 @@ export function DashboardScreen() {
             <div className="terminal-block">
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] text-zinc-400">
                 <span className="font-mono">
-                  {t(`providers.${connectProvider}`)} ·{' '}
+                  {connectProviderLabel} ·{' '}
                   {connectClient === 'claude' ? 'Anthropic / Claude Code' : 'OpenAI Compatible'}
                 </span>
                 <button

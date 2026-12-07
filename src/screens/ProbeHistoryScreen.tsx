@@ -469,16 +469,39 @@ export function ProbeHistoryScreen() {
       const label = run.vendorHint
         ? `${run.vendorHint} · ${run.host}`
         : run.host;
-      await getIpc().testerPresetsSave({
+      let auth:
+        | { kind: 'historyRun'; runId: string }
+        | { kind: 'preset'; presetId: string }
+        | { kind: 'none' } = { kind: 'none' };
+      if (run.hasKey) {
+        auth = { kind: 'historyRun', runId: run.id };
+      } else if (run.presetId) {
+        try {
+          const presets = await getIpc().testerPresetsList();
+          if (presets.some((p) => p.id === run.presetId && p.hasKey)) {
+            auth = { kind: 'preset', presetId: run.presetId };
+          }
+        } catch {
+          /* fall back to keyless preset */
+        }
+      }
+      const saved = await getIpc().testerPresetsSave({
         id: null,
         label,
         baseUrl: run.baseUrl,
         rawUrlMode: run.rawUrlMode,
         protocolHint: run.protocol,
         vendorHint: run.vendorHint,
-        auth: { kind: 'none' },
+        auth,
       });
-      toast.success(t('history.toast.presetSavedFromHistory', { label }));
+      toast.success(
+        t(
+          saved.hasKey
+            ? 'history.toast.presetSavedFromHistoryWithKey'
+            : 'history.toast.presetSavedFromHistory',
+          { label },
+        ),
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
+import { Claude } from '@lobehub/icons';
 import {
   Activity,
   Check,
@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { PoolIcon } from '@/components/PoolIcon';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -26,7 +27,8 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { StatusBadge } from '@/components/StatusBadge';
-import { useSetKeyLabel } from '@/hooks/useIpc';
+import { usePools, useSetKeyLabel } from '@/hooks/useIpc';
+import { getProviderDisplayName } from '@/lib/providers';
 import { currencyBalances } from '@/lib/credits';
 import {
   CLAUDE_ROUTABLE_CREDITS_MINIMUM,
@@ -154,6 +156,7 @@ function KeyDetailBody({
   onViewLogs?: (key: ApiKey) => void;
 }) {
   const { t } = useTranslation();
+  const poolsQuery = usePools();
   const setKeyLabel = useSetKeyLabel();
   const [editingLabel, setEditingLabel] = useState(false);
   const [draftLabel, setDraftLabel] = useState(apiKey.label);
@@ -207,18 +210,22 @@ function KeyDetailBody({
       <div className="border-b border-border/70 px-4 pb-4 pt-4">
         <div className="flex items-center gap-2.5 pr-8">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card dark:bg-white/[0.04]">
-            {apiKey.provider === 'openRouter' ? (
-              <OpenRouter size={18} />
-            ) : (
-              <DeepSeek.Color size={18} />
-            )}
+            <PoolIcon
+              provider={apiKey.provider}
+              pools={poolsQuery.data ?? []}
+              size={18}
+            />
           </span>
           <div className="min-w-0 flex-1">
             <SheetTitle className="text-[14px] font-semibold tracking-tight">
               {t('keys.detail.title')}
             </SheetTitle>
             <SheetDescription className="text-[11.5px] text-muted-foreground">
-              {t(`providers.${apiKey.provider}`)}
+              {getProviderDisplayName(
+                apiKey.provider,
+                poolsQuery.data ?? [],
+                t,
+              )}
             </SheetDescription>
           </div>
         </div>

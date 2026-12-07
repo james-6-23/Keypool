@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { DeepSeek, OpenRouter } from '@lobehub/icons';
 import {
   Activity,
   ArrowUpCircle,
@@ -23,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { PoolIcon } from '@/components/PoolIcon';
 import {
   Dialog,
   DialogContent,
@@ -30,11 +30,18 @@ import {
 } from '@/components/ui/dialog';
 import {
   useKeys,
+  usePools,
   useServerStatus,
   useServerToggle,
   useSettings,
   useUpdateSettings,
 } from '@/hooks/useIpc';
+import { customProviderId } from '@/lib/ipc';
+import {
+  buildProxyClientSnippet,
+  getProviderDisplayName,
+  providerSupportsClient,
+} from '@/lib/providers';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { useOptionalUpdater } from '@/hooks/useUpdater';
@@ -59,36 +66,14 @@ interface CommandItem {
   run: () => void;
 }
 
-function buildSnippet(
-  provider: 'openRouter' | 'deepSeek',
-  client: 'claude' | 'openai',
-  port: number,
-  proxyApiKey: string,
-): string {
-  const token = proxyApiKey.trim() || 'dummy';
-  const base =
-    provider === 'deepSeek'
-      ? `http://127.0.0.1:${port}/deepseek`
-      : `http://127.0.0.1:${port}`;
-  if (client === 'claude') {
-    return [
-      `export ANTHROPIC_BASE_URL="${base}"`,
-      `export ANTHROPIC_AUTH_TOKEN="${token}"`,
-      'export ANTHROPIC_API_KEY=""',
-    ].join('\n');
-  }
-  return [
-    `export OPENAI_BASE_URL="${base}/v1"`,
-    `export OPENAI_API_KEY="${token}"`,
-  ].join('\n');
-}
-
 export function CommandPalette() {
   const { t, i18n } = useTranslation();
   const wb = useWorkbench('commandPaletteOpen');
   const status = useServerStatus();
   const toggleServer = useServerToggle();
   const keys = useKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
   const probeTask = useKeyProbeTask();
@@ -197,7 +182,7 @@ export function CommandPalette() {
         label: 'OpenRouter',
         shortcut: '⌥2',
         keywords: 'openrouter provider scope',
-        icon: <OpenRouter size={14} />,
+        icon: <PoolIcon provider="openRouter" size={14} />,
         run: () => {
           wb.setProviderScope('openRouter');
           close();
@@ -209,12 +194,24 @@ export function CommandPalette() {
         label: 'DeepSeek',
         shortcut: '⌥3',
         keywords: 'deepseek provider scope',
-        icon: <DeepSeek.Color size={14} />,
+        icon: <PoolIcon provider="deepSeek" size={14} />,
         run: () => {
           wb.setProviderScope('deepSeek');
           close();
         },
       },
+      ...customPools.map((pool) => ({
+        id: `scope:custom:${pool.slug}`,
+        group: 'nav' as const,
+        label: pool.displayName,
+        subtitle: `/p/${pool.slug}/v1`,
+        keywords: `custom pool provider scope ${pool.slug} ${pool.displayName}`,
+        icon: <PoolIcon pool={pool} size={14} />,
+        run: () => {
+          wb.setProviderScope(customProviderId(pool.slug));
+          close();
+        },
+      })),
       {
         id: 'act:toggle-server',
         group: 'actions',
@@ -334,9 +331,15 @@ export function CommandPalette() {
       },
     ];
 
-    for (const provider of ['openRouter', 'deepSeek'] as const) {
-      const providerName = provider === 'deepSeek' ? 'DeepSeek' : 'OpenRouter';
+    const allProviders = [
+      'openRouter' as const,
+      'deepSeek' as const,
+      ...customPools.map((p) => customProviderId(p.slug)),
+    ];
+    for (const provider of allProviders) {
+      const providerName = getProviderDisplayName(provider, customPools, t);
       for (const client of ['claude', 'openai'] as const) {
+        if (!providerSupportsClient(provider, client, customPools)) continue;
         const clientName = client === 'claude' ? 'Claude Code' : 'OpenAI SDK';
         list.push({
           id: `copy:${provider}:${client}`,
@@ -348,7 +351,12 @@ export function CommandPalette() {
           keywords: `copy env config ${providerName} ${clientName} 复制 配置`,
           icon: <Copy className="h-3.5 w-3.5" />,
           run: () => {
-            const text = buildSnippet(provider, client, port, proxyApiKey);
+            const text = buildProxyClientSnippet(
+              provider,
+              client,
+              port,
+              proxyApiKey,
+            );
             void navigator.clipboard?.writeText(text);
             toast.success(
               t('workbench.command.copiedSnippet', {
@@ -373,14 +381,17 @@ export function CommandPalette() {
             id: `key:${key.id}`,
             group: 'keys',
             label: key.label || key.keyMasked,
-            subtitle: key.label ? key.keyMasked : key.provider,
+            subtitle: key.label
+              ? key.keyMasked
+              : getProviderDisplayName(key.provider, customPools, t),
             keywords: `${key.label} ${key.keyMasked} ${key.provider}`,
-            icon:
-              key.provider === 'deepSeek' ? (
-                <DeepSeek.Color size={14} />
-              ) : (
-                <OpenRouter size={14} />
-              ),
+            icon: (
+              <PoolIcon
+                provider={key.provider}
+                pools={customPools}
+                size={14}
+              />
+            ),
             run: () => {
               wb.openKeyInspector(key.id, key.provider);
               close();
@@ -404,6 +415,7 @@ export function CommandPalette() {
     running,
     toggleServer,
     keys.data,
+    customPools,
     probeTask,
     creditTask,
     theme,

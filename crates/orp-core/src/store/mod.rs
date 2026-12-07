@@ -21,6 +21,7 @@
 //! channel to a dedicated writer plus an explicit flush on shutdown — not a
 //! pool, since SQLite serialises writers regardless.
 
+mod custom_pools;
 mod keys;
 mod logs;
 mod observer;
@@ -240,6 +241,86 @@ const MIGRATIONS: &[&str] = &[
       AND claude_model IS NOT NULL
       AND claude_model != '';
     "#,
+    // v13 — Dynamic custom provider pools + per-provider key uniqueness.
+    // Rebuilds `keys` to replace global UNIQUE(secret) with UNIQUE(provider, secret)
+    // so separate custom pools (e.g., local Ollama/vLLM endpoints) can share placeholder
+    // keys without colliding, while preserving all 24 columns, rows, and indexes.
+    r#"
+    CREATE TABLE custom_pools (
+        slug                    TEXT PRIMARY KEY,
+        display_name            TEXT NOT NULL,
+        base_url                TEXT NOT NULL,
+        protocol_preset         TEXT NOT NULL,
+        openai_auth_scheme      TEXT,
+        anthropic_auth_scheme   TEXT,
+        openai_path_prefix      TEXT,
+        anthropic_messages_path TEXT,
+        balance_mode            TEXT NOT NULL DEFAULT 'none',
+        balance_path            TEXT,
+        liveness_mode           TEXT NOT NULL DEFAULT 'trafficOnly',
+        liveness_model          TEXT,
+        key_prefix_hint         TEXT,
+        created_at              TEXT NOT NULL,
+        updated_at              TEXT NOT NULL
+    );
+
+    CREATE TABLE keys_new (
+        id                   TEXT PRIMARY KEY,
+        secret               TEXT NOT NULL,
+        label                TEXT NOT NULL DEFAULT '',
+        status               TEXT NOT NULL,
+        cooldown_until       TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        last_error           TEXT,
+        last_used_at         TEXT,
+        total_requests       INTEGER NOT NULL DEFAULT 0,
+        total_tokens         INTEGER NOT NULL DEFAULT 0,
+        created_at           TEXT NOT NULL,
+        credits_total        REAL,
+        credits_used         REAL,
+        credits_remaining    REAL,
+        credits_checked_at   TEXT,
+        claude_usable        INTEGER,
+        claude_error         TEXT,
+        claude_checked_at    TEXT,
+        claude_model         TEXT,
+        credits_error        TEXT,
+        credits_attempted_at TEXT,
+        provider             TEXT NOT NULL DEFAULT 'openRouter',
+        credits_currency     TEXT,
+        credits_by_currency  TEXT NOT NULL DEFAULT '{}',
+        UNIQUE(provider, secret)
+    );
+
+    INSERT INTO keys_new (
+        id, secret, label, status, cooldown_until, consecutive_failures,
+        last_error, last_used_at, total_requests, total_tokens, created_at,
+        credits_total, credits_used, credits_remaining, credits_checked_at,
+        claude_usable, claude_error, claude_checked_at, claude_model,
+        credits_error, credits_attempted_at, provider, credits_currency,
+        credits_by_currency
+    )
+    SELECT
+        id, secret, label, status, cooldown_until, consecutive_failures,
+        last_error, last_used_at, total_requests, total_tokens, created_at,
+        credits_total, credits_used, credits_remaining, credits_checked_at,
+        claude_usable, claude_error, claude_checked_at, claude_model,
+        credits_error, credits_attempted_at, provider, credits_currency,
+        credits_by_currency
+    FROM keys;
+
+    DROP TABLE keys;
+    ALTER TABLE keys_new RENAME TO keys;
+    CREATE INDEX idx_keys_provider_status ON keys (provider, status);
+    "#,
+    // v14 — persist API key on `probe_runs` inside the local 0600 SQLite DB
+    // (mirroring `endpoint_presets.api_key`) so users can re-test history runs
+    // seamlessly without re-pasting keys. Plaintext is never returned over IPC;
+    // summaries only expose `has_key` and `key_masked`, and Rust resolves
+    // `EndpointAuth::HistoryRun` with strict host-binding enforcement.
+    r#"
+    ALTER TABLE probe_runs ADD COLUMN api_key TEXT;
+    "#,
 ];
 
 /// Create the database file as 0600 *before* SQLite opens it, so there is no
@@ -343,11 +424,17 @@ impl Store {
         // can lose only the last commits, never corrupt). FULL fsyncs on every
         // commit — i.e. on every proxied request's log row.
         write.pragma_update(None, "synchronous", "NORMAL")?;
-        write.pragma_update(None, "foreign_keys", true)?;
+        // SQLite requires foreign_keys = OFF outside a transaction when a
+        // migration rebuilds a table referenced by foreign keys (e.g., v13
+        // rebuilding `keys` referenced by `key_model_probes`). `migrate()`
+        // runs `PRAGMA foreign_key_check` before committing, and we enable
+        // `foreign_keys = ON` immediately afterwards.
+        write.pragma_update(None, "foreign_keys", false)?;
         // Rather than failing instantly on a locked database.
         write.busy_timeout(std::time::Duration::from_secs(5))?;
         read.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&write)?;
+        write.pragma_update(None, "foreign_keys", true)?;
         // Enforce read-only at the SQLite engine level on the reader connection.
         read.pragma_update(None, "query_only", true)?;
         Ok(Self {
@@ -445,6 +532,9 @@ impl Store {
                                 })?
                             }
                         }
+                        EndpointAuth::HistoryRun { run_id } => {
+                            resolve_history_run_key_for_host(&conn, &run_id, &base_url)?
+                        }
                         EndpointAuth::Ephemeral { api_key } => {
                             let trimmed = api_key.trim();
                             if trimmed.is_empty() {
@@ -458,7 +548,8 @@ impl Store {
                     (new_key, new_masked, old_created)
                 }
                 None => {
-                    let (new_key, new_masked) = resolve_new_preset_key(&conn, input.auth)?;
+                    let (new_key, new_masked) =
+                        resolve_new_preset_key(&conn, input.auth, &base_url)?;
                     (new_key, new_masked, now_str.clone())
                 }
             };
@@ -507,7 +598,7 @@ impl Store {
         }
 
         let id = Uuid::new_v4().to_string();
-        let (api_key, key_masked) = resolve_new_preset_key(&conn, input.auth)?;
+        let (api_key, key_masked) = resolve_new_preset_key(&conn, input.auth, &base_url)?;
         conn.execute(
             "INSERT INTO endpoint_presets (
                 id, label, base_url, raw_url_mode, protocol_hint, vendor_hint,
@@ -619,9 +710,50 @@ pub struct SaveEndpointPresetInput {
     pub auth: EndpointAuth,
 }
 
+fn resolve_history_run_key_for_host(
+    conn: &Connection,
+    run_id: &str,
+    target_base_url: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    let row: Option<(String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT base_url, api_key, key_masked FROM probe_runs WHERE id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((stored_base_url, api_key, key_masked)) = row else {
+        return Err(Error::Config(format!(
+            "probe history run `{run_id}` not found"
+        )));
+    };
+    let host = |url: &str| crate::tester::parser::extract_host(url.trim());
+    match (host(&stored_base_url), host(target_base_url)) {
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+        _ => {
+            return Err(Error::Config(
+                "the saved history run's key can only be sent to the run's own host; \
+                 re-enter the key to test a different endpoint"
+                    .into(),
+            ));
+        }
+    }
+    let trimmed = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    match trimmed {
+        Some(raw) => {
+            let masked = key_masked
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| mask_api_key(raw));
+            Ok((Some(raw.to_string()), Some(masked)))
+        }
+        None => Ok((None, None)),
+    }
+}
+
 fn resolve_new_preset_key(
     conn: &Connection,
     auth: EndpointAuth,
+    target_base_url: &str,
 ) -> Result<(Option<String>, Option<String>)> {
     match auth {
         EndpointAuth::Ephemeral { api_key } => {
@@ -642,6 +774,9 @@ fn resolve_new_preset_key(
                 .optional()?;
             looked_up
                 .ok_or_else(|| Error::Config(format!("endpoint preset `{preset_id}` not found")))
+        }
+        EndpointAuth::HistoryRun { run_id } => {
+            resolve_history_run_key_for_host(conn, &run_id, target_base_url)
         }
         EndpointAuth::None => Ok((None, None)),
     }
@@ -698,6 +833,17 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let applied = conn
             .execute_batch(sql)
+            .and_then(|()| {
+                let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+                let mut rows = stmt.query([])?;
+                if rows.next()?.is_some() {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                        Some("foreign key check failed after migration".into()),
+                    ));
+                }
+                Ok(())
+            })
             // `pragma_update` will not accept a bound parameter here, and `i`
             // is a loop index over a const array, so this is not injectable.
             .and_then(|()| conn.pragma_update(None, "user_version", (i + 1) as i64));
@@ -835,6 +981,128 @@ mod tests {
                 .keys_count_for(crate::types::KeyProvider::DeepSeek)
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn v12_databases_upgrade_to_v13_preserving_keys_probes_and_per_provider_uniqueness() {
+        let dir = tempdir();
+        let path = dir.join("orp-v12.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for (index, sql) in MIGRATIONS[..12].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", (index + 1) as i64)
+                .unwrap();
+        }
+        let now = encode_ts(Utc::now());
+        conn.execute(
+            "INSERT INTO keys (
+                id, secret, label, status, consecutive_failures,
+                total_requests, total_tokens, created_at,
+                provider, credits_remaining, credits_currency, credits_by_currency
+             ) VALUES (?1, ?2, 'primary', 'active', 0, 3, 120, ?3, 'openRouter', 42.5, 'USD', '{\"USD\":42.5}')",
+            rusqlite::params!["k-or", "sk-or-v1-existing1234", &now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO key_model_probes (key_id, model_id, usable, error, latency_ms, checked_at)
+             VALUES ('k-or', 'anthropic/claude-haiku-4.5', 1, NULL, 123, ?1)",
+            rusqlite::params![&now],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+        let migrated_key = store.key_by_id("k-or").unwrap();
+        assert_eq!(migrated_key.provider, crate::types::KeyProvider::OpenRouter);
+        assert_eq!(migrated_key.label, "primary");
+        assert_eq!(migrated_key.total_requests, 3);
+        assert_eq!(migrated_key.total_tokens, 120);
+        assert_eq!(migrated_key.credits_remaining, Some(42.5));
+        assert_eq!(migrated_key.model_probes.len(), 1);
+        assert_eq!(
+            migrated_key.model_probes[0].model,
+            "anthropic/claude-haiku-4.5"
+        );
+
+        // Same placeholder secret must now coexist across two distinct custom pools.
+        let pool_a = crate::types::KeyProvider::Custom("ollama-a".into());
+        let pool_b = crate::types::KeyProvider::Custom("ollama-b".into());
+        let res_a = store.keys_add_bulk_for("ollama", pool_a.clone()).unwrap();
+        let res_b = store.keys_add_bulk_for("ollama", pool_b.clone()).unwrap();
+        assert_eq!(res_a.added.len(), 1);
+        assert_eq!(res_b.added.len(), 1);
+        assert_ne!(res_a.added[0], res_b.added[0]);
+
+        // Duplicate within the same custom pool is still rejected.
+        let dup_a = store.keys_add_bulk_for("ollama", pool_a).unwrap();
+        assert!(dup_a.added.is_empty());
+        assert_eq!(dup_a.duplicates_existing, 1);
+
+        // Verify ON DELETE CASCADE from keys -> key_model_probes still works after rebuild.
+        store.keys_delete(&["k-or".to_string()]).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let probe_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM key_model_probes WHERE key_id = 'k-or'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(probe_rows, 0);
+    }
+
+    #[test]
+    fn v13_databases_upgrade_to_v14_leaving_legacy_probe_runs_readable_without_key() {
+        let dir = tempdir();
+        let path = dir.join("orp-v13.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for (index, sql) in MIGRATIONS[..13].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", (index + 1) as i64)
+                .unwrap();
+        }
+        let now = encode_ts(Utc::now());
+        conn.execute(
+            "INSERT INTO probe_runs (
+                id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
+                models_total, models_passed, models_failed, summary_json, created_at
+             ) VALUES ('legacy-run', NULL, 'old.example.com', 'https://old.example.com/v1',
+                       'openaiChat', NULL, 'sk-old1...9999', 1, 1, 0, '{\"models\":[\"m\"]}', ?1)",
+            rusqlite::params![&now],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+        let legacy = store
+            .get_probe_run_detail("legacy-run")
+            .unwrap()
+            .expect("legacy run should survive v14 migration");
+        assert!(!legacy.run.has_key);
+        assert_eq!(legacy.run.key_masked.as_deref(), Some("sk-old1...9999"));
+        assert!(store.get_probe_run_secret("legacy-run").unwrap().is_none());
+
+        let fresh = store
+            .insert_probe_run(crate::store::InsertProbeRunInput {
+                api_key: Some(crate::tester::SecretString::new("sk-fresh1234567890abcd")),
+                ..crate::store::InsertProbeRunInput::basic(
+                    "new.example.com",
+                    "https://new.example.com/v1",
+                    crate::tester::ProtocolKind::OpenAiChat,
+                )
+            })
+            .unwrap();
+        assert!(fresh.has_key);
+        assert_eq!(
+            store
+                .get_probe_run_secret_for(&fresh.id, "https://new.example.com/v1")
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "sk-fresh1234567890abcd"
         );
     }
 

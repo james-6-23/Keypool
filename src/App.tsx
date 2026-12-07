@@ -12,8 +12,12 @@ import {
   Activity,
   ArrowUpCircle,
   BarChart3,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
   FlaskConical,
   History,
+  Info,
   KeyRound,
   Languages,
   Loader2,
@@ -95,6 +99,14 @@ const SettingsScreen = lazy(() =>
     default: m.SettingsScreen,
   })),
 );
+
+const TOAST_ICONS = {
+  success: <CircleCheck size={15} strokeWidth={2.25} />,
+  info: <Info size={15} strokeWidth={2.25} />,
+  warning: <CircleAlert size={15} strokeWidth={2.25} />,
+  error: <CircleX size={15} strokeWidth={2.25} />,
+  loading: <Loader2 size={15} strokeWidth={2.25} className="animate-spin" />,
+};
 
 const NAV_SECTIONS: ReadonlyArray<{
   id: 'workspace' | 'system';
@@ -507,7 +519,13 @@ function AppShell() {
           onConfirm={() => wb.unsavedPrompt?.onConfirm()}
         />
 
-        <Toaster position="bottom-right" theme={theme} richColors closeButton />
+        <Toaster
+          position="top-center"
+          theme={theme}
+          className="app-toaster"
+          closeButton
+          icons={TOAST_ICONS}
+        />
       </div>
     </TooltipProvider>
   );

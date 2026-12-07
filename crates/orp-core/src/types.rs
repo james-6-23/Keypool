@@ -1,10 +1,13 @@
 //! Wire types shared with the frontend. Field names must stay in lockstep with
 //! `src/lib/ipc/types.ts` — see CONTRACT.md §3.1.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,14 +18,332 @@ pub enum KeyStatus {
     Disabled,
 }
 
+/// Validate a custom pool slug (`^[a-z0-9][a-z0-9-]{0,31}$`).
+pub fn is_valid_custom_pool_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
 /// The upstream and key-pool boundary. A request may never cross from one
-/// provider to the other based on a model-name guess.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// provider to another based on a model-name guess.
+///
+/// Wire format (CONTRACT.md §3.1): `"openRouter"`, `"deepSeek"`, or
+/// `"custom:<slug>"` where `<slug>` matches `^[a-z0-9][a-z0-9-]{0,31}$`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum KeyProvider {
     #[default]
     OpenRouter,
     DeepSeek,
+    Custom(String),
+}
+
+impl KeyProvider {
+    pub fn custom(slug: impl Into<String>) -> std::result::Result<Self, String> {
+        let slug = slug.into();
+        if !is_valid_custom_pool_slug(&slug) {
+            return Err(format!(
+                "invalid custom pool slug {slug:?}: must match ^[a-z0-9][a-z0-9-]{{0,31}}$"
+            ));
+        }
+        Ok(Self::Custom(slug))
+    }
+
+    pub fn as_wire_str(&self) -> Cow<'_, str> {
+        match self {
+            Self::OpenRouter => Cow::Borrowed("openRouter"),
+            Self::DeepSeek => Cow::Borrowed("deepSeek"),
+            Self::Custom(slug) => Cow::Owned(format!("custom:{slug}")),
+        }
+    }
+
+    pub fn custom_slug(&self) -> Option<&str> {
+        match self {
+            Self::Custom(slug) => Some(slug.as_str()),
+            Self::OpenRouter | Self::DeepSeek => None,
+        }
+    }
+
+    pub fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+}
+
+impl fmt::Display for KeyProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.as_wire_str())
+    }
+}
+
+impl FromStr for KeyProvider {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "openRouter" => Ok(Self::OpenRouter),
+            "deepSeek" => Ok(Self::DeepSeek),
+            other => {
+                if let Some(slug) = other.strip_prefix("custom:") {
+                    Self::custom(slug)
+                } else {
+                    Err(format!("unknown key provider {other:?}"))
+                }
+            }
+        }
+    }
+}
+
+impl Serialize for KeyProvider {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_wire_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyProvider {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        KeyProvider::from_str(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomPoolProtocolPreset {
+    OpenAiCompatible,
+    AnthropicCompatible,
+    DualRelay,
+}
+
+impl CustomPoolProtocolPreset {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openAiCompatible",
+            Self::AnthropicCompatible => "anthropicCompatible",
+            Self::DualRelay => "dualRelay",
+        }
+    }
+}
+
+impl FromStr for CustomPoolProtocolPreset {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "openAiCompatible" => Ok(Self::OpenAiCompatible),
+            "anthropicCompatible" => Ok(Self::AnthropicCompatible),
+            "dualRelay" => Ok(Self::DualRelay),
+            other => Err(format!("unknown custom pool protocol preset {other:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomPoolAuthScheme {
+    Bearer,
+    XApiKey,
+}
+
+impl CustomPoolAuthScheme {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Bearer => "bearer",
+            Self::XApiKey => "xApiKey",
+        }
+    }
+}
+
+impl FromStr for CustomPoolAuthScheme {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "bearer" => Ok(Self::Bearer),
+            "xApiKey" => Ok(Self::XApiKey),
+            other => Err(format!("unknown custom pool auth scheme {other:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomPoolBalanceMode {
+    #[default]
+    None,
+    NewApi,
+}
+
+impl CustomPoolBalanceMode {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NewApi => "newApi",
+        }
+    }
+}
+
+impl FromStr for CustomPoolBalanceMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "none" => Ok(Self::None),
+            "newApi" => Ok(Self::NewApi),
+            other => Err(format!("unknown custom pool balance mode {other:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomPoolLivenessMode {
+    #[default]
+    TrafficOnly,
+    ModelsEndpoint,
+    OneTokenModel,
+}
+
+impl CustomPoolLivenessMode {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::TrafficOnly => "trafficOnly",
+            Self::ModelsEndpoint => "modelsEndpoint",
+            Self::OneTokenModel => "oneTokenModel",
+        }
+    }
+}
+
+impl FromStr for CustomPoolLivenessMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "trafficOnly" => Ok(Self::TrafficOnly),
+            "modelsEndpoint" => Ok(Self::ModelsEndpoint),
+            "oneTokenModel" => Ok(Self::OneTokenModel),
+            other => Err(format!("unknown custom pool liveness mode {other:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPool {
+    pub slug: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub protocol_preset: CustomPoolProtocolPreset,
+    pub openai_auth_scheme: Option<CustomPoolAuthScheme>,
+    pub anthropic_auth_scheme: Option<CustomPoolAuthScheme>,
+    pub openai_path_prefix: Option<String>,
+    pub anthropic_messages_path: Option<String>,
+    pub balance_mode: CustomPoolBalanceMode,
+    pub balance_path: Option<String>,
+    pub liveness_mode: CustomPoolLivenessMode,
+    pub liveness_model: Option<String>,
+    pub key_prefix_hint: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl CustomPool {
+    pub fn provider(&self) -> KeyProvider {
+        KeyProvider::Custom(self.slug.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCustomPoolInput {
+    pub slug: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub protocol_preset: CustomPoolProtocolPreset,
+    #[serde(default)]
+    pub openai_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub anthropic_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub openai_path_prefix: Option<String>,
+    #[serde(default)]
+    pub anthropic_messages_path: Option<String>,
+    #[serde(default)]
+    pub balance_mode: CustomPoolBalanceMode,
+    #[serde(default)]
+    pub balance_path: Option<String>,
+    #[serde(default)]
+    pub liveness_mode: CustomPoolLivenessMode,
+    #[serde(default)]
+    pub liveness_model: Option<String>,
+    #[serde(default)]
+    pub key_prefix_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCustomPoolInput {
+    pub slug: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub protocol_preset: CustomPoolProtocolPreset,
+    #[serde(default)]
+    pub openai_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub anthropic_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub openai_path_prefix: Option<String>,
+    #[serde(default)]
+    pub anthropic_messages_path: Option<String>,
+    pub balance_mode: CustomPoolBalanceMode,
+    #[serde(default)]
+    pub balance_path: Option<String>,
+    pub liveness_mode: CustomPoolLivenessMode,
+    #[serde(default)]
+    pub liveness_model: Option<String>,
+    #[serde(default)]
+    pub key_prefix_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCustomPoolResult {
+    pub slug: String,
+    pub deleted_keys: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotePresetToPoolInput {
+    pub pool: CreateCustomPoolInput,
+    pub auth: crate::tester::EndpointAuth,
+    #[serde(default)]
+    pub extra_api_keys: Vec<String>,
+    #[serde(default)]
+    pub key_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotePresetToPoolResult {
+    pub pool: CustomPool,
+    pub imported_keys: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPoolHealth {
+    pub slug: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub protocol_preset: CustomPoolProtocolPreset,
+    pub has_key: bool,
 }
 
 /// Per-model availability probe verdict stored for a pooled API key.
@@ -434,6 +755,49 @@ mod tests {
         assert_eq!(json_of(&RequestOrigin::Proxy), "\"proxy\"");
         assert_eq!(json_of(&KeyProvider::OpenRouter), "\"openRouter\"");
         assert_eq!(json_of(&KeyProvider::DeepSeek), "\"deepSeek\"");
+        assert_eq!(
+            json_of(&KeyProvider::Custom("my-relay".into())),
+            "\"custom:my-relay\""
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyProvider>("\"custom:local-ollama\"").unwrap(),
+            KeyProvider::Custom("local-ollama".into())
+        );
+        assert!(serde_json::from_str::<KeyProvider>("\"custom:\"").is_err());
+        assert!(serde_json::from_str::<KeyProvider>("\"custom:BadUpper\"").is_err());
+        assert!(serde_json::from_str::<KeyProvider>("\"custom:-leading-dash\"").is_err());
+        assert!(
+            serde_json::from_str::<KeyProvider>(&format!("\"custom:{}\"", "a".repeat(33))).is_err()
+        );
+
+        assert_eq!(
+            json_of(&CustomPoolProtocolPreset::OpenAiCompatible),
+            "\"openAiCompatible\""
+        );
+        assert_eq!(
+            json_of(&CustomPoolProtocolPreset::AnthropicCompatible),
+            "\"anthropicCompatible\""
+        );
+        assert_eq!(
+            json_of(&CustomPoolProtocolPreset::DualRelay),
+            "\"dualRelay\""
+        );
+        assert_eq!(json_of(&CustomPoolAuthScheme::Bearer), "\"bearer\"");
+        assert_eq!(json_of(&CustomPoolAuthScheme::XApiKey), "\"xApiKey\"");
+        assert_eq!(json_of(&CustomPoolBalanceMode::None), "\"none\"");
+        assert_eq!(json_of(&CustomPoolBalanceMode::NewApi), "\"newApi\"");
+        assert_eq!(
+            json_of(&CustomPoolLivenessMode::TrafficOnly),
+            "\"trafficOnly\""
+        );
+        assert_eq!(
+            json_of(&CustomPoolLivenessMode::ModelsEndpoint),
+            "\"modelsEndpoint\""
+        );
+        assert_eq!(
+            json_of(&CustomPoolLivenessMode::OneTokenModel),
+            "\"oneTokenModel\""
+        );
 
         assert_eq!(json_of(&ErrorKind::NoKeys), "\"noKeys\"");
         assert_eq!(

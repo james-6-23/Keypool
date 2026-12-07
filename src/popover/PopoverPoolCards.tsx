@@ -1,5 +1,12 @@
 import { ChevronRight, Sparkles } from 'lucide-react';
-import type { ApiKey, KeyProvider } from '@/lib/ipc';
+import { PoolIcon } from '@/components/PoolIcon';
+import {
+  customProviderId,
+  isCustomProvider,
+  type ApiKey,
+  type CustomPool,
+  type KeyProvider,
+} from '@/lib/ipc';
 import {
   formatProviderCreditsTotal,
   providerCreditsTotal,
@@ -10,14 +17,16 @@ import { cn } from '@/lib/utils';
 
 interface PopoverPoolCardsProps {
   keys: ApiKey[];
+  customPools?: CustomPool[];
   claudeProbeModel: string;
   onOpenPool: (provider: KeyProvider) => void;
 }
 
 interface PoolSummary {
   provider: KeyProvider;
+  customPool?: CustomPool;
   label: string;
-  dotClass: string;
+  badgeText?: string;
   total: number;
   active: number;
   cooling: number;
@@ -30,6 +39,7 @@ function summarizePool(
   keys: ApiKey[],
   provider: KeyProvider,
   claudeProbeModel: string,
+  customPool?: CustomPool,
 ): PoolSummary {
   const poolKeys = keys.filter((k) => k.provider === provider);
   let active = 0;
@@ -49,11 +59,13 @@ function summarizePool(
 
   return {
     provider,
-    label: provider === 'openRouter' ? 'OpenRouter' : 'DeepSeek',
-    dotClass:
-      provider === 'openRouter'
-        ? 'bg-[hsl(var(--provider-openrouter))]'
-        : 'bg-[hsl(var(--provider-deepseek))]',
+    customPool,
+    label: customPool
+      ? customPool.displayName
+      : provider === 'openRouter'
+        ? 'OpenRouter'
+        : 'DeepSeek',
+    badgeText: customPool ? `/p/${customPool.slug}` : undefined,
     total: poolKeys.length,
     active,
     cooling,
@@ -74,6 +86,7 @@ function splitCurrency(formatted: string): { symbol: string; value: string } {
 
 export function PopoverPoolCards({
   keys,
+  customPools = [],
   claudeProbeModel,
   onOpenPool,
 }: PopoverPoolCardsProps) {
@@ -81,12 +94,23 @@ export function PopoverPoolCards({
   const pools: PoolSummary[] = [
     summarizePool(keys, 'openRouter', claudeProbeModel),
     summarizePool(keys, 'deepSeek', claudeProbeModel),
+    ...customPools.map((pool) =>
+      summarizePool(
+        keys,
+        customProviderId(pool.slug),
+        claudeProbeModel,
+        pool,
+      ),
+    ),
   ];
 
   return (
     <section
       aria-label={t('popover.poolsAria')}
-      className="grid shrink-0 grid-cols-2 gap-2.5"
+      className={cn(
+        'grid shrink-0 grid-cols-2 gap-2.5',
+        pools.length > 2 && 'max-h-[196px] overflow-y-auto pr-0.5',
+      )}
     >
       {pools.map((pool) => {
         const denom = Math.max(1, pool.total);
@@ -103,14 +127,15 @@ export function PopoverPoolCards({
             className="popover-card group flex flex-col justify-between rounded-[13px] px-3 py-2.5 text-left outline-none transition-all duration-150 hover:border-foreground/15 hover:bg-white/85 active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-ring/60 dark:hover:bg-white/[0.11]"
           >
             <div className="flex items-center justify-between gap-1">
-              <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-foreground/85">
-                <span
-                  aria-hidden="true"
-                  className={cn('h-2 w-2 rounded-full', pool.dotClass)}
+              <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-foreground/85">
+                <PoolIcon
+                  provider={pool.provider}
+                  pool={pool.customPool}
+                  size={13}
                 />
-                {pool.label}
+                <span className="truncate">{pool.label}</span>
               </span>
-              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/50 transition-all group-hover:translate-x-0.5 group-hover:text-foreground/80" />
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50 transition-all group-hover:translate-x-0.5 group-hover:text-foreground/80" />
             </div>
 
             <div className="mt-2 flex items-baseline gap-0.5 font-mono leading-none tracking-tight tabular-nums text-foreground">
@@ -169,6 +194,13 @@ export function PopoverPoolCards({
                   >
                     <Sparkles className="h-2.5 w-2.5" />
                     {pool.claudeRoutable}
+                  </span>
+                ) : isCustomProvider(pool.provider) ? (
+                  <span
+                    title={pool.badgeText}
+                    className="inline-flex h-[18px] max-w-[74px] shrink-0 items-center truncate rounded-full bg-primary/10 px-1.5 font-mono text-[9.5px] font-medium text-primary"
+                  >
+                    {pool.badgeText ?? t('popover.customPool')}
                   </span>
                 ) : (
                   <span className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-foreground/[0.055] px-1.5 text-[10px] font-medium text-muted-foreground">

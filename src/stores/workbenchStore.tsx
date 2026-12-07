@@ -245,7 +245,7 @@ export function createWorkbenchStore(
     openImportDialog: (provider) => {
       const importDialogProvider: KeyProvider =
         provider ??
-        (state.providerScope === 'deepSeek' ? 'deepSeek' : 'openRouter');
+        (state.providerScope === 'all' ? 'openRouter' : state.providerScope);
       setState({ importDialogProvider, importDialogOpen: true });
     },
     closeImportDialog: () => setState({ importDialogOpen: false }),

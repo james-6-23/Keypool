@@ -13,8 +13,8 @@
 
 | 词 | 含义 |
 |---|---|
-| **上游 (upstream)** | OpenRouter 或 DeepSeek。二者有各自的 base URL 和完全隔离的 key 池，见 §1 |
-| **Provider** | `openRouter` 或 `deepSeek`；写入 key 时确定，之后不得靠 key 前缀或模型名猜测 |
+| **上游 (upstream)** | OpenRouter、DeepSeek 或用户创建的自定义池（Custom Pool）。每个池有各自的 base URL 和完全隔离的 key 池，见 §1 |
+| **Provider** | `openRouter`、`deepSeek` 或 `custom:<slug>`（`slug` 匹配 `^[a-z0-9][a-z0-9-]{0,31}$`）；写入 key 时确定，之后不得靠 key 前缀或模型名猜测 |
 | **key 池** | 同一 Provider 下用户导入的一组 key；轮换、冷却、探活都只能在本 Provider 内进行 |
 | **冷却 (cooling)** | key 因上游报错被临时停用，到期自动探活回池 |
 | **拉黑 (dead)** | key 被判定永久不可用（余额耗尽/被撤销），不再自动恢复 |
@@ -36,11 +36,36 @@
 | POST | `/deepseek/v1/responses` | `https://api.deepseek.com/responses` | DeepSeek Responses 格式 |
 | POST | `/deepseek/v1/messages` | `https://api.deepseek.com/anthropic/v1/messages` | DeepSeek Anthropic 格式 / Claude Code |
 | GET  | `/deepseek/v1/models` | `https://api.deepseek.com/models` | DeepSeek 模型目录 |
-| GET  | `/health` | — | 自检 |
+| POST | `/p/<slug>/v1/chat/completions` | `{pool.baseUrl}{openaiPrefix}/chat/completions`（仅 `openAiCompatible` / `dualRelay`） | 自定义池 OpenAI 格式 |
+| POST | `/p/<slug>/v1/responses` | `{pool.baseUrl}{openaiPrefix}/responses`（仅 `openAiCompatible` / `dualRelay`） | 自定义池 OpenAI Responses 格式 |
+| POST | `/p/<slug>/v1/messages` | `{pool.baseUrl}{anthropicMessagesPath}`（仅 `anthropicCompatible` / `dualRelay`） | 自定义池 Anthropic / Claude Code |
+| GET  | `/p/<slug>/v1/models` | `{pool.baseUrl}{openaiPrefix}/models`（三种预设均启用） | 自定义池模型目录 |
+| GET  | `/health` | — | 自检（含 `customPools` 摘要） |
 
-`/v1/*` 永远选择 `openRouter` 池，`/deepseek/v1/*` 永远选择 `deepSeek` 池。
-不得根据请求体里的模型名自动改 Provider：同名模型可以同时存在于 OpenRouter 和
-DeepSeek，而猜错一次就会把凭据发给错误的上游。
+`/v1/*` 永远选择 `openRouter` 池，`/deepseek/v1/*` 永远选择 `deepSeek` 池，
+`/p/<slug>/v1/*` 永远选择 `custom:<slug>` 池。任何自定义池之间、以及自定义池与内置池之间
+严格隔离，绝不互相借用 Key。不得根据请求体里的模型名自动改 Provider：同名模型可以同时存在于
+多个上游，猜错一次就会把凭据发给错误的上游。
+
+**自定义池路由与协议预设规则**：
+- 路由 `/p/{slug}/v1/{chat/completions,responses,messages,models}` 在 Axum 启动时一次性静态注册，
+  请求到达时从 `ArcSwap<CustomPoolRegistry>` O(1) 热查，不重启服务器即可生效，且不影响在途流。
+- 若 `slug` 不存在，或目标池的 `protocolPreset` 未启用当前端点（例如 `openAiCompatible` 池收到
+  `/messages`，或 `anthropicCompatible` 池收到 `/chat/completions` / `/responses`），
+  立即返回 `404` 并记录 `errorKind: 'notRouted'`（按请求端点方言返回 OpenAI 或 Anthropic 错误体）。
+- 默认路径映射（均可通过可选高级字段覆写）：
+  - `openaiPathPrefix` 为 `null` 时：若 `baseUrl`（去尾 `/`）已以 `/v1` 结尾则不重复拼接 `/v1`，否则拼 `/v1`；
+  - `anthropicMessagesPath` 为 `null` 时：若 `baseUrl`（去尾 `/`）已以 `/v1` 结尾则拼 `/messages`，否则拼 `/v1/messages`。
+- 默认认证头映射：`openAiCompatible` 全路由默认 `Bearer`；`anthropicCompatible` 全路由默认 `x-api-key`；
+  `dualRelay` 的 OpenAI 路由（`chat/completions` / `responses` / `models`）默认 `Bearer`，`/messages` 默认 `x-api-key`。
+  均可通过 `openaiAuthScheme` / `anthropicAuthScheme` 覆写。
+- 自定义池同样强制遵守代理密钥鉴权、浏览器 `Origin` / `Host` 门、禁止 3xx 重定向、零请求体改写，
+  且绝不注入 OpenRouter 排行榜头（`HTTP-Referer` / `X-Title`），绝不触发 OpenRouter 专属 Claude `$5` 余额门槛。
+
+**`GET /health` 响应扩展**：
+除既有字段（`ok`、`version`、`uptimeSecs`、`upstreamBase`、`deepseekUpstreamBase`、`hasKey`、
+`hasOpenRouterKey`、`hasDeepSeekKey`）外，新增 `customPools: CustomPoolHealth[]`（按 `slug` 排序），
+且 `hasKey` 为内置池与所有自定义池可用状态的逻辑或。
 
 OpenRouter 官方目前把 Responses API 标记为 Beta，并说明它不保存服务端会话状态。
 Keypool 对 `/v1/responses` 只做透明转发：请求体和 SSE 事件都不解析、不改写，也不在
@@ -100,6 +125,15 @@ export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
 
 # DeepSeek Anthropic 格式 / Claude Code
 export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/deepseek"
+export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
+export ANTHROPIC_API_KEY=""
+
+# 自定义池 OpenAI 格式（以 slug = "my-relay" 为例）
+export OPENAI_BASE_URL="http://127.0.0.1:3100/p/my-relay/v1"
+export OPENAI_API_KEY="$KEYPOOL_PROXY_API_KEY"
+
+# 自定义池 Anthropic 格式 / Claude Code —— 不带 /v1，Claude Code 自动补 /v1/messages
+export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/p/my-relay"
 export ANTHROPIC_AUTH_TOKEN="$KEYPOOL_PROXY_API_KEY"
 export ANTHROPIC_API_KEY=""
 ```
@@ -263,6 +297,15 @@ export ANTHROPIC_API_KEY=""
   `creditsByCurrency`，默认快照优先用 USD，若无 USD 则用第一种有效币种。官方只给
   “当前可用余额”，所以 `creditsTotal` / `creditsUsed` 必须保持 `null`，不得伪造成
   remaining / 0
+- 自定义池（`custom:<slug>`）：按池配置的 `balanceMode` 与 `livenessMode` 分级执行：
+  - **余额查询**：
+    - `balanceMode === 'none'`：跳过余额 HTTP 请求，不写入错误、不修改既有余额字段；
+    - `balanceMode === 'newApi'`：请求 `{baseUrl}{balancePath ?? '/v1/dashboard/billing/subscription'}`（以及 `/v1/dashboard/billing/usage` 或 `/api/user/self` 兼容结构），解析 USD 额度并保存。
+  - **探活与冷却恢复**：
+    - `livenessMode === 'trafficOnly'`（默认）：后台冷却到期扫描直接允许到期 `cooling` key 回到 `active` 由真实流量验活；手动点「探活」时回退发 0-token `GET /models`（带池认证头）；
+    - `livenessMode === 'modelsEndpoint'`：后台冷却到期与手动探活均发 0-token `GET /models`（带池认证头），2xx 视为存活；
+    - `livenessMode === 'oneTokenModel'`：后台冷却到期与手动探活向配置的 `livenessModel` 发最小 1-token 请求（OpenAI `/chat/completions` 或 Anthropic `/messages`），防止公开 `/models` 误复活失效 Key。
+  - 自定义池绝不执行 OpenRouter Claude 检测，也绝不在导入时自动删除 401 key。
 
 密钥页的 Provider 总额度统计使用整个 Provider 池，不受搜索、状态、币种等表格筛选影响：
 
@@ -306,7 +349,108 @@ TS 侧在 `src/lib/ipc/types.ts`，**手写镜像**，字段名和下面完全�
 
 ```ts
 export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
-export type KeyProvider = 'openRouter' | 'deepSeek';
+/**
+ * 内置池固定为 'openRouter' | 'deepSeek'；
+ * 动态自定义池线格式为 `custom:<slug>`，其中 slug 满足 `^[a-z0-9][a-z0-9-]{0,31}$`。
+ */
+export type KeyProvider = 'openRouter' | 'deepSeek' | `custom:${string}`;
+
+export type CustomPoolProtocolPreset =
+  | 'openAiCompatible'
+  | 'anthropicCompatible'
+  | 'dualRelay';
+
+export type CustomPoolAuthScheme = 'bearer' | 'xApiKey';
+
+export type CustomPoolBalanceMode = 'none' | 'newApi';
+
+export type CustomPoolLivenessMode =
+  | 'trafficOnly'
+  | 'modelsEndpoint'
+  | 'oneTokenModel';
+
+export interface CustomPool {
+  slug: string;                              // ^[a-z0-9][a-z0-9-]{0,31}$
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme: CustomPoolAuthScheme | null;
+  anthropicAuthScheme: CustomPoolAuthScheme | null;
+  openaiPathPrefix: string | null;
+  anthropicMessagesPath: string | null;
+  balanceMode: CustomPoolBalanceMode;
+  balancePath: string | null;
+  livenessMode: CustomPoolLivenessMode;
+  livenessModel: string | null;
+  keyPrefixHint: string | null;
+  createdAt: string;                         // ISO8601
+  updatedAt: string;                         // ISO8601
+}
+
+export interface CreateCustomPoolInput {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme?: CustomPoolAuthScheme | null;
+  anthropicAuthScheme?: CustomPoolAuthScheme | null;
+  openaiPathPrefix?: string | null;
+  anthropicMessagesPath?: string | null;
+  balanceMode?: CustomPoolBalanceMode;       // 省略默认 'none'
+  balancePath?: string | null;
+  livenessMode?: CustomPoolLivenessMode;     // 省略默认 'trafficOnly'
+  livenessModel?: string | null;
+  keyPrefixHint?: string | null;
+}
+
+export interface UpdateCustomPoolInput {
+  slug: string;                              // 目标池主键，不可修改
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme?: CustomPoolAuthScheme | null;
+  anthropicAuthScheme?: CustomPoolAuthScheme | null;
+  openaiPathPrefix?: string | null;
+  anthropicMessagesPath?: string | null;
+  balanceMode: CustomPoolBalanceMode;
+  balancePath?: string | null;
+  livenessMode: CustomPoolLivenessMode;
+  livenessModel?: string | null;
+  keyPrefixHint?: string | null;
+}
+
+export interface DeleteCustomPoolResult {
+  slug: string;
+  deletedKeys: number;
+}
+
+export interface PromotePresetToPoolInput {
+  pool: CreateCustomPoolInput;
+  /**
+   * 复用 §3.4.1 EndpointAuth：
+   * - `{ kind: 'preset', presetId }`：纯 Rust 侧按 host 绑定校验并读取预设密文入池，明文永不跨 IPC
+   * - `{ kind: 'ephemeral', apiKey }`：将当前工作台临时 Key 直接入池
+   * - `{ kind: 'none' }`：仅建池不导入初始 Key
+   */
+  auth: EndpointAuth;
+  /** 可选附加临时 Key（如粘贴多把 Key 时一并导入），默认空数组。 */
+  extraApiKeys?: string[];
+  /** 可选初始 Key 备注。 */
+  keyLabel?: string | null;
+}
+
+export interface PromotePresetToPoolResult {
+  pool: CustomPool;
+  importedKeys: number;
+}
+
+export interface CustomPoolHealth {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  hasKey: boolean;
+}
 
 export interface ApiKey {
   id: string;                    // uuid v4
@@ -494,6 +638,11 @@ export interface UsageSummary {
 | `settings_update` | `{ patch: Partial<Settings> }` — 见下 | `Settings` |
 | `logs_list` | `{ limit: number; before?: string; provider?: KeyProvider; endpoint?: string; errorKind?: ErrorKindFilter; onlyErrors?: boolean; keyId?: string; model?: string; search?: string }` | `{ items: RequestLog[]; total: number; nextBefore: string \| null }` |
 | `usage_summary` | `{ rangeFrom: string; rangeTo: string; buckets?: number; provider?: KeyProvider }`；`buckets` 省略=24，后端钳到 `1..=96` | `UsageSummary` |
+| `pools_list` | — | `CustomPool[]`（按 `createdAt ASC, slug ASC` 排序） |
+| `pools_create` | `{ input: CreateCustomPoolInput }` | `CustomPool`（写库 → `ArcSwap` 热生效 → 发 `pools:changed`） |
+| `pools_update` | `{ input: UpdateCustomPoolInput }` | `CustomPool`（写库 → `ArcSwap` 热生效，不中断在途流 → 发 `pools:changed`） |
+| `pools_delete` | `{ slug: string }` | `DeleteCustomPoolResult`（事务内级联删 `custom:<slug>` 下的 `keys`，完整保留 `requests` 日志 → `ArcSwap` 热移除 + `pool.remove_provider` → 发 `pools:changed` 与 `server:status`） |
+| `pools_promote_from_preset` | `{ input: PromotePresetToPoolInput }` | `PromotePresetToPoolResult`（建池并在 Rust 侧直接导入初始 Key；若 `auth.kind === 'preset'`，强制校验目标 `baseUrl` 与预设同 host 且明文永不跨 IPC → 发 `pools:changed` 与 `server:status`） |
 | `window_open_main` | `{ screen?: 'dashboard' \| 'keys' \| 'lab' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider; action?: 'consumeClipboard' \| null }`；桌面壳命令：隐藏 Popover、恢复并聚焦主窗口，可选派发 `ui:navigate`（**不得**经由 `ui:navigate` 传递明文 Key） | `void` |
 | `window_hide_popover` | —；桌面壳命令：隐藏 Menu Bar Popover，不改变 Dock 可见性 | `void` |
 | `app_quit` | —；桌面壳命令：隐藏 Popover 并走标准 `app.exit(0)`（触发 `ExitRequested` 优雅停机） | `void` |
@@ -630,6 +779,7 @@ mock 是 JS，区分在那里是真实存在的。
 4. 按 `provider` 验证：
    - `openRouter`：以 `sk-or-v1-` 开头，且其后剩余 **≥ 8 字节**
    - `deepSeek`：以 `sk-` 开头、不得以 `sk-or-v1-` 开头，且 `sk-` 后剩余 **≥ 8 字节**
+   - `custom:<slug>`：任意非空且不含控制字符（`U+0000..=U+001F`、`U+007F..=U+009F`）的字符串均有效（兼容本地 Ollama 占位串如 `ollama` 与各中转站自定义 Token 格式）；含控制字符则报 `badPrefix`。不强制要求 `sk-` 前缀或最低 8 字节长度，池内按 `(provider, secret)` 唯一去重（不同自定义池允许保存相同占位 Key）。
    字节数按 UTF-8 计算，非字符数；否则 `badPrefix` / `tooShort`
 5. 去重**区分大小写**，逐字节比较
 6. 顺序：先判有效性，再判粘贴内重复，最后判池内已存在
@@ -655,6 +805,7 @@ mock 是 JS，区分在那里是真实存在的。
 | `request:started` | `RequestStarted` | 上游响应头到达时立刻发 |
 | `request:done` | `RequestLog` | 响应体传完（或失败/流中断）时发（Phase 10 正式生效） |
 | `settings:updated` | `Settings` | 配置在后端侧发生变化（非前端发起的那次） |
+| `pools:changed` | `CustomPool[]` | 自定义池创建、更新、删除或从预设提升后发出，供主窗口与托盘 Popover 同步刷新 |
 | `ui:navigate` | `{ screen?: 'dashboard' \| 'keys' \| 'lab' \| 'logs' \| 'usage' \| 'settings'; provider?: KeyProvider; action?: 'consumeClipboard' \| null }` | 由 Menu Bar Popover 触发 `window_open_main` 时定向发往 `main` 窗口，用于跳转、预选 Provider 或通知 Lab 消费剪贴板（不含明文 Key） |
 
 ```ts
@@ -727,6 +878,7 @@ export type ProtocolKind =
 export type EndpointAuth =
   | { kind: 'ephemeral'; apiKey: string }
   | { kind: 'preset'; presetId: string }
+  | { kind: 'historyRun'; runId: string }
   | { kind: 'none' };
 
 export type ProbeProfile = 'identity' | 'ping' | 'deep' | 'custom';
@@ -1019,12 +1171,15 @@ export interface TesterProbeProgress {
    `runId` 严格过滤事件，并可在命令返回前发起取消；返回值中的 `runId` 始终为实际使用的 id。
 5. **`tester_detect_endpoint` 零 Token 消耗**：只执行协议发现、`/models` 拉取与可选只读余额探测，
    不得自动触发任何计费对话/补全请求。
-6. **验真历史（Migration v11）**：`saveHistory: true` 时，一次 `tester_probe_models` 在同一事务内写入一行
-   `probe_runs`（运行参数、耗时、计数、余额快照 `balance_json`）与每个模型一行 `probe_run_models`
-   （`result_json` 为完整 `ProbeModelResult`，`ON DELETE CASCADE`）。两表均**无**明文 Key 列，仅存 `keyMasked`；
-   `errorDetail` 与响应头沿用探针层已脱敏的内容。每次写入后保留最新 1000 条未星标记录，其余删除；
-   星标记录只能由用户删除或 `tester_history_clear({ includePinned: true })` 清除。
-   从历史「在工作台复测」时，非预设记录没有可用 Key，前端需提示用户重新粘贴 Key。
+6. **验真历史（Migration v11 + v14）**：`saveHistory: true` 时，一次 `tester_probe_models` 在同一事务内写入一行
+   `probe_runs`（运行参数、耗时、计数、余额快照 `balance_json` 及 v14 新增的本地 `api_key`）与每个模型一行
+   `probe_run_models`（`result_json` 为完整 `ProbeModelResult`，`ON DELETE CASCADE`）。明文 Key 仅存于本地
+   0600 SQLite，**绝不**跨 IPC 回传前端（摘要仅暴露 `keyMasked` 与 `hasKey`），由 Rust 侧按
+   `EndpointAuth::HistoryRun` 并校验同 Host 后解析使用；`errorDetail` 与响应头沿用探针层已脱敏的内容。
+   每次写入后保留最新 1000 条未星标记录，其余删除；星标记录只能由用户删除或
+   `tester_history_clear({ includePinned: true })` 清除。
+   从历史「在工作台复测」时，若记录已保存 Key（`hasKey === true`）则通过 `{ kind: 'historyRun', runId }` 直接复测；
+   仅对无已存 Key 的旧版本记录回退提示用户重新粘贴 Key。
 
 #### 3.4.3 Events 与 Streaming Channel
 

@@ -28,10 +28,11 @@
  * so rather than pretending otherwise.
  */
 
-import type {
-  InvalidKeyEntry,
-  InvalidKeyReason,
-  KeyProvider,
+import {
+  isCustomProvider,
+  type InvalidKeyEntry,
+  type InvalidKeyReason,
+  type KeyProvider,
 } from './ipc/types';
 
 export const KEY_PREFIX = 'sk-or-v1-';
@@ -60,11 +61,19 @@ export function byteLength(value: string): number {
   return encoder.encode(value).length;
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
 /** Returns null when the candidate is valid. */
 export function keyRejectionReason(
   candidate: string,
   provider: KeyProvider = 'openRouter',
 ): InvalidKeyReason | null {
+  if (isCustomProvider(provider)) {
+    if (candidate.length === 0 || CONTROL_CHAR_RE.test(candidate)) {
+      return 'badPrefix';
+    }
+    return null;
+  }
   const prefix = provider === 'openRouter' ? KEY_PREFIX : DEEPSEEK_KEY_PREFIX;
   if (
     !candidate.startsWith(prefix) ||

@@ -3,6 +3,7 @@ import { createMockIpc, keyVerdict } from './mock';
 import { allowedMethodFor, isKnownEndpoint } from './types';
 import type {
   ApiKey,
+  CustomPool,
   IpcApi,
   KeyImportProgress,
   KeyStatus,
@@ -889,5 +890,132 @@ describe('mock ipc', () => {
       seed: 42,
     }).keysList();
     expect(one.map((k) => k.keyMasked)).toEqual(two.map((k) => k.keyMasked));
+  });
+
+  describe('custom pools CRUD & promote from preset', () => {
+    it('creates, lists, updates, and deletes custom pools while emitting pools:changed', async () => {
+      const events: CustomPool[][] = [];
+      const unlisten = await ipc.listen('pools:changed', (pools) => {
+        events.push(pools);
+      });
+
+      const created = await ipc.poolsCreate({
+        slug: 'new-api',
+        displayName: 'New API Main',
+        baseUrl: 'https://relay.example.com/',
+        protocolPreset: 'dualRelay',
+        balanceMode: 'newApi',
+        livenessMode: 'modelsEndpoint',
+      });
+
+      expect(created).toMatchObject({
+        slug: 'new-api',
+        displayName: 'New API Main',
+        baseUrl: 'https://relay.example.com',
+        protocolPreset: 'dualRelay',
+        balanceMode: 'newApi',
+        livenessMode: 'modelsEndpoint',
+      });
+      expect(await ipc.poolsList()).toHaveLength(1);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.[0]?.slug).toBe('new-api');
+
+      // Duplicate slug rejected
+      await expect(
+        ipc.poolsCreate({
+          slug: 'new-api',
+          displayName: 'Dup',
+          baseUrl: 'https://other.example.com',
+          protocolPreset: 'openAiCompatible',
+        }),
+      ).rejects.toThrow(/already exists/i);
+
+      // Update hot-reloads fields without changing slug
+      const updated = await ipc.poolsUpdate({
+        slug: 'new-api',
+        displayName: 'New API Updated',
+        baseUrl: 'https://relay2.example.com',
+        protocolPreset: 'openAiCompatible',
+        openaiAuthScheme: 'xApiKey',
+        balanceMode: 'none',
+        livenessMode: 'oneTokenModel',
+        livenessModel: 'gpt-4o-mini',
+      });
+      expect(updated.displayName).toBe('New API Updated');
+      expect(updated.openaiAuthScheme).toBe('xApiKey');
+      expect(updated.livenessModel).toBe('gpt-4o-mini');
+
+      // Import keys and confirm same secret can exist across two different custom pools
+      await ipc.poolsCreate({
+        slug: 'ollama-local',
+        displayName: 'Local Ollama',
+        baseUrl: 'http://127.0.0.1:11434',
+        protocolPreset: 'openAiCompatible',
+      });
+      const firstImport = await ipc.keysAddBulk({
+        raw: 'ollama',
+        provider: 'custom:new-api',
+      });
+      const secondImport = await ipc.keysAddBulk({
+        raw: 'ollama',
+        provider: 'custom:ollama-local',
+      });
+      expect(firstImport.added).toHaveLength(1);
+      expect(secondImport.added).toHaveLength(1);
+
+      // Deleting pool cascades its keys while keeping other pools' keys and preserving all logs
+      const logsBefore = (await ipc.logsList({ limit: 500 })).total;
+      const deleted = await ipc.poolsDelete({ slug: 'new-api' });
+      expect(deleted).toEqual({ slug: 'new-api', deletedKeys: 1 });
+      const remainingKeys = await ipc.keysList();
+      expect(
+        remainingKeys.some((k) => k.provider === 'custom:new-api'),
+      ).toBe(false);
+      expect(
+        remainingKeys.some((k) => k.provider === 'custom:ollama-local'),
+      ).toBe(true);
+      expect((await ipc.logsList({ limit: 500 })).total).toBe(logsBefore);
+
+      unlisten();
+    });
+
+    it('promotes a saved preset to a custom pool without leaking plaintext and enforces host binding', async () => {
+      // Mismatched host must be rejected for preset auth
+      await expect(
+        ipc.poolsPromoteFromPreset({
+          pool: {
+            slug: 'evil-relay',
+            displayName: 'Evil Relay',
+            baseUrl: 'https://evil.example.com',
+            protocolPreset: 'openAiCompatible',
+          },
+          auth: { kind: 'preset', presetId: 'preset-newapi-demo' },
+        }),
+      ).rejects.toThrow(/host/i);
+
+      // Matching host succeeds and imports preset secret inside backend
+      const promoted = await ipc.poolsPromoteFromPreset({
+        pool: {
+          slug: 'jojocode',
+          displayName: 'New API · Jojocode',
+          baseUrl: 'https://jojocode.com',
+          protocolPreset: 'dualRelay',
+          balanceMode: 'newApi',
+        },
+        auth: { kind: 'preset', presetId: 'preset-newapi-demo' },
+        keyLabel: 'Main relay key',
+      });
+
+      expect(promoted.pool.slug).toBe('jojocode');
+      expect(promoted.importedKeys).toBe(1);
+      expect(JSON.stringify(promoted)).not.toContain(
+        'sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+      );
+
+      const keys = await ipc.keysList();
+      const imported = keys.find((k) => k.provider === 'custom:jojocode');
+      expect(imported).toBeDefined();
+      expect(imported?.label).toBe('Main relay key');
+    });
   });
 });

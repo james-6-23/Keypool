@@ -17,8 +17,8 @@ use crate::proxy::keysource::{KeyCapability, KeyLease, SelectionQuery};
 use crate::proxy::policy;
 use crate::proxy::relay::{is_event_stream, relay_response, Recorder};
 use crate::proxy::routing::{
-    error_response, model_hint_from_body, resolve_route, AUTHENTICATION_ERROR, INVALID_REQUEST,
-    UPSTREAM_ERROR,
+    error_response, log_not_routed_parts, model_hint_from_body, resolve_route,
+    AUTHENTICATION_ERROR, INVALID_REQUEST, UPSTREAM_ERROR,
 };
 use crate::proxy::server::AppState;
 use crate::types::{ErrorKind, KeyProvider};
@@ -31,6 +31,9 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let started = Instant::now();
     let (parts, body) = req.into_parts();
     let cfg = state.config.load_full();
+    // Snapshot custom pools once per request so hot edits/deletions never
+    // perturb an in-flight request or stream.
+    let custom_pools = state.custom_pools.load_full();
 
     let dialect = crate::provider::error_dialect_for_path(parts.uri.path());
     let mut rec = Recorder::new(&parts, started);
@@ -77,7 +80,26 @@ pub async fn forward(state: AppState, req: Request) -> Response {
         );
     }
 
-    // 3. Buffer request body up front so retries can replay `Bytes` cheaply.
+    // 3. Reject unknown custom pool slugs or disabled protocol endpoints before
+    // buffering the request body (still after auth + Origin gate).
+    if resolve_route(
+        &cfg,
+        &custom_pools,
+        parts.uri.path(),
+        parts.uri.query(),
+        None,
+    )
+    .is_none()
+    {
+        return log_not_routed_parts(
+            &state,
+            &parts.method,
+            parts.uri.path(),
+            StatusCode::NOT_FOUND,
+        );
+    }
+
+    // 4. Buffer request body up front so retries can replay `Bytes` cheaply.
     let body = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(e) => {
@@ -95,7 +117,20 @@ pub async fn forward(state: AppState, req: Request) -> Response {
 
     let model = model_hint_from_body(&body);
     rec.set_model(model.clone());
-    let route = resolve_route(&cfg, parts.uri.path(), parts.uri.query(), model.as_deref());
+    let Some(route) = resolve_route(
+        &cfg,
+        &custom_pools,
+        parts.uri.path(),
+        parts.uri.query(),
+        model.as_deref(),
+    ) else {
+        return log_not_routed_parts(
+            &state,
+            &parts.method,
+            parts.uri.path(),
+            StatusCode::NOT_FOUND,
+        );
+    };
 
     // ─────────────────────── RETRYABLE REGION — CONTRACT.md §2.1 ───────────────
     let deadline = started + Duration::from_secs(cfg.retry_budget_secs);
@@ -114,7 +149,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     let upstream = loop {
         let lease = match pending_lease.take() {
             Some(lease) => lease,
-            None => match state.keys.next_query(&tried, route.selection) {
+            None => match state.keys.next_query(&tried, route.selection.clone()) {
                 Some(lease) => lease,
                 None => {
                     // CONTRACT.md §1 / §3.4: if any earlier attempt reached a
@@ -151,7 +186,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                         (
                             StatusCode::SERVICE_UNAVAILABLE,
                             ErrorKind::NoKeys,
-                            no_keys_message(route.selection).to_string(),
+                            no_keys_message(&route.selection),
                         )
                     };
                     rec.finish_proxy(&state, status, Some(kind), &msg);
@@ -203,7 +238,7 @@ pub async fn forward(state: AppState, req: Request) -> Response {
                 }
                 // Prefetch the next candidate once; if none exists, relay this
                 // real upstream response immediately.
-                match state.keys.next_query(&tried, route.selection) {
+                match state.keys.next_query(&tried, route.selection.clone()) {
                     Some(next) => {
                         pending_lease = Some(next);
                         tracing::info!(
@@ -281,17 +316,24 @@ pub async fn forward(state: AppState, req: Request) -> Response {
     relay_response(upstream, streaming, route.format, route.dialect, pending).await
 }
 
-fn no_keys_message(query: SelectionQuery) -> &'static str {
-    match (query.provider, query.capability) {
+fn no_keys_message(query: &SelectionQuery) -> String {
+    match (&query.provider, query.capability) {
         (KeyProvider::OpenRouter, Some(KeyCapability::Claude)) => {
             "no usable Claude key: run the Claude availability check and refresh \
              credits; Claude routing requires more than $5 remaining"
+                .to_string()
         }
         (KeyProvider::OpenRouter, None) => {
-            "no usable API key: import one, or wait for a cooling key to recover"
+            "no usable API key: import one, or wait for a cooling key to recover".to_string()
         }
         (KeyProvider::DeepSeek, _) => {
             "no usable DeepSeek API key: import one, or wait for a cooling key to recover"
+                .to_string()
+        }
+        (KeyProvider::Custom(slug), _) => {
+            format!(
+                "no usable API key for custom pool `{slug}`: import one, or wait for a cooling key to recover"
+            )
         }
     }
 }

@@ -57,7 +57,7 @@ impl PoolState {
         Self { entries, order }
     }
 
-    fn is_eligible(entry: &PoolEntry, query: SelectionQuery, now: DateTime<Utc>) -> bool {
+    fn is_eligible(entry: &PoolEntry, query: &SelectionQuery, now: DateTime<Utc>) -> bool {
         if entry.key.provider != query.provider {
             return false;
         }
@@ -69,7 +69,10 @@ impl PoolState {
         if !status_ok {
             return false;
         }
-        if query.capability == Some(KeyCapability::Claude) {
+        // OpenRouter-only Claude $5 gate: custom pools and DeepSeek never trigger it.
+        if query.provider == KeyProvider::OpenRouter
+            && query.capability == Some(KeyCapability::Claude)
+        {
             let claude_ok = entry.key.claude_usable == Some(true);
             let credits_ok = entry
                 .key
@@ -82,8 +85,10 @@ impl PoolState {
         true
     }
 
-    fn compare_candidates(a: &PoolEntry, b: &PoolEntry, query: SelectionQuery) -> Ordering {
-        if query.capability == Some(KeyCapability::Claude) {
+    fn compare_candidates(a: &PoolEntry, b: &PoolEntry, query: &SelectionQuery) -> Ordering {
+        if query.provider == KeyProvider::OpenRouter
+            && query.capability == Some(KeyCapability::Claude)
+        {
             let ca = a.key.credits_remaining.unwrap_or(f64::NEG_INFINITY);
             let cb = b.key.credits_remaining.unwrap_or(f64::NEG_INFINITY);
             // Higher remaining credits first.
@@ -104,7 +109,7 @@ impl PoolState {
     fn pick_best_id(
         &self,
         exclude: &[String],
-        query: SelectionQuery,
+        query: &SelectionQuery,
         now: DateTime<Utc>,
     ) -> Option<String> {
         let mut best: Option<&PoolEntry> = None;
@@ -231,6 +236,24 @@ impl InMemoryKeyPool {
         guard.order.retain(|id| !ids.iter().any(|del| del == id));
     }
 
+    /// Remove all keys belonging to a provider (e.g. when a custom pool is deleted).
+    pub fn remove_provider(&self, provider: &KeyProvider) -> usize {
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let removed_ids: Vec<String> = guard
+            .entries
+            .iter()
+            .filter(|(_, entry)| &entry.key.provider == provider)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed_ids {
+            guard.entries.remove(id);
+        }
+        guard
+            .order
+            .retain(|id| !removed_ids.iter().any(|del| del == id));
+        removed_ids.len()
+    }
+
     /// O(1)-ish in-memory `(total_keys, active_keys)` count for `ServerStatus`.
     pub fn pool_counts(&self) -> (usize, usize) {
         let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -244,12 +267,12 @@ impl InMemoryKeyPool {
     }
 
     /// Count keys for a specific provider without touching SQLite.
-    pub fn count_for(&self, provider: KeyProvider) -> usize {
+    pub fn count_for(&self, provider: &KeyProvider) -> usize {
         let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
         guard
             .entries
             .values()
-            .filter(|e| e.key.provider == provider)
+            .filter(|e| &e.key.provider == provider)
             .count()
     }
 }
@@ -266,7 +289,7 @@ impl KeySource for InMemoryKeyPool {
     fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
         let now = Utc::now();
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let chosen_id = guard.pick_best_id(exclude, query, now)?;
+        let chosen_id = guard.pick_best_id(exclude, &query, now)?;
         let entry = guard.entries.get_mut(&chosen_id)?;
         // Advance in-memory lease timestamp atomically so concurrent requests
         // immediately fan out across the pool instead of piling onto one key.
@@ -280,7 +303,7 @@ impl KeySource for InMemoryKeyPool {
     fn has_usable_key(&self, query: SelectionQuery) -> bool {
         let now = Utc::now();
         let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-        guard.pick_best_id(&[], query, now).is_some()
+        guard.pick_best_id(&[], &query, now).is_some()
     }
 
     fn report(&self, lease: &KeyLease, action: KeyAction) {
@@ -331,7 +354,31 @@ mod tests {
             "second concurrent lease must advance LRU immediately"
         );
         assert_eq!(first.id.as_deref(), Some(imported.added[0].as_str()));
+        assert_eq!(first.secret, "sk-or-v1-aaaaaaaa");
         assert_eq!(second.id.as_deref(), Some(imported.added[1].as_str()));
+        assert_eq!(second.secret, "sk-or-v1-bbbbbbbb");
+    }
+
+    #[test]
+    fn remove_provider_evicts_only_matching_custom_pool() {
+        let store = Store::open_in_memory().unwrap();
+        store.keys_add_bulk("sk-or-v1-aaaaaaaa").unwrap();
+        let custom_a = KeyProvider::Custom("pool-a".into());
+        let custom_b = KeyProvider::Custom("pool-b".into());
+        store.keys_add_bulk_for("ollama", custom_a.clone()).unwrap();
+        store.keys_add_bulk_for("ollama", custom_b.clone()).unwrap();
+
+        let pool = InMemoryKeyPool::load_tracing(store).unwrap();
+        assert_eq!(pool.count_for(&custom_a), 1);
+        assert_eq!(pool.count_for(&custom_b), 1);
+
+        let removed = pool.remove_provider(&custom_a);
+        assert_eq!(removed, 1);
+        assert_eq!(pool.count_for(&custom_a), 0);
+        assert_eq!(pool.count_for(&custom_b), 1);
+        assert_eq!(pool.count_for(&KeyProvider::OpenRouter), 1);
+        assert!(!pool.has_usable_key(SelectionQuery::provider(custom_a)));
+        assert!(pool.has_usable_key(SelectionQuery::provider(custom_b)));
     }
 
     #[test]

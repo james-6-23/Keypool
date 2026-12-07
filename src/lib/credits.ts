@@ -1,4 +1,4 @@
-import type { ApiKey } from '@/lib/ipc';
+import { isCustomProvider, type ApiKey } from '@/lib/ipc';
 import type { KeyProviderFilter } from '@/lib/keyListView';
 
 /** Fixed display-only rate used to combine DeepSeek's CNY and USD balances. */
@@ -35,6 +35,7 @@ export function providerCreditsTotal(
 ): ProviderCreditsTotal {
   let amount = 0;
   let hasKnownBalance = false;
+  let customCurrency: 'CNY' | 'USD' = 'USD';
 
   for (const key of keys) {
     if (key.provider !== provider) continue;
@@ -45,6 +46,23 @@ export function providerCreditsTotal(
       if (usd !== undefined && usd >= 0) {
         amount += usd;
         hasKnownBalance = true;
+      }
+      continue;
+    }
+
+    if (isCustomProvider(provider)) {
+      const usd = balances.get('USD');
+      if (usd !== undefined && usd >= 0) {
+        amount += usd;
+        hasKnownBalance = true;
+        customCurrency = 'USD';
+        continue;
+      }
+      const cny = balances.get('CNY');
+      if (cny !== undefined && cny >= 0) {
+        amount += cny;
+        hasKnownBalance = true;
+        customCurrency = 'CNY';
       }
       continue;
     }
@@ -63,7 +81,12 @@ export function providerCreditsTotal(
 
   return {
     amount: hasKnownBalance ? amount : null,
-    currency: provider === 'deepSeek' ? 'CNY' : 'USD',
+    currency:
+      provider === 'deepSeek'
+        ? 'CNY'
+        : isCustomProvider(provider)
+          ? customCurrency
+          : 'USD',
   };
 }
 

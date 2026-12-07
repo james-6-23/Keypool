@@ -220,3 +220,18 @@ describe('maskKey', () => {
     expect(maskKey('sk-1234567890abcdef')).toBe('sk-123456789...cdef');
   });
 });
+
+describe('Custom pool keys (§3.2.1)', () => {
+  it('accepts arbitrary non-empty printable keys including local placeholders like ollama', () => {
+    const parsed = parseKeys('ollama\ncustom-token-123,ollama', 'custom:local-llm');
+    expect(parsed.valid).toEqual(['ollama', 'custom-token-123']);
+    expect(parsed.duplicatesInPaste).toBe(1);
+    expect(parsed.invalid).toEqual([]);
+  });
+
+  it('rejects keys containing control characters as badPrefix', () => {
+    const parsed = parseKeys('valid-key\nbad\u0007key', 'custom:relay');
+    expect(parsed.valid).toEqual(['valid-key']);
+    expect(parsed.invalid).toEqual([{ line: 1, reason: 'badPrefix' }]);
+  });
+});

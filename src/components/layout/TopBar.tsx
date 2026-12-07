@@ -1,4 +1,4 @@
-import { DeepSeek, OpenRouter } from '@lobehub/icons';
+import { useEffect, useMemo } from 'react';
 import {
   FlaskConical,
   History,
@@ -7,40 +7,63 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { PoolIcon } from '@/components/PoolIcon';
 import { Button } from '@/components/ui/button';
-import { useKeys } from '@/hooks/useIpc';
+import { useKeys, usePools } from '@/hooks/useIpc';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
 import { useKeyProbeTask } from '@/hooks/useKeyProbeTask';
 import { useTranslation } from '@/lib/i18n';
+import {
+  customPoolSlug,
+  customProviderId,
+  isCustomProvider,
+  type CustomPool,
+} from '@/lib/ipc';
 import type { KeyProviderFilter } from '@/lib/keyListView';
 import { useWorkbench, useWorkbenchSelector } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
-
-const SCOPE_OPTIONS: ReadonlyArray<{
-  id: KeyProviderFilter;
-  labelKey?: string;
-  label?: string;
-}> = [
-  { id: 'all', labelKey: 'workbench.scope.all' },
-  { id: 'openRouter', label: 'OpenRouter' },
-  { id: 'deepSeek', label: 'DeepSeek' },
-];
 
 export function TopBar() {
   const { t } = useTranslation();
   const wb = useWorkbench('screen', 'providerScope');
   const labHasSession = useWorkbenchSelector((s) => s.labStatus.hasSession);
   const keys = useKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
   const importProgress = useKeyImportProgress();
   const probeTask = useKeyProbeTask();
   const creditTask = useKeyCreditRefreshTask();
 
-  const counts = {
-    all: keys.data?.length ?? 0,
-    openRouter:
-      keys.data?.filter((k) => k.provider === 'openRouter').length ?? 0,
-    deepSeek: keys.data?.filter((k) => k.provider === 'deepSeek').length ?? 0,
+  // If the selected custom pool was deleted, snap back to 'all'.
+  useEffect(() => {
+    if (!poolsQuery.isSuccess || !isCustomProvider(wb.providerScope)) return;
+    const slug = customPoolSlug(wb.providerScope);
+    if (slug && !customPools.some((p) => p.slug === slug)) {
+      wb.setProviderScope('all');
+    }
+  }, [poolsQuery.isSuccess, customPools, wb]);
+
+  const scopeOptions = useMemo<
+    Array<{ id: KeyProviderFilter; label: string; pool?: CustomPool }>
+  >(
+    () => [
+      { id: 'all', label: t('workbench.scope.all') },
+      { id: 'openRouter', label: 'OpenRouter' },
+      { id: 'deepSeek', label: 'DeepSeek' },
+      ...customPools.map((pool) => ({
+        id: customProviderId(pool.slug) as KeyProviderFilter,
+        label: pool.displayName,
+        pool,
+      })),
+    ],
+    [customPools, t],
+  );
+
+  const countForScope = (id: KeyProviderFilter): number => {
+    const list = keys.data ?? [];
+    if (id === 'all') return list.length;
+    return list.filter((k) => k.provider === id).length;
   };
 
   const activeTasks = [
@@ -83,9 +106,9 @@ export function TopBar() {
           <div
             role="tablist"
             aria-label={t('workbench.scope.aria')}
-            className="seg-track"
+            className="seg-track max-w-full overflow-x-auto"
           >
-            {SCOPE_OPTIONS.map((opt) => {
+            {scopeOptions.map((opt) => {
               const active = wb.providerScope === opt.id;
               return (
                 <button
@@ -95,11 +118,12 @@ export function TopBar() {
                   aria-selected={active}
                   data-active={active}
                   onClick={() => wb.setProviderScope(opt.id)}
-                  className="seg-item"
+                  className="seg-item shrink-0"
                 >
-                  {opt.id === 'openRouter' && <OpenRouter size={13} />}
-                  {opt.id === 'deepSeek' && <DeepSeek.Color size={13} />}
-                  <span>{opt.labelKey ? t(opt.labelKey) : opt.label}</span>
+                  {opt.id !== 'all' && (
+                    <PoolIcon provider={opt.id} pool={opt.pool} size={13} />
+                  )}
+                  <span className="max-w-[9rem] truncate">{opt.label}</span>
                   <span
                     className={cn(
                       'tabular rounded-full px-1.5 text-[10.5px]',
@@ -108,7 +132,7 @@ export function TopBar() {
                         : 'text-muted-foreground/80',
                     )}
                   >
-                    {counts[opt.id]}
+                    {countForScope(opt.id)}
                   </span>
                 </button>
               );

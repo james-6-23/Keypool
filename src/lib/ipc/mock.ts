@@ -24,8 +24,13 @@ import {
 import { API_KEY_PLACEHOLDER } from '@/lib/tester/report';
 import {
   ALLOWED_METHOD,
+  CUSTOM_POOL_SLUG_RE,
   USAGE_DEFAULT_BUCKETS,
   USAGE_MAX_BUCKETS,
+  customPoolSlug,
+  customProviderId,
+  isCustomProvider,
+  isEndpointForProvider,
 } from './types';
 import type {
   ActiveProbeOutcome,
@@ -34,6 +39,9 @@ import type {
   BulkImportResult,
   CapabilityKey,
   CatalogModel,
+  CreateCustomPoolInput,
+  CustomPool,
+  DeleteCustomPoolResult,
   DetectedEndpoint,
   DiscoveredModel,
   EndpointPresetSummary,
@@ -59,6 +67,8 @@ import type {
   ProbeHistoryPage,
   ProbeRunDetail,
   ProbeRunSummary,
+  PromotePresetToPoolInput,
+  PromotePresetToPoolResult,
   ProtocolDetection,
   ProtocolKind,
   RequestLog,
@@ -67,6 +77,7 @@ import type {
   Settings,
   TesterClipboardPeek,
   UnlistenFn,
+  UpdateCustomPoolInput,
   UsageByKey,
   UsageBucket,
   UsageByModel,
@@ -1005,6 +1016,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   let keys = seeded.keys;
   /** Plaintext kept only for mock `keysCopy` — never exposed on ApiKey. */
   const secrets = seeded.secrets;
+  let customPools: CustomPool[] = [];
   let logs = buildSeedLogs(rng, keys, now, logCount, misrouted);
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let running = true;
@@ -1017,6 +1029,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   let nextTesterRunSeq = 1;
   const activeTesterRuns = new Map<string, { cancelled: boolean }>();
   const testerPresetSecrets = new Map<string, string>();
+  const testerHistorySecrets = new Map<string, string>();
   let testerPresets: EndpointPresetSummary[] = [
     {
       id: 'preset-newapi-demo',
@@ -1035,7 +1048,16 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     'preset-newapi-demo',
     'sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
   );
+  testerHistorySecrets.set(
+    'run-seed-2',
+    'sk-z8kGcmFwTESTmockKEY0000000000000000000000hmlc',
+  );
+  testerHistorySecrets.set(
+    'run-seed-3',
+    'sk-ant-api03-TESTmockKEY000000000000000000009012',
+  );
   const seedRunBase = {
+    hasKey: false,
     profile: null,
     customPrompt: null,
     language: null,
@@ -1273,6 +1295,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       protocol: 'openaiChat',
       vendorHint: 'New API',
       keyMasked: 'sk-z8kGc…hmlc',
+      hasKey: true,
       modelsTotal: 3,
       modelsPassed: 2,
       modelsFailed: 1,
@@ -1299,6 +1322,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       protocol: 'anthropicMessages',
       vendorHint: 'Anthropic',
       keyMasked: 'sk-ant-…9012',
+      hasKey: true,
       modelsTotal: 1,
       modelsPassed: 1,
       modelsFailed: 0,
@@ -1384,6 +1408,55 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
   function replaceKey(next: ApiKey) {
     keys = keys.map((k) => (k.id === next.id ? next : k));
     emit('key:updated', next);
+  }
+
+  function sortedPools(): CustomPool[] {
+    return [...customPools]
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.slug.localeCompare(b.slug),
+      )
+      .map((p) => ({ ...p }));
+  }
+
+  function normalizeOptionalString(value: string | null | undefined): string | null {
+    if (value === undefined || value === null) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  function validateCustomPoolFields(input: {
+    slug: string;
+    displayName: string;
+    baseUrl: string;
+    livenessMode?: CustomPool['livenessMode'];
+    livenessModel?: string | null;
+  }): { slug: string; displayName: string; baseUrl: string; livenessModel: string | null } {
+    const slug = input.slug.trim();
+    if (!CUSTOM_POOL_SLUG_RE.test(slug)) {
+      throw new Error(
+        'Invalid pool slug. Use 1–32 lowercase letters, digits, or hyphens, starting with a letter or digit.',
+      );
+    }
+    const displayName = input.displayName.trim();
+    if (displayName.length === 0) {
+      throw new Error('Pool display name cannot be empty.');
+    }
+    const baseUrl = input.baseUrl.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+      throw new Error('Pool base URL must start with http:// or https://.');
+    }
+    const livenessModel = normalizeOptionalString(input.livenessModel);
+    if (input.livenessMode === 'oneTokenModel' && livenessModel === null) {
+      throw new Error('A liveness model is required when using 1-token model probing.');
+    }
+    return { slug, displayName, baseUrl, livenessModel };
+  }
+
+  function findPoolByProvider(provider: ApiKey['provider']): CustomPool | undefined {
+    const slug = customPoolSlug(provider);
+    return slug === null ? undefined : customPools.find((p) => p.slug === slug);
   }
 
   // --- background simulation ------------------------------------------------
@@ -1737,20 +1810,23 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       const provider = args.provider ?? 'openRouter';
       const parsed = parseKeys(args.raw, provider);
 
-      // The real backend dedupes against plaintext it holds. The mock has no
-      // plaintext for seeded keys, so it dedupes on the derived mask instead —
-      // same observable behaviour for the UI.
-      const existingMasks = new Set(keys.map((k) => k.keyMasked));
+      // Deduplicate per (provider, secret) — mirroring SQLite UNIQUE(provider, secret).
+      const existingInProvider = new Set<string>();
+      for (const k of keys) {
+        if (k.provider !== provider) continue;
+        const knownSecret = secrets.get(k.id);
+        existingInProvider.add(knownSecret ?? k.keyMasked);
+      }
       const added: string[] = [];
       let duplicatesExisting = 0;
 
       for (const plaintext of parsed.valid) {
         const masked = maskKey(plaintext);
-        if (existingMasks.has(masked)) {
+        if (existingInProvider.has(plaintext) || existingInProvider.has(masked)) {
           duplicatesExisting += 1;
           continue;
         }
-        existingMasks.add(masked);
+        existingInProvider.add(plaintext);
         const id = uuid(rng);
         secrets.set(id, plaintext);
         const key: ApiKey = {
@@ -1785,7 +1861,10 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       }
 
       emit('server:status', status());
-      if (added.length > 0) {
+      const customPool = findPoolByProvider(provider);
+      const shouldCheckCredits =
+        !isCustomProvider(provider) || customPool?.balanceMode === 'newApi';
+      if (added.length > 0 && shouldCheckCredits) {
         const runId = `mock-import-${++nextImportRunId}`;
         const phaseTotal = added.length;
         const includeClaude = provider === 'openRouter';
@@ -1805,7 +1884,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           const target = keys.find((key) => key.id === id);
           if (!target) continue;
           const attemptedAt = new Date().toISOString();
-          if (provider === 'openRouter') {
+          if (provider === 'openRouter' || isCustomProvider(provider)) {
             const creditsTotal = randomInt(rng, 10, 150);
             const creditsUsed = randomInt(
               rng,
@@ -2005,33 +2084,57 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         if (!target) continue;
 
         const attemptedAt = new Date().toISOString();
-        const next: ApiKey =
-          target.provider === 'openRouter'
-            ? (() => {
-                const total = target.creditsTotal ?? randomInt(rng, 10, 150);
-                const used = randomInt(rng, 0, Math.floor(total * 0.9));
-                const remaining = Math.round((total - used) * 100) / 100;
-                return {
-                  ...target,
-                  creditsTotal: total,
-                  creditsUsed: used,
-                  creditsRemaining: remaining,
-                  creditsCurrency: 'USD',
-                  creditsByCurrency: { USD: remaining },
-                  creditsCheckedAt: attemptedAt,
-                  creditsError: null,
-                  creditsAttemptedAt: attemptedAt,
-                };
-              })()
-            : {
-                ...target,
-                creditsTotal: null,
-                creditsUsed: null,
-                ...mockDeepSeekBalance(rng),
-                creditsCheckedAt: attemptedAt,
-                creditsError: null,
-                creditsAttemptedAt: attemptedAt,
-              };
+        let next: ApiKey;
+        if (target.provider === 'openRouter') {
+          const total = target.creditsTotal ?? randomInt(rng, 10, 150);
+          const used = randomInt(rng, 0, Math.floor(total * 0.9));
+          const remaining = Math.round((total - used) * 100) / 100;
+          next = {
+            ...target,
+            creditsTotal: total,
+            creditsUsed: used,
+            creditsRemaining: remaining,
+            creditsCurrency: 'USD',
+            creditsByCurrency: { USD: remaining },
+            creditsCheckedAt: attemptedAt,
+            creditsError: null,
+            creditsAttemptedAt: attemptedAt,
+          };
+        } else if (isCustomProvider(target.provider)) {
+          const pool = findPoolByProvider(target.provider);
+          if (pool?.balanceMode === 'newApi') {
+            const total = target.creditsTotal ?? randomInt(rng, 20, 200);
+            const used = randomInt(rng, 0, Math.floor(total * 0.85));
+            const remaining = Math.round((total - used) * 100) / 100;
+            next = {
+              ...target,
+              creditsTotal: total,
+              creditsUsed: used,
+              creditsRemaining: remaining,
+              creditsCurrency: 'USD',
+              creditsByCurrency: { USD: remaining },
+              creditsCheckedAt: attemptedAt,
+              creditsError: null,
+              creditsAttemptedAt: attemptedAt,
+            };
+          } else {
+            next = {
+              ...target,
+              creditsError: null,
+              creditsAttemptedAt: attemptedAt,
+            };
+          }
+        } else {
+          next = {
+            ...target,
+            creditsTotal: null,
+            creditsUsed: null,
+            ...mockDeepSeekBalance(rng),
+            creditsCheckedAt: attemptedAt,
+            creditsError: null,
+            creditsAttemptedAt: attemptedAt,
+          };
+        }
         replaceKey(next);
         updated.push(next);
       }
@@ -2145,6 +2248,40 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             };
           }
           next = current;
+        } else if (isCustomProvider(target.provider)) {
+          const pool = findPoolByProvider(target.provider);
+          if (pool?.balanceMode === 'newApi') {
+            const total = target.creditsTotal ?? randomInt(rng, 20, 200);
+            const used =
+              status === 'dead'
+                ? total
+                : randomInt(rng, 0, Math.floor(total * 0.8));
+            const remaining = Math.round((total - used) * 100) / 100;
+            next = {
+              ...target,
+              status,
+              cooldownUntil,
+              consecutiveFailures,
+              lastError,
+              creditsTotal: total,
+              creditsUsed: used,
+              creditsRemaining: remaining,
+              creditsCurrency: 'USD',
+              creditsByCurrency: { USD: remaining },
+              creditsCheckedAt: checkedAt,
+              creditsError: null,
+              creditsAttemptedAt: checkedAt,
+            };
+          } else {
+            next = {
+              ...target,
+              status,
+              cooldownUntil,
+              consecutiveFailures,
+              lastError,
+              creditsAttemptedAt: checkedAt,
+            };
+          }
         } else {
           next = {
             ...target,
@@ -2166,6 +2303,214 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
 
       emit('server:status', status());
       return results;
+    },
+
+    async poolsList(): Promise<CustomPool[]> {
+      await lag();
+      return sortedPools();
+    },
+
+    async poolsCreate(input: CreateCustomPoolInput): Promise<CustomPool> {
+      await lag();
+      const validated = validateCustomPoolFields(input);
+      if (customPools.some((p) => p.slug === validated.slug)) {
+        throw new Error(`Custom pool "${validated.slug}" already exists.`);
+      }
+      const nowIso = new Date().toISOString();
+      const created: CustomPool = {
+        slug: validated.slug,
+        displayName: validated.displayName,
+        baseUrl: validated.baseUrl,
+        protocolPreset: input.protocolPreset,
+        openaiAuthScheme: input.openaiAuthScheme ?? null,
+        anthropicAuthScheme: input.anthropicAuthScheme ?? null,
+        openaiPathPrefix: normalizeOptionalString(input.openaiPathPrefix),
+        anthropicMessagesPath: normalizeOptionalString(
+          input.anthropicMessagesPath,
+        ),
+        balanceMode: input.balanceMode ?? 'none',
+        balancePath: normalizeOptionalString(input.balancePath),
+        livenessMode: input.livenessMode ?? 'trafficOnly',
+        livenessModel: validated.livenessModel,
+        keyPrefixHint: normalizeOptionalString(input.keyPrefixHint),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      customPools = [...customPools, created];
+      emit('pools:changed', sortedPools());
+      return { ...created };
+    },
+
+    async poolsUpdate(input: UpdateCustomPoolInput): Promise<CustomPool> {
+      await lag();
+      const validated = validateCustomPoolFields(input);
+      const existing = customPools.find((p) => p.slug === validated.slug);
+      if (!existing) {
+        throw new Error(`Custom pool "${validated.slug}" not found.`);
+      }
+      const updated: CustomPool = {
+        ...existing,
+        displayName: validated.displayName,
+        baseUrl: validated.baseUrl,
+        protocolPreset: input.protocolPreset,
+        openaiAuthScheme: input.openaiAuthScheme ?? null,
+        anthropicAuthScheme: input.anthropicAuthScheme ?? null,
+        openaiPathPrefix: normalizeOptionalString(input.openaiPathPrefix),
+        anthropicMessagesPath: normalizeOptionalString(
+          input.anthropicMessagesPath,
+        ),
+        balanceMode: input.balanceMode,
+        balancePath: normalizeOptionalString(input.balancePath),
+        livenessMode: input.livenessMode,
+        livenessModel: validated.livenessModel,
+        keyPrefixHint: normalizeOptionalString(input.keyPrefixHint),
+        updatedAt: new Date().toISOString(),
+      };
+      customPools = customPools.map((p) =>
+        p.slug === updated.slug ? updated : p,
+      );
+      emit('pools:changed', sortedPools());
+      return { ...updated };
+    },
+
+    async poolsDelete(args: { slug: string }): Promise<DeleteCustomPoolResult> {
+      await lag();
+      const slug = args.slug.trim();
+      const existing = customPools.find((p) => p.slug === slug);
+      if (!existing) {
+        throw new Error(`Custom pool "${slug}" not found.`);
+      }
+      const provider = customProviderId(slug);
+      const doomedIds = new Set(
+        keys.filter((k) => k.provider === provider).map((k) => k.id),
+      );
+      for (const id of doomedIds) secrets.delete(id);
+      keys = keys.filter((k) => k.provider !== provider);
+      // Preserve request logs; only clear deleted keyId references.
+      logs = logs.map((log) =>
+        log.keyId !== null && doomedIds.has(log.keyId)
+          ? { ...log, keyId: null }
+          : log,
+      );
+      customPools = customPools.filter((p) => p.slug !== slug);
+      emit('pools:changed', sortedPools());
+      emit('server:status', status());
+      return { slug, deletedKeys: doomedIds.size };
+    },
+
+    async poolsPromoteFromPreset(
+      input: PromotePresetToPoolInput,
+    ): Promise<PromotePresetToPoolResult> {
+      await lag();
+      const validated = validateCustomPoolFields(input.pool);
+      if (customPools.some((p) => p.slug === validated.slug)) {
+        throw new Error(`Custom pool "${validated.slug}" already exists.`);
+      }
+
+      const keysToImport: string[] = [];
+      const auth = input.auth;
+      if (auth.kind === 'preset') {
+        const presetId = auth.presetId;
+        const preset = testerPresets.find((p) => p.id === presetId);
+        if (!preset) {
+          throw new Error('Saved preset no longer exists.');
+        }
+        const presetHost = extractHost(preset.baseUrl);
+        const targetHost = extractHost(validated.baseUrl);
+        if (presetHost && targetHost && presetHost !== targetHost) {
+          throw new Error(
+            'Preset credential host does not match the target custom pool base URL.',
+          );
+        }
+        const secret = testerPresetSecrets.get(preset.id);
+        if (secret) keysToImport.push(secret);
+      } else if (auth.kind === 'historyRun') {
+        const run = testerHistory.find((h) => h.id === auth.runId);
+        if (!run) {
+          throw new Error('History run no longer exists.');
+        }
+        const runHost = extractHost(run.baseUrl);
+        const targetHost = extractHost(validated.baseUrl);
+        if (runHost && targetHost && runHost !== targetHost) {
+          throw new Error(
+            'History run credential host does not match the target custom pool base URL.',
+          );
+        }
+        const secret = testerHistorySecrets.get(run.id);
+        if (secret) keysToImport.push(secret);
+      } else if (input.auth.kind === 'ephemeral') {
+        const trimmed = input.auth.apiKey.trim();
+        if (trimmed) keysToImport.push(trimmed);
+      }
+
+      for (const extra of input.extraApiKeys ?? []) {
+        const trimmed = extra.trim();
+        if (trimmed) keysToImport.push(trimmed);
+      }
+
+      const nowIso = new Date().toISOString();
+      const created: CustomPool = {
+        slug: validated.slug,
+        displayName: validated.displayName,
+        baseUrl: validated.baseUrl,
+        protocolPreset: input.pool.protocolPreset,
+        openaiAuthScheme: input.pool.openaiAuthScheme ?? null,
+        anthropicAuthScheme: input.pool.anthropicAuthScheme ?? null,
+        openaiPathPrefix: normalizeOptionalString(input.pool.openaiPathPrefix),
+        anthropicMessagesPath: normalizeOptionalString(
+          input.pool.anthropicMessagesPath,
+        ),
+        balanceMode: input.pool.balanceMode ?? 'none',
+        balancePath: normalizeOptionalString(input.pool.balancePath),
+        livenessMode: input.pool.livenessMode ?? 'trafficOnly',
+        livenessModel: validated.livenessModel,
+        keyPrefixHint: normalizeOptionalString(input.pool.keyPrefixHint),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      customPools = [...customPools, created];
+
+      const provider = customProviderId(created.slug);
+      const parsed = parseKeys(keysToImport.join('\n'), provider);
+      const label = (input.keyLabel ?? '').trim();
+      let importedKeys = 0;
+      for (const plaintext of parsed.valid) {
+        const id = uuid(rng);
+        secrets.set(id, plaintext);
+        const key: ApiKey = {
+          id,
+          provider,
+          label,
+          keyMasked: maskKey(plaintext),
+          status: 'active',
+          cooldownUntil: null,
+          consecutiveFailures: 0,
+          lastError: null,
+          lastUsedAt: null,
+          totalRequests: 0,
+          totalTokens: 0,
+          creditsTotal: null,
+          creditsUsed: null,
+          creditsRemaining: null,
+          creditsCurrency: null,
+          creditsByCurrency: {},
+          creditsCheckedAt: null,
+          creditsError: null,
+          creditsAttemptedAt: null,
+          claudeUsable: null,
+          claudeError: null,
+          claudeCheckedAt: null,
+          claudeModel: null,
+          modelProbes: [],
+          createdAt: nowIso,
+        };
+        keys = [...keys, key];
+        importedKeys += 1;
+      }
+
+      emit('pools:changed', sortedPools());
+      emit('server:status', status());
+      return { pool: { ...created }, importedKeys };
     },
 
     async settingsGet() {
@@ -2220,10 +2565,9 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       await lag();
       let filtered = logs;
       if (args.provider !== undefined) {
+        const targetProvider = args.provider;
         filtered = filtered.filter((l) =>
-          args.provider === 'deepSeek'
-            ? l.endpoint.startsWith('/deepseek/')
-            : l.endpoint.startsWith('/v1/'),
+          isEndpointForProvider(l.endpoint, targetProvider),
         );
       }
       if (args.endpoint !== undefined) {
@@ -2300,9 +2644,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         const t = new Date(l.ts).getTime();
         if (t < from || t > to) return false;
         if (args.provider !== undefined) {
-          return args.provider === 'deepSeek'
-            ? l.endpoint.startsWith('/deepseek/')
-            : l.endpoint.startsWith('/v1/');
+          return isEndpointForProvider(l.endpoint, args.provider);
         }
         return true;
       });
@@ -2815,13 +3157,29 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         historyId = `run-${Date.now()}-${nextTesterRunSeq}`;
         const authPresetId =
           input.auth.kind === 'preset' ? input.auth.presetId : null;
-        const keyMasked =
+        const authHistoryRunId =
+          input.auth.kind === 'historyRun' ? input.auth.runId : null;
+        const resolvedSecret =
           input.auth.kind === 'ephemeral'
-            ? maskApiKey(input.auth.apiKey)
+            ? input.auth.apiKey.trim() || null
+            : authPresetId !== null
+              ? (testerPresetSecrets.get(authPresetId) ?? null)
+              : authHistoryRunId !== null
+                ? (testerHistorySecrets.get(authHistoryRunId) ?? null)
+                : null;
+        if (resolvedSecret) {
+          testerHistorySecrets.set(historyId, resolvedSecret);
+        }
+        const keyMasked =
+          resolvedSecret !== null
+            ? maskApiKey(resolvedSecret)
             : authPresetId !== null
               ? (testerPresets.find((p) => p.id === authPresetId)?.keyMasked ??
                 null)
-              : null;
+              : authHistoryRunId !== null
+                ? (testerHistory.find((h) => h.id === authHistoryRunId)
+                    ?.keyMasked ?? null)
+                : null;
         const summary: ProbeRunSummary = {
           id: historyId,
           presetId: input.presetId,
@@ -2830,6 +3188,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           protocol: input.protocol,
           vendorHint: input.vendorHint,
           keyMasked,
+          hasKey: resolvedSecret !== null,
           modelsTotal: results.length,
           modelsPassed: results.filter((r) => r.status === 'passed').length,
           modelsFailed: results.filter((r) => r.status === 'failed').length,
@@ -2969,7 +3328,9 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         const secret =
           input.auth.kind === 'ephemeral'
             ? input.auth.apiKey
-            : (testerPresetSecrets.get(input.auth.presetId) ?? null);
+            : input.auth.kind === 'preset'
+              ? (testerPresetSecrets.get(input.auth.presetId) ?? null)
+              : (testerHistorySecrets.get(input.auth.runId) ?? null);
         if (secret) {
           textToCopy = input.reportTemplateWithKeyPlaceholder.replaceAll(
             API_KEY_PLACEHOLDER,
@@ -3013,10 +3374,49 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         testerPresetSecrets.delete(id);
         keyMasked = null;
         hasKey = false;
-      } else if (input.auth.kind === 'preset' && existing) {
-        // Keep existing stored secret untouched per CONTRACT.md §3.4.2 rule 3
-        keyMasked = existing.keyMasked;
-        hasKey = existing.hasKey;
+      } else if (input.auth.kind === 'preset') {
+        const srcPresetId = input.auth.presetId;
+        const srcPreset =
+          srcPresetId === existing?.id
+            ? existing
+            : testerPresets.find((p) => p.id === srcPresetId);
+        const srcSecret = testerPresetSecrets.get(srcPresetId);
+        if (srcSecret) {
+          testerPresetSecrets.set(id, srcSecret);
+          keyMasked = srcPreset?.keyMasked ?? maskApiKey(srcSecret);
+          hasKey = true;
+        } else if (existing && srcPresetId === existing.id) {
+          // Keep existing stored secret untouched per CONTRACT.md §3.4.2 rule 3
+          keyMasked = existing.keyMasked;
+          hasKey = existing.hasKey;
+        } else {
+          testerPresetSecrets.delete(id);
+          keyMasked = null;
+          hasKey = false;
+        }
+      } else if (input.auth.kind === 'historyRun') {
+        const srcRunId = input.auth.runId;
+        const run = testerHistory.find((h) => h.id === srcRunId);
+        if (!run) {
+          throw new Error('History run no longer exists.');
+        }
+        const runHost = extractHost(run.baseUrl);
+        const targetHost = extractHost(input.baseUrl);
+        if (runHost && targetHost && runHost !== targetHost) {
+          throw new Error(
+            'History run credential host does not match the target preset base URL.',
+          );
+        }
+        const secret = testerHistorySecrets.get(run.id);
+        if (secret) {
+          testerPresetSecrets.set(id, secret);
+          keyMasked = run.keyMasked ?? maskApiKey(secret);
+          hasKey = true;
+        } else {
+          testerPresetSecrets.delete(id);
+          keyMasked = null;
+          hasKey = false;
+        }
       }
 
       const saved: EndpointPresetSummary = {
@@ -3054,6 +3454,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     async testerHistoryDelete(input): Promise<{ ok: true }> {
       testerHistory = testerHistory.filter((h) => h.id !== input.id);
       testerHistoryDetails.delete(input.id);
+      testerHistorySecrets.delete(input.id);
       return { ok: true };
     },
 
@@ -3162,6 +3563,12 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       for (const id of [...testerHistoryDetails.keys()]) {
         if (!testerHistory.some((h) => h.id === id)) {
           testerHistoryDetails.delete(id);
+          testerHistorySecrets.delete(id);
+        }
+      }
+      for (const id of [...testerHistorySecrets.keys()]) {
+        if (!testerHistory.some((h) => h.id === id)) {
+          testerHistorySecrets.delete(id);
         }
       }
       return { deleted: before - testerHistory.length };

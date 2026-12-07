@@ -7,7 +7,7 @@ import {
   type MouseEvent,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
+import { Claude } from '@lobehub/icons';
 import {
   AlertCircle,
   AlertTriangle,
@@ -19,6 +19,8 @@ import {
   Copy,
   Loader2,
   Minus,
+  Pencil,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
@@ -29,6 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { PoolIcon } from '@/components/PoolIcon';
 import { RevealableKeyText } from '@/components/RevealableKeyText';
 import { Button } from '@/components/ui/button';
 import {
@@ -50,11 +53,15 @@ import { EmptyState } from '@/components/EmptyState';
 import { TableSkeleton } from '@/components/Skeleton';
 import { StatusBadge } from '@/components/StatusBadge';
 import { KeyDetailSheet } from '@/screens/KeyDetailSheet';
+import { CustomPoolDialog } from '@/screens/CustomPoolDialog';
 import {
   useCopyKey,
   useCopyKeys,
   useDeleteKeys,
+  useDeletePool,
   useKeys,
+  usePools,
+  useServerStatus,
   useSetKeyEnabled,
   useSettings,
 } from '@/hooks/useIpc';
@@ -83,7 +90,19 @@ import {
   shortModelLabel,
 } from '@/lib/openRouterModels';
 import { useTranslation } from '@/lib/i18n';
-import type { ApiKey } from '@/lib/ipc';
+import {
+  customPoolSlug,
+  customProviderId,
+  isCustomProvider,
+  type ApiKey,
+  type CustomPool,
+} from '@/lib/ipc';
+import {
+  buildProxyClientSnippet,
+  defaultClientForProvider,
+  findCustomPool,
+  getProviderDisplayName,
+} from '@/lib/providers';
 import type { KeyListView } from '@/lib/keyListView';
 import {
   useWorkbench,
@@ -242,8 +261,11 @@ export function KeysScreen() {
   const { t } = useTranslation();
   const wb = useWorkbench('inspectedKeyId', 'keysFilter', 'providerScope');
   const keysQuery = useKeys();
+  const poolsQuery = usePools();
+  const statusQuery = useServerStatus();
   const settings = useSettings();
   const deleteKeys = useDeleteKeys();
+  const deletePool = useDeletePool();
   const setKeyEnabled = useSetKeyEnabled();
   const copyKey = useCopyKey();
   const copyKeys = useCopyKeys();
@@ -251,6 +273,27 @@ export function KeysScreen() {
   const creditTask = useKeyCreditRefreshTask();
 
   const { keysFilter, setKeysFilter, providerScope } = wb;
+  const customPools = useMemo(() => poolsQuery.data ?? [], [poolsQuery.data]);
+  const existingPoolSlugs = useMemo(
+    () => customPools.map((p) => p.slug),
+    [customPools],
+  );
+  const activeCustomPool = useMemo(
+    () =>
+      providerScope === 'all'
+        ? null
+        : findCustomPool(providerScope, customPools),
+    [providerScope, customPools],
+  );
+  const port = statusQuery.data?.port ?? settings.data?.port ?? 3100;
+  const proxyApiKey = settings.data?.proxyApiKey ?? '';
+
+  const [poolDialogOpen, setPoolDialogOpen] = useState(false);
+  const [editingPool, setEditingPool] = useState<CustomPool | null>(null);
+  const [pendingDeletePool, setPendingDeletePool] = useState<CustomPool | null>(
+    null,
+  );
+  const [copiedPoolRoute, setCopiedPoolRoute] = useState(false);
   const { keysTableDensity } = useUiPreferences();
   const rowHeight =
     keysTableDensity === 'comfortable'
@@ -313,6 +356,56 @@ export function KeysScreen() {
     () => providerCreditsTotal(allKeys, 'deepSeek'),
     [allKeys],
   );
+  const activeCustomTotal = useMemo(
+    () =>
+      activeCustomPool
+        ? providerCreditsTotal(allKeys, customProviderId(activeCustomPool.slug))
+        : null,
+    [allKeys, activeCustomPool],
+  );
+
+  // Snap back to 'all' if the active custom pool was deleted externally.
+  useEffect(() => {
+    if (!poolsQuery.isSuccess || !isCustomProvider(providerScope)) return;
+    const slug = customPoolSlug(providerScope);
+    if (slug && !customPools.some((p) => p.slug === slug)) {
+      wb.setProviderScope('all');
+    }
+  }, [poolsQuery.isSuccess, customPools, providerScope, wb]);
+
+  const executePendingDeletePool = () => {
+    if (!pendingDeletePool) return;
+    const doomed = pendingDeletePool;
+    deletePool.mutate(doomed.slug, {
+      onSuccess: (res) => {
+        toast.success(
+          t('pools.toast.deleted', {
+            name: doomed.displayName,
+            count: res.deletedKeys,
+          }),
+        );
+        if (providerScope === customProviderId(doomed.slug)) {
+          wb.setProviderScope('all');
+        }
+        setPendingDeletePool(null);
+      },
+      onError: (err) => toast.error(err.message),
+    });
+  };
+
+  const handleCopyPoolSnippet = async (pool: CustomPool) => {
+    const provider = customProviderId(pool.slug);
+    const client = defaultClientForProvider(provider, customPools);
+    const snippet = buildProxyClientSnippet(provider, client, port, proxyApiKey);
+    try {
+      await navigator.clipboard?.writeText(snippet);
+      setCopiedPoolRoute(true);
+      toast.success(t('pools.toast.snippetCopied'));
+      window.setTimeout(() => setCopiedPoolRoute(false), 1500);
+    } catch {
+      toast.error(t('dashboard.copyFailed'));
+    }
+  };
 
   const unauthorizedIds = useMemo(
     () => providerKeys.filter(isUnauthorizedCreditsKey).map((k) => k.id),
@@ -706,7 +799,8 @@ export function KeysScreen() {
     [allKeys, wb.inspectedKeyId],
   );
 
-  const showClaudeCol = providerScope !== 'deepSeek';
+  const showClaudeCol =
+    providerScope === 'all' || providerScope === 'openRouter';
   const gridColsClass = showClaudeCol
     ? 'grid-cols-[26px_minmax(210px,1.9fr)_minmax(96px,0.95fr)_minmax(86px,0.8fr)_minmax(76px,0.75fr)_minmax(68px,0.65fr)_minmax(78px,0.75fr)_134px]'
     : 'grid-cols-[26px_minmax(220px,2.1fr)_minmax(96px,0.95fr)_minmax(92px,0.85fr)_minmax(72px,0.7fr)_minmax(82px,0.8fr)_108px]';
@@ -809,6 +903,176 @@ export function KeysScreen() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden px-4 pb-3 pt-1">
       <div className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
+        {/* Dynamic Provider Pool Tab Bar */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/45 bg-foreground/[0.02] px-4 py-2">
+          <div
+            role="tablist"
+            aria-label={t('app.keyPoolsAria')}
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+          >
+            {(
+              [
+                {
+                  id: 'all' as const,
+                  label: t('workbench.scope.all'),
+                  count: allKeys.length,
+                },
+                {
+                  id: 'openRouter' as const,
+                  label: t('providers.openRouter'),
+                  count: allKeys.filter((k) => k.provider === 'openRouter')
+                    .length,
+                },
+                {
+                  id: 'deepSeek' as const,
+                  label: t('providers.deepSeek'),
+                  count: allKeys.filter((k) => k.provider === 'deepSeek').length,
+                },
+              ] as const
+            ).map((tab) => {
+              const active = providerScope === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => wb.setProviderScope(tab.id)}
+                  className={cn(
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all',
+                    active
+                      ? 'border-primary/40 bg-primary/12 text-foreground shadow-sm'
+                      : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
+                  )}
+                >
+                  {tab.id !== 'all' && <PoolIcon provider={tab.id} size={13} />}
+                  <span>{tab.label}</span>
+                  <span
+                    className={cn(
+                      'tabular text-[10.5px]',
+                      active ? 'text-primary' : 'text-muted-foreground/80',
+                    )}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+
+            {customPools.map((pool) => {
+              const pid = customProviderId(pool.slug);
+              const active = providerScope === pid;
+              const count = allKeys.filter((k) => k.provider === pid).length;
+              return (
+                <button
+                  key={pool.slug}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => wb.setProviderScope(pid)}
+                  className={cn(
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all',
+                    active
+                      ? 'border-primary/40 bg-primary/12 text-foreground shadow-sm'
+                      : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
+                  )}
+                >
+                  <PoolIcon provider={pid} pool={pool} size={13} />
+                  <span className="max-w-[10rem] truncate">
+                    {pool.displayName}
+                  </span>
+                  <span
+                    className={cn(
+                      'tabular text-[10.5px]',
+                      active ? 'text-primary' : 'text-muted-foreground/80',
+                    )}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1 rounded-full px-2.5 text-[11.5px]"
+            onClick={() => {
+              setEditingPool(null);
+              setPoolDialogOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            <span>{t('pools.newButton')}</span>
+          </Button>
+        </div>
+
+        {/* Active Custom Pool Summary & Management Bar */}
+        {activeCustomPool && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-primary/[0.035] px-4 py-2 text-[11.5px]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                <PoolIcon pool={activeCustomPool} size={14} />
+                <span>{activeCustomPool.displayName}</span>
+              </span>
+              <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+                {t(`pools.protocol.${activeCustomPool.protocolPreset}.title`)}
+              </span>
+              <code className="code-chip text-[11px]">
+                /p/{activeCustomPool.slug}/v1
+              </code>
+              <span
+                className="max-w-[18rem] truncate font-mono text-[11px] text-muted-foreground"
+                title={activeCustomPool.baseUrl}
+              >
+                → {activeCustomPool.baseUrl}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
+                onClick={() => void handleCopyPoolSnippet(activeCustomPool)}
+              >
+                {copiedPoolRoute ? (
+                  <Check className="h-3 w-3 text-status-active" aria-hidden />
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden />
+                )}
+                <span>{t('pools.copyEnv')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 rounded-full px-2.5 text-[11px]"
+                onClick={() => {
+                  setEditingPool(activeCustomPool);
+                  setPoolDialogOpen(true);
+                }}
+              >
+                <Pencil className="h-3 w-3" aria-hidden />
+                <span>{t('pools.editButton')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 rounded-full px-2.5 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setPendingDeletePool(activeCustomPool)}
+              >
+                <Trash2 className="h-3 w-3" aria-hidden />
+                <span>{t('pools.deleteButton')}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Tier 1 Toolbar: Search + Provider Balance Summary + Primary Batch Actions */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/40 bg-foreground/[0.015] px-4 py-2.5">
           <div className="relative min-w-[13rem] max-w-[20rem] flex-1">
@@ -848,15 +1112,23 @@ export function KeysScreen() {
             {(providerScope === 'all' || providerScope === 'openRouter') &&
               openRouterTotal.amount !== null && (
                 <span className="glass-pill tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-semibold text-foreground">
-                  <OpenRouter size={13} />
+                  <PoolIcon provider="openRouter" size={13} />
                   <span>{formatProviderCreditsTotal(openRouterTotal)}</span>
                 </span>
               )}
             {(providerScope === 'all' || providerScope === 'deepSeek') &&
               deepSeekTotal.amount !== null && (
                 <span className="glass-pill tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-semibold text-foreground">
-                  <DeepSeek.Color size={13} />
+                  <PoolIcon provider="deepSeek" size={13} />
                   <span>{formatProviderCreditsTotal(deepSeekTotal)}</span>
+                </span>
+              )}
+            {activeCustomPool &&
+              activeCustomTotal !== null &&
+              activeCustomTotal.amount !== null && (
+                <span className="glass-pill tabular inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-semibold text-foreground">
+                  <PoolIcon pool={activeCustomPool} size={13} />
+                  <span>{formatProviderCreditsTotal(activeCustomTotal)}</span>
                 </span>
               )}
           </div>
@@ -1434,11 +1706,11 @@ export function KeysScreen() {
                             {/* Key + Provider Badge + Label + Error Indicator */}
                             <div className="flex min-w-0 items-center gap-2">
                               <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] border border-border/50 bg-background/70 shadow-soft dark:bg-white/[0.05]">
-                                {key.provider === 'openRouter' ? (
-                                  <OpenRouter size={13} />
-                                ) : (
-                                  <DeepSeek.Color size={13} />
-                                )}
+                                <PoolIcon
+                                  provider={key.provider}
+                                  pools={customPools}
+                                  size={14}
+                                />
                               </span>
                               <RevealableKeyText keyId={key.id}>
                                 <div className="flex items-center gap-1.5">
@@ -1473,7 +1745,11 @@ export function KeysScreen() {
                                   </div>
                                 ) : providerScope === 'all' ? (
                                   <div className="mt-[1px] truncate text-[10.5px] leading-tight text-muted-foreground/75">
-                                    {t(`providers.${key.provider}`)}
+                                    {getProviderDisplayName(
+                                      key.provider,
+                                      customPools,
+                                      t,
+                                    )}
                                   </div>
                                 ) : null}
                               </RevealableKeyText>
@@ -1537,7 +1813,7 @@ export function KeysScreen() {
                             {/* Model Capability Pill (OpenRouter) */}
                             {showClaudeCol && (
                               <div className="flex items-center gap-1">
-                                {key.provider === 'deepSeek' ? (
+                                {key.provider !== 'openRouter' ? (
                                   <span className="text-[11px] text-muted-foreground/45">
                                     —
                                   </span>
@@ -1668,7 +1944,8 @@ export function KeysScreen() {
                                   )}
                                 />
                               </Button>
-                              {key.provider === 'openRouter' && (
+                              {(key.provider === 'openRouter' ||
+                                isCustomProvider(key.provider)) && (
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -1953,7 +2230,7 @@ export function KeysScreen() {
         }}
       />
 
-      {/* Destructive Delete Confirmation Dialog */}
+      {/* Destructive Delete Confirmation Dialog (Keys) */}
       <ConfirmDialog
         open={pendingDelete !== null}
         onOpenChange={(open) => {
@@ -1966,6 +2243,44 @@ export function KeysScreen() {
         destructive
         pending={deleteKeys.isPending}
         onConfirm={executePendingDelete}
+      />
+
+      {/* Destructive Delete Confirmation Dialog (Custom Pool) */}
+      <ConfirmDialog
+        open={pendingDeletePool !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeletePool(null);
+        }}
+        title={t('pools.confirmDelete.title', {
+          name: pendingDeletePool?.displayName ?? '',
+        })}
+        description={t('pools.confirmDelete.desc', {
+          name: pendingDeletePool?.displayName ?? '',
+          count: pendingDeletePool
+            ? allKeys.filter(
+                (k) => k.provider === customProviderId(pendingDeletePool.slug),
+              ).length
+            : 0,
+        })}
+        confirmLabel={t('pools.confirmDelete.confirm')}
+        cancelLabel={t('workbench.confirm.cancel')}
+        destructive
+        pending={deletePool.isPending}
+        onConfirm={executePendingDeletePool}
+      />
+
+      {/* Create / Edit Custom Pool Dialog */}
+      <CustomPoolDialog
+        open={poolDialogOpen}
+        onOpenChange={(open) => {
+          setPoolDialogOpen(open);
+          if (!open) setEditingPool(null);
+        }}
+        editingPool={editingPool}
+        existingSlugs={existingPoolSlugs}
+        onSaved={(pool) => {
+          wb.setProviderScope(customProviderId(pool.slug));
+        }}
       />
     </div>
   );

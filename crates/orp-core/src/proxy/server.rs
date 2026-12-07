@@ -20,13 +20,13 @@ use crate::keypool::{
     build_probe_http_client, run_log_retention_forever, InMemoryKeyPool, NoopTaskProgressObserver,
     Prober, TaskProgressObserver,
 };
-use crate::provider::{all_routes, RouteMethod};
+use crate::provider::{all_routes, CustomPoolRegistry, RouteMethod, CUSTOM_POOL_ROUTE_PATTERNS};
 use crate::proxy::keysource::{EnvKeySource, KeySource, SelectionQuery};
 use crate::proxy::observer::{KeyObserver, RequestObserver, TracingKeyObserver, TracingObserver};
 use crate::proxy::{retry, routing};
 use crate::stats::{AsyncLogHandle, AsyncLogObserver};
 use crate::store::{DbKeySource, SqliteObserver, Store};
-use crate::types::KeyProvider;
+use crate::types::{CustomPoolHealth, KeyProvider};
 use crate::{Config, Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,6 +36,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ArcSwap<Config>>,
+    pub custom_pools: Arc<ArcSwap<CustomPoolRegistry>>,
     pub started_at: Instant,
     pub keys: Arc<dyn KeySource>,
     pub observer: Arc<dyn RequestObserver>,
@@ -48,10 +49,13 @@ impl AppState {
     }
 
     pub fn with_store(config: Config, store: Store) -> Result<Self> {
-        Self::build(
-            config,
+        let registry = CustomPoolRegistry::load_from_store(&store)?;
+        Self::build_live_with_pools(
+            Arc::new(ArcSwap::from_pointee(config)),
+            Arc::new(ArcSwap::from_pointee(registry)),
             Arc::new(DbKeySource::new(store.clone())),
             Arc::new(SqliteObserver::new(store)),
+            build_http_client()?,
         )
     }
 
@@ -78,8 +82,25 @@ impl AppState {
         observer: Arc<dyn RequestObserver>,
         http: reqwest::Client,
     ) -> Result<Self> {
+        Self::build_live_with_pools(
+            config,
+            Arc::new(ArcSwap::from_pointee(CustomPoolRegistry::new())),
+            keys,
+            observer,
+            http,
+        )
+    }
+
+    pub fn build_live_with_pools(
+        config: Arc<ArcSwap<Config>>,
+        custom_pools: Arc<ArcSwap<CustomPoolRegistry>>,
+        keys: Arc<dyn KeySource>,
+        observer: Arc<dyn RequestObserver>,
+        http: reqwest::Client,
+    ) -> Result<Self> {
         Ok(Self {
             config,
+            custom_pools,
             started_at: Instant::now(),
             keys,
             observer,
@@ -108,6 +129,13 @@ pub fn router(state: AppState) -> Router {
         };
         r = r.route(route.client_path, handler);
     }
+    for (pattern, method) in CUSTOM_POOL_ROUTE_PATTERNS {
+        let handler = match method {
+            RouteMethod::Get => get(proxy),
+            RouteMethod::Post => post(proxy),
+        };
+        r = r.route(pattern, handler);
+    }
     r.fallback(unknown_path)
         .method_not_allowed_fallback(wrong_method)
         .with_state(state)
@@ -127,21 +155,36 @@ async fn proxy(State(state): State<AppState>, req: Request) -> Response {
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
     let cfg = state.config.load();
+    let pools = state.custom_pools.load();
     let has_openrouter_key = state
         .keys
         .has_usable_key(SelectionQuery::provider(KeyProvider::OpenRouter));
     let has_deepseek_key = state
         .keys
         .has_usable_key(SelectionQuery::provider(KeyProvider::DeepSeek));
+    let custom_pools: Vec<CustomPoolHealth> = pools
+        .iter()
+        .map(|pool| CustomPoolHealth {
+            slug: pool.slug.clone(),
+            display_name: pool.display_name.clone(),
+            base_url: pool.base_url.clone(),
+            protocol_preset: pool.protocol_preset,
+            has_key: state
+                .keys
+                .has_usable_key(SelectionQuery::provider(pool.provider())),
+        })
+        .collect();
+    let has_custom_key = custom_pools.iter().any(|p| p.has_key);
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "uptimeSecs": state.started_at.elapsed().as_secs(),
         "upstreamBase": cfg.upstream_base,
         "deepseekUpstreamBase": cfg.deepseek_upstream_base,
-        "hasKey": has_openrouter_key || has_deepseek_key,
+        "hasKey": has_openrouter_key || has_deepseek_key || has_custom_key,
         "hasOpenRouterKey": has_openrouter_key,
         "hasDeepSeekKey": has_deepseek_key,
+        "customPools": custom_pools,
     }))
 }
 
@@ -178,11 +221,12 @@ impl ServerHandle {
     }
 }
 
-/// Start the proxy with shared live config, in-memory key pool, HTTP clients,
-/// and structured observers.
+/// Start the proxy with shared live config, live custom pools registry,
+/// in-memory key pool, HTTP clients, and structured observers.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_live(
     config: Arc<ArcSwap<Config>>,
+    custom_pools: Arc<ArcSwap<CustomPoolRegistry>>,
     store: Store,
     pool: Arc<InMemoryKeyPool>,
     proxy_http: reqwest::Client,
@@ -193,11 +237,17 @@ pub async fn spawn_live(
 ) -> anyhow::Result<ServerHandle> {
     let bind_port = config.load().port;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port));
-    let openrouter_keys = pool.count_for(KeyProvider::OpenRouter);
-    let deepseek_keys = pool.count_for(KeyProvider::DeepSeek);
+    let openrouter_keys = pool.count_for(&KeyProvider::OpenRouter);
+    let deepseek_keys = pool.count_for(&KeyProvider::DeepSeek);
 
     let (async_observer, log_handle) = AsyncLogObserver::spawn(observer);
-    let state = AppState::build_live(config.clone(), pool.clone(), async_observer, proxy_http)?;
+    let state = AppState::build_live_with_pools(
+        config.clone(),
+        custom_pools.clone(),
+        pool.clone(),
+        async_observer,
+        proxy_http,
+    )?;
 
     if !state
         .keys
@@ -226,6 +276,7 @@ pub async fn spawn_live(
         Some(pool),
         probe_http,
         config,
+        custom_pools,
         key_observer,
         progress_observer,
     );
@@ -264,11 +315,15 @@ pub async fn spawn(
     key_observer: Arc<dyn KeyObserver>,
 ) -> anyhow::Result<ServerHandle> {
     let shared_cfg = Arc::new(ArcSwap::from_pointee(config));
+    let custom_pools = Arc::new(ArcSwap::from_pointee(CustomPoolRegistry::load_from_store(
+        &store,
+    )?));
     let pool = Arc::new(InMemoryKeyPool::load(store.clone(), key_observer.clone())?);
     let proxy_http = build_http_client()?;
     let probe_http = build_probe_http_client()?;
     spawn_live(
         shared_cfg,
+        custom_pools,
         store,
         pool,
         proxy_http,

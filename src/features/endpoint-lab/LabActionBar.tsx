@@ -8,6 +8,7 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  Server,
   ShieldCheck,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -47,6 +48,7 @@ interface LabActionBarProps {
   importableProvider: KeyProvider | null;
   importingToPool: boolean;
   onImportToKeypool: (provider: KeyProvider) => void;
+  onPromoteToPool?: () => void;
 }
 
 export function LabActionBar({
@@ -67,6 +69,7 @@ export function LabActionBar({
   importableProvider,
   importingToPool,
   onImportToKeypool,
+  onPromoteToPool,
 }: LabActionBarProps) {
   const { t } = useTranslation();
   const [presetFormOpen, setPresetFormOpen] = useState(false);
@@ -293,6 +296,20 @@ export function LabActionBar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {/* Promote tested endpoint or preset to a dynamic Custom Pool */}
+        {onPromoteToPool && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onPromoteToPool}
+            className="h-8 gap-1.5 rounded-full border-primary/35 bg-primary/[0.06] px-3 text-[12px] text-primary hover:bg-primary/12"
+          >
+            <Server className="h-3.5 w-3.5" aria-hidden />
+            <span>{t('lab.actionBar.promoteToPool')}</span>
+          </Button>
+        )}
 
         {/* Import to Keypool (when OpenRouter / DeepSeek detected) */}
         {importableProvider && (

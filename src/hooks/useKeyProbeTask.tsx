@@ -76,6 +76,10 @@ export function probeCompletionChanged(before: ApiKey, after: ApiKey): boolean {
     );
   }
   return (
+    before.status !== after.status ||
+    before.cooldownUntil !== after.cooldownUntil ||
+    before.consecutiveFailures !== after.consecutiveFailures ||
+    before.lastError !== after.lastError ||
     before.creditsRemaining !== after.creditsRemaining ||
     before.creditsCurrency !== after.creditsCurrency ||
     before.creditsCheckedAt !== after.creditsCheckedAt ||

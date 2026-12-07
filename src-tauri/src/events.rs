@@ -18,6 +18,7 @@ pub const EV_KEYS_TASK_PROGRESS: &str = "keys:task-progress";
 pub const EV_REQUEST_STARTED: &str = "request:started";
 pub const EV_REQUEST_DONE: &str = "request:done";
 pub const EV_SETTINGS_UPDATED: &str = "settings:updated";
+pub const EV_POOLS_CHANGED: &str = "pools:changed";
 pub const EV_UI_NAVIGATE: &str = "ui:navigate";
 pub const EV_UI_CHECK_UPDATES: &str = "ui:check-updates";
 pub const EVENT_TESTER_PROBE_PROGRESS: &str = "tester:probe-progress";

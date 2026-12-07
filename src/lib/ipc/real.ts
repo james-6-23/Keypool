@@ -13,6 +13,9 @@ import type {
   BulkImportResult,
   CatalogModel,
   ChatStreamEvent,
+  CreateCustomPoolInput,
+  CustomPool,
+  DeleteCustomPoolResult,
   DetectedEndpoint,
   EndpointPresetSummary,
   IpcApi,
@@ -32,6 +35,8 @@ import type {
   OpenRouterModel,
   ParsedEndpointInput,
   ProbeRunSummary,
+  PromotePresetToPoolInput,
+  PromotePresetToPoolResult,
   ServerStatus,
   Settings,
   TesterCancelProbeArgs,
@@ -57,6 +62,7 @@ import type {
   TesterProbeModelsArgs,
   TesterProbeModelsResult,
   UnlistenFn,
+  UpdateCustomPoolInput,
   UsageSummary,
   UsageSummaryArgs,
   WindowOpenMainArgs,
@@ -83,6 +89,16 @@ export function createRealIpc(): IpcApi {
     keysRefreshCredits: (args: KeysRefreshCreditsArgs) =>
       invoke<ApiKey[]>('keys_refresh_credits', args),
     keysProbe: (args: KeysProbeArgs) => invoke<ApiKey[]>('keys_probe', args),
+
+    poolsList: () => invoke<CustomPool[]>('pools_list'),
+    poolsCreate: (input: CreateCustomPoolInput) =>
+      invoke<CustomPool>('pools_create', { input }),
+    poolsUpdate: (input: UpdateCustomPoolInput) =>
+      invoke<CustomPool>('pools_update', { input }),
+    poolsDelete: (args: { slug: string }) =>
+      invoke<DeleteCustomPoolResult>('pools_delete', args),
+    poolsPromoteFromPreset: (input: PromotePresetToPoolInput) =>
+      invoke<PromotePresetToPoolResult>('pools_promote_from_preset', { input }),
 
     settingsGet: () => invoke<Settings>('settings_get'),
     modelsList: () => invoke<OpenRouterModel[]>('models_list'),

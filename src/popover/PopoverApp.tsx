@@ -5,6 +5,7 @@ import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import {
   useKeys,
   useLogs,
+  usePools,
   useServerStatus,
   useServerToggle,
   useSettings,
@@ -50,6 +51,8 @@ function PopoverContent() {
   const status = useServerStatus();
   const serverToggle = useServerToggle();
   const keysQuery = useKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
   const settings = useSettings();
   const probeTask = useKeyProbeTask();
   const creditTask = useKeyCreditRefreshTask();
@@ -194,6 +197,7 @@ function PopoverContent() {
 
         <PopoverPoolCards
           keys={keys}
+          customPools={customPools}
           claudeProbeModel={claudeProbeModel}
           onOpenPool={(provider) => openMain('keys', provider)}
         />
@@ -210,6 +214,7 @@ function PopoverContent() {
       <PopoverQuickActions
         port={port}
         proxyApiKey={proxyApiKey}
+        customPools={customPools}
         keyCount={keys.length}
         probeBusy={probeTask.isBusy}
         probeProgress={probeTask.progress}

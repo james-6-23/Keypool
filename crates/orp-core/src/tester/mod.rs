@@ -184,6 +184,7 @@ impl FromStr for ProtocolKind {
 pub enum EndpointAuth {
     Ephemeral { api_key: String },
     Preset { preset_id: String },
+    HistoryRun { run_id: String },
     None,
 }
 
@@ -198,17 +199,26 @@ impl fmt::Debug for EndpointAuth {
                 .debug_struct("Preset")
                 .field("preset_id", preset_id)
                 .finish(),
+            Self::HistoryRun { run_id } => f
+                .debug_struct("HistoryRun")
+                .field("run_id", run_id)
+                .finish(),
             Self::None => f.write_str("None"),
         }
     }
 }
 
 impl EndpointAuth {
-    /// Resolve auth into an optional [`SecretString`] using a preset lookup
-    /// callback (typically [`crate::store::Store::get_endpoint_preset_secret`]).
-    pub fn resolve<F>(&self, preset_lookup: F) -> crate::Result<Option<SecretString>>
+    /// Resolve auth into an optional [`SecretString`] using preset and
+    /// history-run lookup callbacks.
+    pub fn resolve<FP, FH>(
+        &self,
+        preset_lookup: FP,
+        history_run_lookup: FH,
+    ) -> crate::Result<Option<SecretString>>
     where
-        F: FnOnce(&str) -> crate::Result<Option<SecretString>>,
+        FP: FnOnce(&str) -> crate::Result<Option<SecretString>>,
+        FH: FnOnce(&str) -> crate::Result<Option<SecretString>>,
     {
         match self {
             Self::Ephemeral { api_key } => {
@@ -220,6 +230,7 @@ impl EndpointAuth {
                 }
             }
             Self::Preset { preset_id } => preset_lookup(preset_id),
+            Self::HistoryRun { run_id } => history_run_lookup(run_id),
             Self::None => Ok(None),
         }
     }
@@ -427,11 +438,11 @@ pub struct EndpointPresetSummary {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Historical probe run summary; never persists or returns plaintext `api_key`.
+/// Historical probe run summary; never returns plaintext `api_key` over IPC.
 ///
-/// Fields after `created_at` were added in migration v11 (detailed history).
-/// Rows written before v11 report them as `None` / `false` / empty and have
-/// `has_details == false`: only the compact `summary_json` survives for them.
+/// Fields after `created_at` were added in migration v11 (detailed history),
+/// and `has_key` was added in migration v14 so history runs can be re-tested
+/// without re-pasting the API key while keeping plaintext isolated in Rust.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRunSummary {
@@ -442,6 +453,10 @@ pub struct ProbeRunSummary {
     pub protocol: ProtocolKind,
     pub vendor_hint: Option<String>,
     pub key_masked: Option<String>,
+    /// Whether this run has a stored API key in Rust SQLite that can be reused
+    /// via `EndpointAuth::HistoryRun` (never exposed as plaintext over IPC).
+    #[serde(default)]
+    pub has_key: bool,
     pub models_total: usize,
     pub models_passed: usize,
     pub models_failed: usize,

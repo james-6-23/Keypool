@@ -10,8 +10,9 @@ use chrono::{DateTime, Utc};
 use orp_core::keypool::{list_openrouter_models, Prober};
 use orp_core::store::LogQuery;
 use orp_core::types::{
-    ApiKey, BulkImportResult, ErrorKindFilter, KeyProvider, OpenRouterModel, RequestLog,
-    ServerStatus, UsageSummary,
+    ApiKey, BulkImportResult, CreateCustomPoolInput, CustomPool, DeleteCustomPoolResult,
+    ErrorKindFilter, KeyProvider, OpenRouterModel, PromotePresetToPoolInput,
+    PromotePresetToPoolResult, RequestLog, ServerStatus, UpdateCustomPoolInput, UsageSummary,
 };
 use orp_core::{Config, Language};
 use serde::Serialize;
@@ -19,7 +20,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::events::{
     EmitKeyObserver, EmitObserver, EmitTaskProgressObserver, KeysDeletedPayload, UiNavigatePayload,
-    EV_KEYS_DELETED, EV_KEY_UPDATED, EV_SERVER_STATUS, EV_SETTINGS_UPDATED, EV_UI_NAVIGATE,
+    EV_KEYS_DELETED, EV_KEY_UPDATED, EV_POOLS_CHANGED, EV_SERVER_STATUS, EV_SETTINGS_UPDATED,
+    EV_UI_NAVIGATE,
 };
 use crate::state::{Running, Shared};
 
@@ -44,6 +46,7 @@ fn build_prober(app: &AppHandle, shared: &Arc<Shared>) -> Prober {
         Some(shared.pool.clone()),
         shared.probe_http.clone(),
         shared.config.clone(),
+        shared.custom_pools.clone(),
         EmitKeyObserver::new(app.clone()),
         EmitTaskProgressObserver::new(app.clone()),
     )
@@ -94,6 +97,7 @@ async fn start_locked(
 ) -> Result<(), String> {
     let handle = orp_core::proxy::spawn_live(
         shared.config.clone(),
+        shared.custom_pools.clone(),
         shared.store.clone(),
         shared.pool.clone(),
         shared.proxy_http.clone(),
@@ -321,6 +325,122 @@ pub async fn keys_probe(
         .map_err(|e| ui(&shared, e))?;
     emit_status(&app, &shared);
     Ok(updated)
+}
+
+// ── custom pools ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn pools_list(shared: State<'_, Arc<Shared>>) -> Result<Vec<CustomPool>, String> {
+    let s = shared.inner().clone();
+    run_blocking(&s, {
+        let s = s.clone();
+        move || s.store.custom_pools_list().map_err(|e| ui(&s, e))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn pools_create(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    input: CreateCustomPoolInput,
+) -> Result<CustomPool, String> {
+    let s = shared.inner().clone();
+    let _write_guard = s.pools_lock.lock().await;
+    let (pool, all_pools) = run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let pool = s.store.custom_pools_create(input).map_err(|e| ui(&s, e))?;
+            let all_pools = s.reload_custom_pools().map_err(|e| ui(&s, e))?;
+            Ok((pool, all_pools))
+        }
+    })
+    .await?;
+    let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
+    Ok(pool)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn pools_update(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    input: UpdateCustomPoolInput,
+) -> Result<CustomPool, String> {
+    let s = shared.inner().clone();
+    let _write_guard = s.pools_lock.lock().await;
+    let (pool, all_pools) = run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let pool = s.store.custom_pools_update(input).map_err(|e| ui(&s, e))?;
+            let all_pools = s.reload_custom_pools().map_err(|e| ui(&s, e))?;
+            Ok((pool, all_pools))
+        }
+    })
+    .await?;
+    let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
+    Ok(pool)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn pools_delete(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    slug: String,
+) -> Result<DeleteCustomPoolResult, String> {
+    let s = shared.inner().clone();
+    let _write_guard = s.pools_lock.lock().await;
+    let (result, all_pools) = run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let result = s
+                .store
+                .custom_pools_delete_cascade(&slug)
+                .map_err(|e| ui(&s, e))?;
+            // Publish the updated pool registry first so new requests immediately
+            // resolve as 404 notRouted rather than 503 noKeys while keys clear.
+            let all_pools = s.reload_custom_pools().map_err(|e| ui(&s, e))?;
+            s.pool
+                .remove_provider(&KeyProvider::Custom(result.slug.clone()));
+            Ok((result, all_pools))
+        }
+    })
+    .await?;
+    let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
+    emit_status(&app, &s);
+    Ok(result)
+}
+
+/// Promotes an Endpoint Lab preset or tested endpoint into a new custom pool.
+/// Saved preset secrets are resolved purely inside Rust with host-binding
+/// enforcement and never cross IPC.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn pools_promote_from_preset(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    input: PromotePresetToPoolInput,
+) -> Result<PromotePresetToPoolResult, String> {
+    let s = shared.inner().clone();
+    let _write_guard = s.pools_lock.lock().await;
+    let (result, all_pools) = run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            let result = s
+                .store
+                .custom_pools_promote_from_preset(input)
+                .map_err(|e| ui(&s, e))?;
+            // Hydrate newly promoted keys into the live in-memory pool before
+            // exposing the pool via ArcSwap so the very first routed request sees them.
+            if result.imported_keys > 0 {
+                s.pool.reload_from_store().map_err(|e| ui(&s, e))?;
+            }
+            let all_pools = s.reload_custom_pools().map_err(|e| ui(&s, e))?;
+            Ok((result, all_pools))
+        }
+    })
+    .await?;
+    let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
+    emit_status(&app, &s);
+    Ok(result)
 }
 
 // ── settings ────────────────────────────────────────────────────────────────

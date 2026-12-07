@@ -39,8 +39,12 @@ describe('Menu Bar Popover', () => {
     renderPopover();
 
     expect(await screen.findByText('127.0.0.1:3100')).toBeInTheDocument();
-    expect(await screen.findByText('OpenRouter')).toBeInTheDocument();
-    expect(await screen.findByText('DeepSeek')).toBeInTheDocument();
+    expect(
+      await screen.findByText('OpenRouter', { selector: 'span' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText('DeepSeek', { selector: 'span' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('24h Reqs')).toBeInTheDocument();
     expect(screen.getByText('Recent activity')).toBeInTheDocument();
   });
@@ -69,7 +73,9 @@ describe('Menu Bar Popover', () => {
     const openSpy = vi.spyOn(ipc, 'windowOpenMain');
     renderPopover();
 
-    const deepSeekCard = (await screen.findByText('DeepSeek')).closest('button');
+    const deepSeekCard = (
+      await screen.findByText('DeepSeek', { selector: 'span' })
+    ).closest('button');
     expect(deepSeekCard).not.toBeNull();
     await user.click(deepSeekCard!);
 
@@ -110,6 +116,67 @@ describe('Menu Bar Popover', () => {
         'export OPENAI_API_KEY="dummy"',
       ].join('\n'),
     );
+
+    expect(
+      buildClientEnvSnippet('custom:my-relay', 'openai', 3100, 'sk-kp-abc'),
+    ).toBe(
+      [
+        'export OPENAI_BASE_URL="http://127.0.0.1:3100/p/my-relay/v1"',
+        'export OPENAI_API_KEY="sk-kp-abc"',
+      ].join('\n'),
+    );
+
+    expect(
+      buildClientEnvSnippet('custom:my-relay', 'claude', 3100, 'sk-kp-abc'),
+    ).toBe(
+      [
+        'export ANTHROPIC_BASE_URL="http://127.0.0.1:3100/p/my-relay"',
+        'export ANTHROPIC_AUTH_TOKEN="sk-kp-abc"',
+        'export ANTHROPIC_API_KEY=""',
+      ].join('\n'),
+    );
+  });
+
+  it('renders custom pool cards with brand icons and navigates to the clicked custom pool', async () => {
+    const user = userEvent.setup();
+    await ipc.poolsCreate({
+      slug: 'new-api',
+      displayName: 'New API Relay',
+      baseUrl: 'https://relay.example.com',
+      protocolPreset: 'dualRelay',
+    });
+    await ipc.poolsCreate({
+      slug: 'anthropic',
+      displayName: 'Anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      protocolPreset: 'anthropicCompatible',
+    });
+    const openSpy = vi.spyOn(ipc, 'windowOpenMain');
+    renderPopover();
+
+    const customCard = (
+      await screen.findByText('New API Relay', { selector: 'span' })
+    ).closest('button');
+    expect(customCard).not.toBeNull();
+    expect(
+      customCard!.querySelector('[data-pool-icon="newapi"]'),
+    ).not.toBeNull();
+
+    const anthropicCard = (
+      await screen.findByText('Anthropic', { selector: 'span' })
+    ).closest('button');
+    expect(anthropicCard).not.toBeNull();
+    expect(
+      anthropicCard!.querySelector('[data-pool-icon="claude"]'),
+    ).not.toBeNull();
+    expect(anthropicCard!.querySelector('svg.lucide-server')).toBeNull();
+
+    await user.click(customCard!);
+
+    expect(openSpy).toHaveBeenCalledWith({
+      screen: 'keys',
+      provider: 'custom:new-api',
+    });
   });
 
   it('renders clipboard quick-test banner when clipboard contains an endpoint and opens Lab on click', async () => {

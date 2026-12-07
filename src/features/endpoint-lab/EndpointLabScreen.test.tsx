@@ -876,4 +876,141 @@ describe('EndpointLabScreen', () => {
       ),
     );
   });
+
+  it('promotes a saved preset to a custom pool via Rust IPC without exposing plaintext keys', async () => {
+    const user = userEvent.setup();
+    const promoteSpy = vi.spyOn(ipc, 'poolsPromoteFromPreset');
+
+    renderLab({ openHistoryOnMount: true });
+
+    await user.click(screen.getByTestId('open-history-rail'));
+    const promotePresetBtn = await screen.findByRole('button', {
+      name: /Promote to Pool/i,
+    });
+    await user.click(promotePresetBtn);
+
+    // Promote dialog opens pre-filled from preset and indicates secret stays in Rust
+    expect(
+      await screen.findByText(/Promote to Proxy Pool/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/plaintext never crosses IPC/i),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Upstream Base URL/i)).toHaveValue(
+      'https://jojocode.com',
+    );
+
+    await user.click(screen.getByRole('button', { name: /Promote & Import/i }));
+
+    await waitFor(() => expect(promoteSpy).toHaveBeenCalledTimes(1));
+    expect(promoteSpy.mock.calls[0]?.[0]).toMatchObject({
+      pool: expect.objectContaining({
+        baseUrl: 'https://jojocode.com',
+      }),
+      auth: { kind: 'preset', presetId: 'preset-newapi-demo' },
+    });
+
+    const pools = await ipc.poolsList();
+    expect(pools).toHaveLength(1);
+    expect(pools[0]?.baseUrl).toBe('https://jojocode.com');
+  });
+
+  it('re-opens a non-preset history run with its stored key via historyRun auth without asking to re-paste', async () => {
+    const user = userEvent.setup();
+    const detectSpy = vi.spyOn(ipc, 'testerDetectEndpoint');
+    const probeSpy = vi.spyOn(ipc, 'testerProbeModels');
+    const page = await ipc.testerHistoryQuery({});
+    const run = page.items.find((r) => r.id === 'run-seed-3')!;
+    expect(run.presetId).toBeNull();
+    expect(run.hasKey).toBe(true);
+
+    function LoadHistoryWithKey() {
+      const wb = useWorkbench();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            wb.setPendingLabAction({
+              kind: 'loadHistoryRun',
+              run,
+              models: ['claude-sonnet-4-5'],
+            })
+          }
+        >
+          Load non-preset run
+        </button>
+      );
+    }
+    renderLab({ extra: <LoadHistoryWithKey /> });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Load non-preset run' }),
+    );
+    await waitFor(() => expect(detectSpy).toHaveBeenCalledTimes(1));
+    expect(detectSpy.mock.calls[0]![0]).toMatchObject({
+      baseUrl: 'https://api.anthropic.com',
+      auth: { kind: 'historyRun', runId: 'run-seed-3' },
+      protocolHint: 'anthropicMessages',
+    });
+
+    // Shows the locked masked key badge + Override button (plaintext stays in Rust)
+    expect(await screen.findByText('sk-ant-…9012')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /^Override$/i }),
+    ).toBeInTheDocument();
+
+    // Probing passes historyRun auth and records a new run that also retains the key
+    await user.click(
+      await screen.findByRole('button', { name: /Test Selected \(1\)/i }),
+    );
+    await waitFor(() => expect(probeSpy).toHaveBeenCalledTimes(1));
+    expect(probeSpy.mock.calls[0]![0]).toMatchObject({
+      auth: { kind: 'historyRun', runId: 'run-seed-3' },
+      models: ['claude-sonnet-4-5'],
+    });
+    const out = await probeSpy.mock.results[0]!.value;
+    const detail = await ipc.testerHistoryGet({ id: out.historyId! });
+    expect(detail!.run.hasKey).toBe(true);
+  });
+
+  it('falls back to keyless detect when re-opening a legacy history run without a saved key', async () => {
+    const user = userEvent.setup();
+    const detectSpy = vi.spyOn(ipc, 'testerDetectEndpoint');
+    const page = await ipc.testerHistoryQuery({});
+    const seed = page.items.find((r) => r.id === 'run-seed-3')!;
+    const legacyRun = {
+      ...seed,
+      id: 'run-legacy-no-key',
+      host: 'legacy-tunnel.trycloudflare.com',
+      baseUrl: 'https://legacy-tunnel.trycloudflare.com/v1',
+      keyMasked: 'sk-f009...b6bb',
+      hasKey: false,
+    };
+
+    function LoadLegacyRun() {
+      const wb = useWorkbench();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            wb.setPendingLabAction({
+              kind: 'loadHistoryRun',
+              run: legacyRun,
+              models: ['qwen4-35b-a3b-uncensored'],
+            })
+          }
+        >
+          Load legacy run
+        </button>
+      );
+    }
+    renderLab({ extra: <LoadLegacyRun /> });
+
+    await user.click(screen.getByRole('button', { name: 'Load legacy run' }));
+    await waitFor(() => expect(detectSpy).toHaveBeenCalledTimes(1));
+    expect(detectSpy.mock.calls[0]![0]).toMatchObject({
+      baseUrl: 'https://legacy-tunnel.trycloudflare.com/v1',
+      auth: { kind: 'none' },
+    });
+  });
 });

@@ -1,8 +1,15 @@
-import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
+import { Claude } from '@lobehub/icons';
+import { PoolIcon } from '@/components/PoolIcon';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
+import type { CustomPool } from '@/lib/ipc';
+import { getProviderDisplayName } from '@/lib/providers';
 import { useTranslation } from '@/lib/i18n';
 
-export function ImportProgressIndicator() {
+export function ImportProgressIndicator({
+  pools = [],
+}: {
+  pools?: readonly CustomPool[];
+} = {}) {
   const { t } = useTranslation();
   const progress = useKeyImportProgress();
 
@@ -31,10 +38,8 @@ export function ImportProgressIndicator() {
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10">
           {isClaude ? (
             <Claude.Color size={19} aria-hidden />
-          ) : progress.provider === 'deepSeek' ? (
-            <DeepSeek.Color size={19} aria-hidden />
           ) : (
-            <OpenRouter size={19} aria-hidden />
+            <PoolIcon provider={progress.provider} pools={pools} size={19} />
           )}
         </span>
         <div className="min-w-0 flex-1">
@@ -42,7 +47,7 @@ export function ImportProgressIndicator() {
             <p className="truncate text-xs font-semibold text-foreground">
               {t('import.progress.title', {
                 count: progress.phaseTotal,
-                provider: t(`providers.${progress.provider}`),
+                provider: getProviderDisplayName(progress.provider, pools, t),
               })}
             </p>
             <span className="tabular text-2xs font-semibold text-primary">

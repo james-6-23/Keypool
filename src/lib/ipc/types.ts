@@ -8,7 +8,128 @@
  */
 
 export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
-export type KeyProvider = 'openRouter' | 'deepSeek';
+export type KeyProvider = 'openRouter' | 'deepSeek' | `custom:${string}`;
+
+export const CUSTOM_POOL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function isCustomProvider(
+  provider: string,
+): provider is `custom:${string}` {
+  return provider.startsWith('custom:') && provider.length > 'custom:'.length;
+}
+
+export function customPoolSlug(provider: KeyProvider): string | null {
+  return isCustomProvider(provider) ? provider.slice('custom:'.length) : null;
+}
+
+export function customProviderId(slug: string): `custom:${string}` {
+  return `custom:${slug}`;
+}
+
+export function providerRoutePrefix(provider: KeyProvider): string {
+  if (provider === 'openRouter') return '';
+  if (provider === 'deepSeek') return '/deepseek';
+  return `/p/${provider.slice('custom:'.length)}`;
+}
+
+export function isEndpointForProvider(
+  endpoint: string,
+  provider: KeyProvider,
+): boolean {
+  if (provider === 'openRouter') return endpoint.startsWith('/v1/');
+  if (provider === 'deepSeek') return endpoint.startsWith('/deepseek/');
+  const slug = customPoolSlug(provider);
+  return slug !== null && endpoint.startsWith(`/p/${slug}/v1/`);
+}
+
+export type CustomPoolProtocolPreset =
+  | 'openAiCompatible'
+  | 'anthropicCompatible'
+  | 'dualRelay';
+
+export type CustomPoolAuthScheme = 'bearer' | 'xApiKey';
+
+export type CustomPoolBalanceMode = 'none' | 'newApi';
+
+export type CustomPoolLivenessMode =
+  | 'trafficOnly'
+  | 'modelsEndpoint'
+  | 'oneTokenModel';
+
+export interface CustomPool {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme: CustomPoolAuthScheme | null;
+  anthropicAuthScheme: CustomPoolAuthScheme | null;
+  openaiPathPrefix: string | null;
+  anthropicMessagesPath: string | null;
+  balanceMode: CustomPoolBalanceMode;
+  balancePath: string | null;
+  livenessMode: CustomPoolLivenessMode;
+  livenessModel: string | null;
+  keyPrefixHint: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CreateCustomPoolInput = {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme?: CustomPoolAuthScheme | null;
+  anthropicAuthScheme?: CustomPoolAuthScheme | null;
+  openaiPathPrefix?: string | null;
+  anthropicMessagesPath?: string | null;
+  balanceMode?: CustomPoolBalanceMode;
+  balancePath?: string | null;
+  livenessMode?: CustomPoolLivenessMode;
+  livenessModel?: string | null;
+  keyPrefixHint?: string | null;
+};
+
+export type UpdateCustomPoolInput = {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme?: CustomPoolAuthScheme | null;
+  anthropicAuthScheme?: CustomPoolAuthScheme | null;
+  openaiPathPrefix?: string | null;
+  anthropicMessagesPath?: string | null;
+  balanceMode: CustomPoolBalanceMode;
+  balancePath?: string | null;
+  livenessMode: CustomPoolLivenessMode;
+  livenessModel?: string | null;
+  keyPrefixHint?: string | null;
+};
+
+export interface DeleteCustomPoolResult {
+  slug: string;
+  deletedKeys: number;
+}
+
+export type PromotePresetToPoolInput = {
+  pool: CreateCustomPoolInput;
+  auth: EndpointAuth;
+  extraApiKeys?: string[];
+  keyLabel?: string | null;
+};
+
+export interface PromotePresetToPoolResult {
+  pool: CustomPool;
+  importedKeys: number;
+}
+
+export interface CustomPoolHealth {
+  slug: string;
+  displayName: string;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  hasKey: boolean;
+}
 
 export interface KeyModelProbe {
   model: string;
@@ -161,7 +282,15 @@ export const ALLOWED_METHOD: Record<KnownEndpoint, string> = {
 
 /** The accepted verb for a path, or null if we do not serve that path. */
 export function allowedMethodFor(endpoint: string): string | null {
-  return isKnownEndpoint(endpoint) ? ALLOWED_METHOD[endpoint] : null;
+  if (isKnownEndpoint(endpoint)) return ALLOWED_METHOD[endpoint];
+  const customMatch = /^\/p\/([a-z0-9][a-z0-9-]{0,31})\/v1\/(.+)$/.exec(
+    endpoint,
+  );
+  if (customMatch?.[2]) {
+    const suffix = `/v1/${customMatch[2]}`;
+    if (isKnownEndpoint(suffix)) return ALLOWED_METHOD[suffix];
+  }
+  return null;
 }
 
 /** Who to blame for a failure. UI must branch on this, never on `error`. */
@@ -528,6 +657,7 @@ export type ProtocolKind =
 export type EndpointAuth =
   | { kind: 'ephemeral'; apiKey: string }
   | { kind: 'preset'; presetId: string }
+  | { kind: 'historyRun'; runId: string }
   | { kind: 'none' };
 
 export type ProbeProfile = 'identity' | 'ping' | 'deep' | 'custom';
@@ -663,7 +793,7 @@ export interface EndpointPresetSummary {
   updatedAt: string;
 }
 
-/** Persisted probe history summary; never persists or returns plaintext apiKey. */
+/** Persisted probe history summary; never returns plaintext apiKey over IPC. */
 export interface ProbeRunSummary {
   id: string;
   presetId: string | null;
@@ -672,6 +802,8 @@ export interface ProbeRunSummary {
   protocol: ProtocolKind;
   vendorHint: string | null;
   keyMasked: string | null;
+  /** Whether a stored API key exists in Rust SQLite for `EndpointAuth::historyRun`. */
+  hasKey: boolean;
   modelsTotal: number;
   modelsPassed: number;
   modelsFailed: number;
@@ -976,6 +1108,7 @@ export interface IpcEventMap {
   'request:started': RequestStarted;
   'request:done': RequestLog;
   'settings:updated': Settings;
+  'pools:changed': CustomPool[];
   'ui:navigate': UiNavigatePayload;
   'ui:check-updates': null;
   'tester:probe-progress': TesterProbeProgress;
@@ -1014,6 +1147,14 @@ export interface IpcApi {
   /** Refreshes provider balance snapshots without probing key health. */
   keysRefreshCredits(args: KeysRefreshCreditsArgs): Promise<ApiKey[]>;
   keysProbe(args: KeysProbeArgs): Promise<ApiKey[]>;
+
+  poolsList(): Promise<CustomPool[]>;
+  poolsCreate(input: CreateCustomPoolInput): Promise<CustomPool>;
+  poolsUpdate(input: UpdateCustomPoolInput): Promise<CustomPool>;
+  poolsDelete(args: { slug: string }): Promise<DeleteCustomPoolResult>;
+  poolsPromoteFromPreset(
+    input: PromotePresetToPoolInput,
+  ): Promise<PromotePresetToPoolResult>;
 
   settingsGet(): Promise<Settings>;
   modelsList(): Promise<OpenRouterModel[]>;

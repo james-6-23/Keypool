@@ -85,10 +85,11 @@ export interface OmniPasteBarProps {
   ) => void;
   onSubmitCustomUrlWithPendingKeys?: (url: string) => void;
 
-  /** When loaded from a saved preset, secret lives in Rust SQLite only. */
+  /** When loaded from a saved preset or history run, secret lives in Rust SQLite only. */
   presetId: string | null;
   presetLabel: string | null;
   presetKeyMasked: string | null;
+  hasStoredSecret?: boolean;
   onClearPresetKey: () => void;
 
   presets?: EndpointPresetSummary[];
@@ -173,6 +174,7 @@ export function OmniPasteBar({
   presetId,
   presetLabel,
   presetKeyMasked,
+  hasStoredSecret = false,
   onClearPresetKey,
   presets = [],
   onLoadPreset,
@@ -210,7 +212,7 @@ export function OmniPasteBar({
 
   const activeKey = apiKeys[activeKeyIndex] ?? '';
   const usingPresetSecret =
-    presetId !== null &&
+    (presetId !== null || hasStoredSecret) &&
     activeKey.trim().length === 0 &&
     presetKeyMasked !== null;
 

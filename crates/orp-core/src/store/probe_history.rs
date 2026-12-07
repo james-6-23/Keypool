@@ -1,9 +1,13 @@
-//! Endpoint Lab probe-run history (migrations v10 + v11).
+//! Endpoint Lab probe-run history (migrations v10 + v11 + v14).
 //!
 //! A run is one `probe_runs` row (where, how, when, totals) plus one
 //! `probe_run_models` row per tested model carrying the full
-//! [`ProbeModelResult`] as JSON. Neither table has a plaintext key column:
-//! only `key_masked` is ever written.
+//! [`ProbeModelResult`] as JSON. Since v14, `probe_runs` stores the run's
+//! `api_key` inside the local 0600 SQLite database (mirroring
+//! `endpoint_presets.api_key`) so runs can be re-tested without re-pasting.
+//! Plaintext keys are never returned over IPC: summaries only expose
+//! `key_masked` and `has_key`, and Rust resolves `EndpointAuth::HistoryRun`
+//! with strict host-binding enforcement.
 //!
 //! Retention: after every insert the oldest *unpinned* runs beyond
 //! [`MAX_UNPINNED_PROBE_RUNS`] are deleted (their model rows cascade).
@@ -23,7 +27,7 @@ use super::{decode_ts, encode_ts, Store};
 use crate::tester::{
     BalanceSnapshot, CapabilityKey, ProbeErrorCategory, ProbeHistoryOutcome, ProbeHistoryPage,
     ProbeHistoryQuery, ProbeHistoryStats, ProbeModelResult, ProbeModelStatus, ProbeProfile,
-    ProbeRunDetail, ProbeRunSummary, ProtocolKind,
+    ProbeRunDetail, ProbeRunSummary, ProtocolKind, SecretString,
 };
 use crate::{Error, Result};
 
@@ -40,6 +44,8 @@ pub struct InsertProbeRunInput {
     pub base_url: String,
     pub protocol: ProtocolKind,
     pub vendor_hint: Option<String>,
+    /// Stored in local 0600 SQLite (`probe_runs.api_key`); never returned over IPC.
+    pub api_key: Option<SecretString>,
     pub key_masked: Option<String>,
     pub models_total: usize,
     pub models_passed: usize,
@@ -72,6 +78,7 @@ impl InsertProbeRunInput {
             base_url: base_url.into(),
             protocol,
             vendor_hint: None,
+            api_key: None,
             key_masked: None,
             models_total: 0,
             models_passed: 0,
@@ -96,7 +103,8 @@ const RUN_COLUMNS: &str = "id, preset_id, host, base_url, protocol, vendor_hint,
     models_total, models_passed, models_failed, summary_json, created_at,
     profile, custom_prompt, language, concurrency, active_capabilities, raw_url_mode,
     started_at, duration_ms, cancelled, models_mismatch, pinned,
-    EXISTS (SELECT 1 FROM probe_run_models m WHERE m.run_id = probe_runs.id)";
+    EXISTS (SELECT 1 FROM probe_run_models m WHERE m.run_id = probe_runs.id),
+    (api_key IS NOT NULL AND TRIM(api_key) != '')";
 
 /// Serialise a unit enum to its serde wire string (`"identity"`, `"vision"`).
 fn wire_str<T: Serialize>(value: &T) -> Option<String> {
@@ -223,7 +231,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {RUN_COLUMNS}, balance_json FROM probe_runs WHERE id = ?1"),
                 params![id],
-                |r| Ok((row_to_probe_run(r)?, r.get::<_, Option<String>>(24)?)),
+                |r| Ok((row_to_probe_run(r)?, r.get::<_, Option<String>>(25)?)),
             )
             .optional()?;
         let Some((run, balance_json)) = found else {
@@ -268,17 +276,27 @@ impl Store {
             .as_ref()
             .and_then(|b| serde_json::to_string(b).ok());
 
+        let stored_api_key = input
+            .api_key
+            .as_ref()
+            .map(|s| s.expose().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let has_key = stored_api_key.is_some();
+        let effective_key_masked = input
+            .key_masked
+            .or_else(|| stored_api_key.as_deref().map(crate::tester::mask_api_key));
+
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO probe_runs (
-                id, preset_id, host, base_url, protocol, vendor_hint, key_masked,
+                id, preset_id, host, base_url, protocol, vendor_hint, api_key, key_masked,
                 models_total, models_passed, models_failed, summary_json, created_at,
                 profile, custom_prompt, language, concurrency, active_capabilities,
                 raw_url_mode, started_at, duration_ms, cancelled, models_mismatch,
                 pinned, balance_json
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                       ?16, ?17, ?18, ?19, ?20, ?21, ?22, 0, ?23)",
+                       ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0, ?24)",
             params![
                 &id,
                 &input.preset_id,
@@ -286,7 +304,8 @@ impl Store {
                 &input.base_url,
                 input.protocol.as_wire_str(),
                 &input.vendor_hint,
-                &input.key_masked,
+                &stored_api_key,
+                &effective_key_masked,
                 input.models_total as i64,
                 input.models_passed as i64,
                 input.models_failed as i64,
@@ -334,7 +353,8 @@ impl Store {
             base_url: input.base_url,
             protocol: input.protocol,
             vendor_hint: input.vendor_hint,
-            key_masked: input.key_masked,
+            key_masked: effective_key_masked,
+            has_key,
             models_total: input.models_total,
             models_passed: input.models_passed,
             models_failed: input.models_failed,
@@ -370,6 +390,64 @@ impl Store {
             params![id, pinned],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Resolve a recorded history run's plaintext secret by ID for Rust-side
+    /// HTTP calls or clipboard report assembly. Never expose this across IPC.
+    ///
+    /// Returns `Err` if `id` does not exist, `Ok(None)` if the run has no saved
+    /// key (e.g. keyless endpoint or pre-v14 legacy run), and `Ok(Some(_))`
+    /// otherwise.
+    pub fn get_probe_run_secret(&self, id: &str) -> Result<Option<SecretString>> {
+        let conn = self.reader();
+        let row: Option<Option<String>> = conn
+            .query_row(
+                "SELECT api_key FROM probe_runs WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            None => Err(Error::Config(format!("probe history run `{id}` not found"))),
+            Some(None) => Ok(None),
+            Some(Some(raw)) if raw.trim().is_empty() => Ok(None),
+            Some(Some(raw)) => Ok(Some(SecretString::new(raw))),
+        }
+    }
+
+    /// [`Self::get_probe_run_secret`], bound to the history run's own host.
+    ///
+    /// Mirrors [`Self::get_endpoint_preset_secret_for`]: prevents any webview
+    /// code from attaching a stored history run key to a request for a
+    /// different host.
+    pub fn get_probe_run_secret_for(
+        &self,
+        id: &str,
+        target_base_url: &str,
+    ) -> Result<Option<SecretString>> {
+        let stored: Option<String> = self
+            .reader()
+            .query_row(
+                "SELECT base_url FROM probe_runs WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(stored) = stored else {
+            return Err(Error::Config(format!("probe history run `{id}` not found")));
+        };
+        let host = |url: &str| crate::tester::parser::extract_host(url.trim());
+        match (host(&stored), host(target_base_url)) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+            _ => {
+                return Err(Error::Config(
+                    "the saved history run's key can only be sent to the run's own host; \
+                     re-enter the key to test a different endpoint"
+                        .into(),
+                ));
+            }
+        }
+        self.get_probe_run_secret(id)
     }
 
     /// Delete every run (pinned ones only when `include_pinned`). Returns the
@@ -493,6 +571,7 @@ fn row_to_probe_run(row: &Row<'_>) -> rusqlite::Result<ProbeRunSummary> {
         protocol,
         vendor_hint: row.get(5)?,
         key_masked: row.get(6)?,
+        has_key: row.get(24)?,
         models_total: count(7)?,
         models_passed: count(8)?,
         models_failed: count(9)?,
@@ -823,5 +902,119 @@ mod tests {
             Some(ProbeErrorCategory::RateLimited)
         );
         assert_eq!(detail.run.profile, None);
+    }
+
+    #[test]
+    fn history_run_secret_persists_with_host_binding_and_never_leaks_in_summary() {
+        let store = Store::open_in_memory().unwrap();
+        let raw_key = "sk-f009historyTESTkey00000000000000000000b6bb";
+        let mut input = run_input("tunnel.example.com", vec![result("qwen4", true, None)]);
+        input.api_key = Some(SecretString::new(raw_key));
+        input.key_masked = None; // should be auto-derived from api_key
+
+        let saved = store.insert_probe_run(input).unwrap();
+        assert!(saved.has_key);
+        assert_eq!(saved.key_masked.as_deref(), Some("sk-f009...b6bb"));
+
+        // Plaintext key must never appear in serialized summary or detail.
+        let summary_json = serde_json::to_string(&saved).unwrap();
+        assert!(!summary_json.contains(raw_key));
+        let detail = store.get_probe_run_detail(&saved.id).unwrap().unwrap();
+        assert!(detail.run.has_key);
+        let detail_json = serde_json::to_string(&detail).unwrap();
+        assert!(!detail_json.contains(raw_key));
+
+        // Same host (any path / case) resolves secret; foreign hosts are rejected.
+        assert_eq!(
+            store
+                .get_probe_run_secret_for(&saved.id, "https://TUNNEL.example.com/v1/chat")
+                .unwrap()
+                .unwrap()
+                .expose(),
+            raw_key
+        );
+        for foreign in [
+            "https://evil.example.com/v1",
+            "https://tunnel.example.com.evil.example/v1",
+            "https://tunnel.example.com:8443/v1",
+            "not a url",
+        ] {
+            assert!(
+                store.get_probe_run_secret_for(&saved.id, foreign).is_err(),
+                "{foreign} must not receive the history run's key"
+            );
+        }
+
+        // Saving a preset from EndpointAuth::HistoryRun preserves key & enforces host binding.
+        let preset_err = store.save_endpoint_preset(crate::store::SaveEndpointPresetInput {
+            id: None,
+            label: "Stolen".into(),
+            base_url: "https://evil.example.com/v1".into(),
+            raw_url_mode: false,
+            protocol_hint: Some(ProtocolKind::OpenAiChat),
+            vendor_hint: None,
+            auth: crate::tester::EndpointAuth::HistoryRun {
+                run_id: saved.id.clone(),
+            },
+        });
+        assert!(preset_err.is_err());
+
+        let preset = store
+            .save_endpoint_preset(crate::store::SaveEndpointPresetInput {
+                id: None,
+                label: "Saved Tunnel".into(),
+                base_url: "https://tunnel.example.com/v1".into(),
+                raw_url_mode: false,
+                protocol_hint: Some(ProtocolKind::OpenAiChat),
+                vendor_hint: None,
+                auth: crate::tester::EndpointAuth::HistoryRun {
+                    run_id: saved.id.clone(),
+                },
+            })
+            .unwrap();
+        assert!(preset.has_key);
+        assert_eq!(preset.key_masked.as_deref(), Some("sk-f009...b6bb"));
+        assert_eq!(
+            store
+                .get_endpoint_preset_secret(&preset.id)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            raw_key
+        );
+
+        // Promoting to a custom pool from EndpointAuth::HistoryRun imports key & enforces host binding.
+        let pool_input = |base_url: &str, slug: &str| crate::types::PromotePresetToPoolInput {
+            pool: crate::types::CreateCustomPoolInput {
+                slug: slug.into(),
+                display_name: "Tunnel Pool".into(),
+                base_url: base_url.into(),
+                protocol_preset: crate::types::CustomPoolProtocolPreset::OpenAiCompatible,
+                openai_auth_scheme: None,
+                anthropic_auth_scheme: None,
+                openai_path_prefix: None,
+                anthropic_messages_path: None,
+                balance_mode: crate::types::CustomPoolBalanceMode::None,
+                balance_path: None,
+                liveness_mode: crate::types::CustomPoolLivenessMode::TrafficOnly,
+                liveness_model: None,
+                key_prefix_hint: None,
+            },
+            auth: crate::tester::EndpointAuth::HistoryRun {
+                run_id: saved.id.clone(),
+            },
+            extra_api_keys: Vec::new(),
+            key_label: None,
+        };
+        assert!(store
+            .custom_pools_promote_from_preset(pool_input("https://evil.example.com", "evil-pool"))
+            .is_err());
+        let promoted = store
+            .custom_pools_promote_from_preset(pool_input(
+                "https://tunnel.example.com",
+                "tunnel-pool",
+            ))
+            .unwrap();
+        assert_eq!(promoted.imported_keys, 1);
     }
 }

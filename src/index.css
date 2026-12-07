@@ -955,3 +955,174 @@
   background: hsl(var(--muted-foreground) / 0.48);
   background-clip: content-box;
 }
+
+/* ---------- Toasts (sonner) ----------
+   Sonner injects its own unlayered styles at runtime, so every rule here is
+   anchored on `.app-toaster[data-sonner-toaster]` to win on specificity. */
+.app-toaster[data-sonner-toaster] {
+  /* Sonner sets --width inline (356px); widen so one-line messages with an
+     action button don't wrap. */
+  --width: 460px !important;
+  font-family: inherit;
+}
+
+.app-toaster[data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
+  --toast-accent: var(--primary);
+  padding: 10px 42px 10px 12px;
+  gap: 10px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: hsl(var(--popover-foreground));
+  background: hsl(var(--popover) / 0.9);
+  border: 1px solid hsl(var(--glass-border-strong));
+  box-shadow:
+    inset 0 1px 0.5px hsl(var(--glass-rim-top)),
+    var(--shadow-lg);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+}
+
+.app-toaster[data-sonner-toaster] [data-sonner-toast][data-type='success'] {
+  --toast-accent: var(--status-active);
+}
+.app-toaster[data-sonner-toaster] [data-sonner-toast][data-type='info'] {
+  --toast-accent: var(--primary);
+}
+.app-toaster[data-sonner-toaster] [data-sonner-toast][data-type='warning'] {
+  --toast-accent: var(--status-cooling);
+}
+.app-toaster[data-sonner-toaster] [data-sonner-toast][data-type='error'] {
+  --toast-accent: var(--status-dead);
+}
+
+/* Faint wash of the type color bleeding in from the icon side. */
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']:is(
+    [data-type='success'],
+    [data-type='info'],
+    [data-type='warning'],
+    [data-type='error']
+  ) {
+  background:
+    linear-gradient(
+      90deg,
+      hsl(var(--toast-accent) / 0.1),
+      hsl(var(--toast-accent) / 0) 60%
+    ),
+    hsl(var(--popover) / 0.9);
+}
+
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-icon] {
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  justify-content: center;
+  border-radius: 999px;
+  color: hsl(var(--toast-accent));
+  background: hsl(var(--toast-accent) / 0.14);
+  box-shadow: inset 0 0 0 1px hsl(var(--toast-accent) / 0.22);
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-icon]
+  svg {
+  margin: 0;
+}
+
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-content] {
+  min-width: 0;
+  gap: 1px;
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-title] {
+  font-weight: 500;
+  line-height: 1.45;
+  color: hsl(var(--popover-foreground));
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-description] {
+  font-size: 12px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
+}
+
+/* Action / cancel buttons */
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-button] {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: hsl(var(--toast-accent));
+  background: hsl(var(--toast-accent) / 0.13);
+  box-shadow: inset 0 0 0 1px hsl(var(--toast-accent) / 0.24);
+  transition:
+    background 150ms ease,
+    box-shadow 150ms ease;
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-button]:hover {
+  background: hsl(var(--toast-accent) / 0.22);
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-button]:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px hsl(var(--toast-accent) / 0.4),
+    0 0 0 2px hsl(var(--ring) / 0.45);
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-cancel] {
+  color: hsl(var(--popover-foreground));
+  background: hsl(var(--foreground) / 0.06);
+  box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.08);
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-cancel]:hover {
+  background: hsl(var(--foreground) / 0.1);
+}
+
+/* Close button: tucked inside the right edge instead of floating off the corner. */
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-close-button] {
+  left: auto;
+  right: 10px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translateY(-50%);
+  border: none;
+  border-radius: 7px;
+  color: hsl(var(--muted-foreground));
+  background: transparent;
+  opacity: 0.75;
+  transition:
+    opacity 150ms ease,
+    background 150ms ease,
+    color 150ms ease;
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-close-button]:hover {
+  opacity: 1;
+  color: hsl(var(--popover-foreground));
+  background: hsl(var(--foreground) / 0.08);
+}
+.app-toaster[data-sonner-toaster]
+  [data-sonner-toast][data-styled='true']
+  [data-close-button]:focus-visible {
+  opacity: 1;
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.45);
+}

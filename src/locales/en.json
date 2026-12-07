@@ -170,6 +170,7 @@
     "reason": {
       "badPrefix": "does not start with sk-or-v1-",
       "badPrefixDeepSeek": "does not start with sk- or is an OpenRouter key",
+      "invalidCustom": "contains invalid control characters",
       "tooShort": "too short to be a key"
     },
     "result": {
@@ -194,8 +195,11 @@
     },
     "placeholder": "Paste OpenRouter keys (sk-or-v1-...), one per line or comma-separated…",
     "placeholderDeepSeek": "Paste DeepSeek keys (sk-...), one per line or comma-separated…",
+    "placeholderCustom": "Paste API keys (any non-empty format, e.g. sk-... or ollama), one per line or comma-separated…",
+    "placeholderCustomHint": "Paste keys (expected prefix {{prefix}}..., any non-empty key accepted), one per line or comma-separated…",
     "desc": "Paste or drop OpenRouter keys. Plaintext keys stay in Rust and never cross back to the UI.",
     "descDeepSeek": "Paste or drop DeepSeek keys. Balances are checked immediately and explicit HTTP 401 keys are pruned.",
+    "descCustom": "Paste or drop keys for {{pool}}. Any non-empty key without control characters is accepted (including local placeholders like \"ollama\").",
     "providerLabel": "Target pool",
     "invalidHeading": "{{count}} line(s) contain invalid keys (raw text hidden)",
     "invalidLine": "Line {{line}}: {{reasons}}"
@@ -1107,6 +1111,7 @@
     "activeShort": "active",
     "claudeReadyHint": "Claude-routable keys (verified with >$5 remaining)",
     "directPool": "Direct pool",
+    "customPool": "Custom pool",
     "requests24h": "24h Reqs",
     "successRate": "Success",
     "tokens24h": "24h Tokens",
@@ -1420,6 +1425,7 @@
       "savePreset": "Save Preset",
       "presetLabelPlaceholder": "Preset name…",
       "copyConfig": "Copy Config",
+      "promoteToPool": "Promote to Pool",
       "importToKeypool": "Import to {{provider}}"
     },
     "toast": {
@@ -1435,7 +1441,7 @@
       "savedListsFailed": "Could not load saved presets and history",
       "runRecorded": "Done: {{passed}}/{{total}} passed — saved to History",
       "viewRecord": "View",
-      "historyKeyNeeded": "History never stores plaintext keys (this run used {{key}}). Paste the key again to re-test."
+      "historyKeyNeeded": "This history run has no saved key (used {{key}}). Paste the key again to re-test."
     }
   },
   "history": {
@@ -1555,7 +1561,8 @@
       "batchDeleted": "Deleted {{count}} runs",
       "replyCopied": "Reply copied",
       "errorCopied": "Error detail copied",
-      "presetSavedFromHistory": "Saved preset \"{{label}}\" (without plaintext key)",
+      "presetSavedFromHistory": "Saved preset \"{{label}}\" (without key)",
+      "presetSavedFromHistoryWithKey": "Saved preset \"{{label}}\" (key preserved)",
       "pinned": "Pinned — this run will never be pruned",
       "unpinned": "Unpinned",
       "deleted": "Run deleted",
@@ -1655,5 +1662,135 @@
     "description": "The rest of Keypool is still running. You can reload this view; if it keeps failing, restart the app.",
     "reloadScreen": "Reload screen",
     "reloadApp": "Reload app"
+  },
+  "pools": {
+    "newButton": "New Custom Pool",
+    "editButton": "Edit Pool",
+    "deleteButton": "Delete Pool",
+    "copyEnv": "Copy env",
+    "dialog": {
+      "createTitle": "New Custom Pool",
+      "createDesc": "Create an isolated key pool mounted under /p/<slug>/v1 for New API, One API, custom relays, or local Ollama/vLLM.",
+      "createSubmit": "Create Pool",
+      "editTitle": "Edit Custom Pool",
+      "editDesc": "Changes hot-reload immediately via ArcSwap without interrupting in-flight streams.",
+      "promoteTitle": "Promote to Proxy Pool",
+      "promoteDesc": "Create a dedicated custom pool from this endpoint and import its verified credentials.",
+      "promoteSubmit": "Promote & Import"
+    },
+    "presets": {
+      "title": "Quick Channel Presets",
+      "hint": "One-click autofill — every field stays editable",
+      "enterHostHint": "Complete the server hostname after https:// (e.g. https://relay.example.com)",
+      "items": {
+        "openai": {
+          "label": "OpenAI",
+          "displayName": "OpenAI"
+        },
+        "anthropic": {
+          "label": "Anthropic",
+          "displayName": "Anthropic"
+        },
+        "newapi": {
+          "label": "New API / One API",
+          "displayName": "New API"
+        },
+        "siliconflow": {
+          "label": "SiliconFlow",
+          "displayName": "SiliconFlow"
+        },
+        "xai": {
+          "label": "xAI / Grok",
+          "displayName": "xAI (Grok)"
+        },
+        "groq": {
+          "label": "Groq",
+          "displayName": "Groq"
+        },
+        "ollama": {
+          "label": "Ollama (Local)",
+          "displayName": "Ollama (Local)"
+        },
+        "custom": {
+          "label": "Custom"
+        }
+      }
+    },
+    "promote": {
+      "presetAuthNotice": "Saved preset key ({{key}}) will be imported directly inside Rust — plaintext never crosses IPC.",
+      "historyRunAuthNotice": "Saved history key ({{key}}) will be imported directly inside Rust — plaintext never crosses IPC.",
+      "ephemeralAuthNotice": "{{count}} key(s) from this Endpoint Lab session will be imported into the new pool.",
+      "noAuthNotice": "No key is currently loaded. The pool will be created empty so you can bulk-import keys afterwards.",
+      "keyLabel": "Initial key label (optional)",
+      "keyLabelPlaceholder": "e.g. Primary relay key"
+    },
+    "field": {
+      "displayName": "Display Name",
+      "displayNamePlaceholder": "e.g. New API · Primary",
+      "slug": "Route Slug",
+      "slugHelp": "1–32 lowercase letters, digits, or hyphens (e.g. new-api)",
+      "slugImmutable": "Slug is fixed once created",
+      "baseUrl": "Upstream Base URL",
+      "baseUrlHelp": "Root URL of the upstream relay or local server (e.g. https://relay.example.com or http://127.0.0.1:11434)",
+      "protocolPreset": "Protocol Preset",
+      "balanceMode": "Balance Query",
+      "livenessMode": "Liveness & Recovery",
+      "livenessModel": "1-Token Probe Model",
+      "livenessModelPlaceholder": "e.g. gpt-4o-mini or claude-haiku-4-5",
+      "advancedSection": "Advanced auth & path overrides (optional)",
+      "openaiAuthScheme": "OpenAI Auth Header",
+      "anthropicAuthScheme": "Anthropic Auth Header",
+      "openaiPathPrefix": "OpenAI Path Prefix",
+      "anthropicMessagesPath": "Anthropic Messages Path",
+      "balancePath": "Balance Endpoint Path",
+      "keyPrefixHint": "Key Prefix Hint"
+    },
+    "validation": {
+      "slug": "Must match ^[a-z0-9][a-z0-9-]{0,31}$ (lowercase letters, digits, hyphens)",
+      "livenessModel": "Enter a model ID for 1-token probing"
+    },
+    "protocol": {
+      "openAiCompatible": {
+        "title": "OpenAI Compatible",
+        "desc": "Chat, Responses, and Models via Bearer auth"
+      },
+      "anthropicCompatible": {
+        "title": "Anthropic Compatible",
+        "desc": "Messages and Models via x-api-key auth"
+      },
+      "dualRelay": {
+        "title": "Dual Relay (New API)",
+        "desc": "Both OpenAI & Anthropic protocols on one pool"
+      }
+    },
+    "preview": {
+      "title": "Local Proxy Endpoint Preview"
+    },
+    "balance": {
+      "none": "None (skip balance checks)",
+      "newApi": "New API / One API billing"
+    },
+    "liveness": {
+      "trafficOnly": "Traffic-driven recovery (0 extra requests)",
+      "modelsEndpoint": "0-token GET /models probe",
+      "oneTokenModel": "1-token minimal model probe"
+    },
+    "auth": {
+      "defaultBearer": "Preset default (Bearer)",
+      "defaultXApiKey": "Preset default (x-api-key)"
+    },
+    "confirmDelete": {
+      "title": "Delete custom pool \"{{name}}\"?",
+      "desc": "Deleting \"{{name}}\" will permanently cascade-delete all {{count}} key(s) in this pool and disable its /p/ route immediately. Historical request logs will be preserved.",
+      "confirm": "Delete Pool & Keys"
+    },
+    "toast": {
+      "created": "Created custom pool \"{{name}}\"",
+      "updated": "Updated custom pool \"{{name}}\"",
+      "deleted": "Deleted pool \"{{name}}\" ({{count}} key(s) removed; logs preserved)",
+      "promoted": "Promoted \"{{name}}\" to proxy pool ({{count}} key(s) imported)",
+      "openPool": "Open Pool",
+      "snippetCopied": "Copied client environment snippet"
+    }
   }
 }

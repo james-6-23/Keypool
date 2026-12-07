@@ -19,7 +19,7 @@ pub enum KeyCapability {
 
 /// Orthogonal pool query: which provider pool to select from, plus any
 /// optional capability constraint within that pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionQuery {
     pub provider: KeyProvider,
     pub capability: Option<KeyCapability>,
@@ -114,7 +114,7 @@ pub trait KeySource: Send + Sync {
     fn next_query(&self, exclude: &[String], query: SelectionQuery) -> Option<KeyLease> {
         match query.provider {
             KeyProvider::OpenRouter => self.next(exclude),
-            KeyProvider::DeepSeek => None,
+            KeyProvider::DeepSeek | KeyProvider::Custom(_) => None,
         }
     }
 

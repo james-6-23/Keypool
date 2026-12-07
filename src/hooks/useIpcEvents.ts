@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   ApiKey,
+  CustomPool,
   KeyImportProgress,
   RequestLog,
   RequestStarted,
@@ -194,6 +195,11 @@ export function useIpcEventBridge(): void {
 
   useTauriEvent('settings:updated', (settings: Settings) => {
     qc.setQueryData(queryKeys.settings, settings);
+  });
+
+  useTauriEvent('pools:changed', (pools: CustomPool[]) => {
+    qc.setQueryData(queryKeys.pools, pools);
+    void qc.invalidateQueries({ queryKey: queryKeys.keys });
   });
 }
 

@@ -7,6 +7,7 @@ import {
   Loader2,
   Upload,
 } from 'lucide-react';
+import { PoolIcon } from '@/components/PoolIcon';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -24,9 +25,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useAddKeys } from '@/hooks/useIpc';
+import { useAddKeys, usePools } from '@/hooks/useIpc';
 import { INVALID_REASON_KEY, invalidLines, parseKeys } from '@/lib/keyParser';
-import type { KeyProvider } from '@/lib/ipc';
+import {
+  customProviderId,
+  isCustomProvider,
+  type KeyProvider,
+} from '@/lib/ipc';
+import { findCustomPool } from '@/lib/providers';
 import { useTranslation } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -60,7 +66,13 @@ export function BulkImportDialog({
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addKeys = useAddKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
   const lastOpenRequest = useRef<number | null>(null);
+  const activeCustomPool = useMemo(
+    () => findCustomPool(provider, customPools),
+    [provider, customPools],
+  );
 
   useEffect(() => {
     if (open) {
@@ -88,9 +100,11 @@ export function BulkImportDialog({
     for (const entry of parsed.invalid) {
       const set = map.get(entry.line) ?? new Set<string>();
       const reasonKey =
-        entry.reason === 'badPrefix' && provider === 'deepSeek'
-          ? 'import.reason.badPrefixDeepSeek'
-          : INVALID_REASON_KEY[entry.reason];
+        entry.reason === 'badPrefix' && isCustomProvider(provider)
+          ? 'import.reason.invalidCustom'
+          : entry.reason === 'badPrefix' && provider === 'deepSeek'
+            ? 'import.reason.badPrefixDeepSeek'
+            : INVALID_REASON_KEY[entry.reason];
       set.add(t(reasonKey));
       map.set(entry.line, set);
     }
@@ -191,8 +205,14 @@ export function BulkImportDialog({
   };
 
   const lines = raw.split('\n');
-  const placeholder =
-    provider === 'deepSeek'
+  const isCustom = isCustomProvider(provider);
+  const placeholder = isCustom
+    ? activeCustomPool?.keyPrefixHint
+      ? t('import.placeholderCustomHint', {
+          prefix: activeCustomPool.keyPrefixHint,
+        })
+      : t('import.placeholderCustom')
+    : provider === 'deepSeek'
       ? t('import.placeholderDeepSeek')
       : t('import.placeholder');
 
@@ -217,9 +237,13 @@ export function BulkImportDialog({
         <DialogHeader>
           <DialogTitle>{t('import.title')}</DialogTitle>
           <DialogDescription>
-            {provider === 'deepSeek'
-              ? t('import.descDeepSeek')
-              : t('import.desc')}
+            {isCustom
+              ? t('import.descCustom', {
+                  pool: activeCustomPool?.displayName ?? provider,
+                })
+              : provider === 'deepSeek'
+                ? t('import.descDeepSeek')
+                : t('import.desc')}
           </DialogDescription>
         </DialogHeader>
 
@@ -240,11 +264,28 @@ export function BulkImportDialog({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="openRouter">
-                  {t('providers.openRouter')}
+                  <span className="inline-flex items-center gap-1.5">
+                    <PoolIcon provider="openRouter" size={13} />
+                    <span>{t('providers.openRouter')}</span>
+                  </span>
                 </SelectItem>
                 <SelectItem value="deepSeek">
-                  {t('providers.deepSeek')}
+                  <span className="inline-flex items-center gap-1.5">
+                    <PoolIcon provider="deepSeek" size={13} />
+                    <span>{t('providers.deepSeek')}</span>
+                  </span>
                 </SelectItem>
+                {customPools.map((pool) => (
+                  <SelectItem
+                    key={pool.slug}
+                    value={customProviderId(pool.slug)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <PoolIcon pool={pool} size={13} />
+                      <span className="truncate">{pool.displayName}</span>
+                    </span>
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

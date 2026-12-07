@@ -24,6 +24,7 @@ function run(id: string, createdAt: string): ProbeRunSummary {
     protocol: 'openaiChat',
     vendorHint: null,
     keyMasked: 'sk-abcd...wxyz',
+    hasKey: false,
     modelsTotal: 2,
     modelsPassed: 1,
     modelsFailed: 1,

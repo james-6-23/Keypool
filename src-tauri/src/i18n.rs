@@ -39,6 +39,15 @@ pub enum M<'a> {
     SettingsWriteFailed(&'a str),
     ProxyStartFailed(&'a str),
     ClipboardFailed(&'a str),
+    CustomPoolInvalidSlug(&'a str),
+    CustomPoolAlreadyExists(&'a str),
+    CustomPoolNotFound(&'a str),
+    CustomPoolDisplayNameEmpty,
+    CustomPoolBaseUrlEmpty,
+    CustomPoolBaseUrlScheme,
+    CustomPoolBaseUrlMissingHost,
+    CustomPoolBaseUrlInvalid(&'a str),
+    CustomPoolLivenessModelRequired,
     TrayOpen,
     TrayStart,
     TrayStop,
@@ -148,6 +157,47 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::ClipboardFailed(e) if zh => format!("无法写入剪贴板：{e}"),
         M::ClipboardFailed(e) => format!("could not write to the clipboard: {e}"),
 
+        M::CustomPoolInvalidSlug(slug) if zh => format!(
+            "自定义池 slug 无效（{slug}）：仅支持小写字母、数字和连字符，须以字母或数字开头，长度 1–32 位"
+        ),
+        M::CustomPoolInvalidSlug(slug) => format!(
+            "invalid custom pool slug \"{slug}\": use 1–32 lowercase letters, digits, or hyphens starting with a letter or digit"
+        ),
+
+        M::CustomPoolAlreadyExists(slug) if zh => {
+            format!("自定义池“{slug}”已存在，请换一个 slug")
+        }
+        M::CustomPoolAlreadyExists(slug) => format!("custom pool \"{slug}\" already exists"),
+
+        M::CustomPoolNotFound(slug) if zh => format!("未找到自定义池“{slug}”"),
+        M::CustomPoolNotFound(slug) => format!("custom pool \"{slug}\" not found"),
+
+        M::CustomPoolDisplayNameEmpty if zh => "自定义池名称不能为空".into(),
+        M::CustomPoolDisplayNameEmpty => "custom pool display name cannot be empty".into(),
+
+        M::CustomPoolBaseUrlEmpty if zh => "自定义池上游地址不能为空".into(),
+        M::CustomPoolBaseUrlEmpty => "custom pool base URL cannot be empty".into(),
+
+        M::CustomPoolBaseUrlScheme if zh => {
+            "自定义池上游地址必须以 http:// 或 https:// 开头".into()
+        }
+        M::CustomPoolBaseUrlScheme => {
+            "custom pool base URL must start with http:// or https://".into()
+        }
+
+        M::CustomPoolBaseUrlMissingHost if zh => "自定义池上游地址缺少有效主机名".into(),
+        M::CustomPoolBaseUrlMissingHost => "custom pool base URL is missing a valid host".into(),
+
+        M::CustomPoolBaseUrlInvalid(detail) if zh => format!("自定义池上游地址无效：{detail}"),
+        M::CustomPoolBaseUrlInvalid(detail) => format!("invalid custom pool base URL: {detail}"),
+
+        M::CustomPoolLivenessModelRequired if zh => {
+            "选择单 Token 探活模式时必须填写探活模型 ID".into()
+        }
+        M::CustomPoolLivenessModelRequired => {
+            "a liveness model ID is required when livenessMode is oneTokenModel".into()
+        }
+
         M::TrayOpen if zh => "打开 Keypool".into(),
         M::TrayOpen => "Open Keypool".into(),
         M::TrayStart if zh => "启动代理".into(),
@@ -161,6 +211,45 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         M::MenuSettings if zh => "设置…".into(),
         M::MenuSettings => "Settings…".into(),
     }
+}
+
+/// Maps well-known custom pool `orp_core::Error::Config` messages from
+/// `Store::custom_pools_*` into localized user-facing sentences.
+fn translate_custom_pool_config_error(lang: Language, msg: &str) -> Option<String> {
+    if let Some(rest) = msg.strip_prefix("invalid custom pool slug ") {
+        let slug = rest
+            .split_once(':')
+            .map(|(raw, _)| raw.trim_matches('"'))
+            .unwrap_or("");
+        return Some(t(lang, M::CustomPoolInvalidSlug(slug)));
+    }
+    if let Some(rest) = msg.strip_prefix("custom pool `") {
+        if let Some(slug) = rest.strip_suffix("` already exists") {
+            return Some(t(lang, M::CustomPoolAlreadyExists(slug)));
+        }
+        if let Some(slug) = rest.strip_suffix("` not found") {
+            return Some(t(lang, M::CustomPoolNotFound(slug)));
+        }
+    }
+    if msg == "custom pool displayName cannot be empty" {
+        return Some(t(lang, M::CustomPoolDisplayNameEmpty));
+    }
+    if msg == "custom pool baseUrl cannot be empty" {
+        return Some(t(lang, M::CustomPoolBaseUrlEmpty));
+    }
+    if msg.starts_with("custom pool baseUrl must use http or https") {
+        return Some(t(lang, M::CustomPoolBaseUrlScheme));
+    }
+    if msg.starts_with("custom pool baseUrl ") && msg.ends_with(" is missing a host") {
+        return Some(t(lang, M::CustomPoolBaseUrlMissingHost));
+    }
+    if let Some(detail) = msg.strip_prefix("invalid custom pool baseUrl ") {
+        return Some(t(lang, M::CustomPoolBaseUrlInvalid(detail)));
+    }
+    if msg == "livenessModel is required when livenessMode is oneTokenModel" {
+        return Some(t(lang, M::CustomPoolLivenessModelRequired));
+    }
+    None
 }
 
 /// Renders an `orp_core::Error` in the user's language.
@@ -181,7 +270,16 @@ pub fn core_error(lang: Language, e: &orp_core::Error) -> String {
         }
         E::Upstream(inner) if zh => format!("连接上游失败：{inner}"),
         E::Db(inner) if zh => format!("数据库错误：{inner}"),
-        E::Config(msg) if zh => format!("配置有误：{msg}"),
+        E::Config(msg) => {
+            if let Some(translated) = translate_custom_pool_config_error(lang, msg) {
+                return translated;
+            }
+            if zh {
+                format!("配置有误：{msg}")
+            } else {
+                e.to_string()
+            }
+        }
         E::Other(inner) if zh => inner.to_string(),
         // English is `Error`'s own `Display`, which is already written as
         // sentences for exactly this purpose.
@@ -215,5 +313,41 @@ mod tests {
         let e = orp_core::Error::NoUsableKey { total: 12 };
         assert!(core_error(Language::ZhCn, &e).contains("12"));
         assert!(core_error(Language::En, &e).contains("12"));
+    }
+
+    #[test]
+    fn custom_pool_config_errors_translate_in_both_languages() {
+        let cases = [
+            orp_core::Error::Config(
+                "invalid custom pool slug \"Bad_Slug\": must match ^[a-z0-9][a-z0-9-]{0,31}$"
+                    .into(),
+            ),
+            orp_core::Error::Config("custom pool `my-relay` already exists".into()),
+            orp_core::Error::Config("custom pool `missing` not found".into()),
+            orp_core::Error::Config("custom pool displayName cannot be empty".into()),
+            orp_core::Error::Config("custom pool baseUrl cannot be empty".into()),
+            orp_core::Error::Config(
+                "custom pool baseUrl must use http or https (got \"ftp\")".into(),
+            ),
+            orp_core::Error::Config("custom pool baseUrl \"http://\" is missing a host".into()),
+            orp_core::Error::Config("invalid custom pool baseUrl \"not a url\": parse err".into()),
+            orp_core::Error::Config(
+                "livenessModel is required when livenessMode is oneTokenModel".into(),
+            ),
+        ];
+
+        for err in &cases {
+            let zh = core_error(Language::ZhCn, err);
+            let en = core_error(Language::En, err);
+            assert_ne!(zh, en, "expected distinct zh/en translations for {err}");
+            assert!(
+                !zh.starts_with("配置有误："),
+                "expected specific zh translation for {err}, got: {zh}"
+            );
+        }
+        assert!(core_error(Language::ZhCn, &cases[1]).contains("my-relay"));
+        assert!(core_error(Language::En, &cases[1]).contains("my-relay"));
+        assert!(core_error(Language::ZhCn, &cases[2]).contains("missing"));
+        assert!(core_error(Language::En, &cases[2]).contains("missing"));
     }
 }

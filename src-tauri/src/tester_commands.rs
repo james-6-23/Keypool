@@ -78,6 +78,16 @@ async fn resolve_auth(
             })
             .await
         }
+        EndpointAuth::HistoryRun { run_id } => {
+            let s = shared.clone();
+            let target = target_base_url.to_string();
+            run_blocking(shared, move || {
+                s.store
+                    .get_probe_run_secret_for(&run_id, &target)
+                    .map_err(|e| ui(&s, e))
+            })
+            .await
+        }
     }
 }
 
@@ -330,9 +340,10 @@ fn assemble_report_text(store: &Store, input: &TesterCopyReportInput) -> orp_cor
         return Ok(input.report_masked.clone());
     };
 
-    let secret = input
-        .auth
-        .resolve(|preset_id| store.get_endpoint_preset_secret(preset_id))?;
+    let secret = input.auth.resolve(
+        |preset_id| store.get_endpoint_preset_secret(preset_id),
+        |run_id| store.get_probe_run_secret(run_id),
+    )?;
     match secret {
         Some(secret) => Ok(template.replace("{{API_KEY}}", secret.expose())),
         None => Ok(input.report_masked.clone()),
@@ -437,6 +448,7 @@ pub async fn tester_probe_models(
     let (guard, cancel_rx) = RunCleanupGuard::register(s.clone(), run_id.clone());
     let secret = resolve_auth(&s, input.auth, &input.base_url).await?;
     let key_masked = secret.as_ref().map(SecretString::masked);
+    let history_api_key = secret.clone();
     let custom_prompt = input
         .custom_prompt
         .as_deref()
@@ -489,6 +501,7 @@ pub async fn tester_probe_models(
             base_url,
             protocol: input.protocol,
             vendor_hint: input.vendor_hint,
+            api_key: history_api_key,
             key_masked,
             models_total,
             models_passed,
@@ -979,6 +992,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fallback_none_auth, "Key: (none)");
+
+        // HistoryRun auth resolves its saved secret inside Rust without exposing plaintext over IPC.
+        let run = shared
+            .store
+            .insert_probe_run(InsertProbeRunInput {
+                api_key: Some(SecretString::new("sk-history-secret-8888")),
+                ..InsertProbeRunInput::basic(
+                    "relay.example.com",
+                    "https://relay.example.com/v1",
+                    ProtocolKind::OpenAiChat,
+                )
+            })
+            .unwrap();
+        let with_history_key = assemble_report_text(
+            &shared.store,
+            &TesterCopyReportInput {
+                report_masked: "Key: sk-hist...8888".into(),
+                report_template_with_key_placeholder: Some(
+                    "URL: https://relay.example.com/v1\nKey: {{API_KEY}}".into(),
+                ),
+                include_full_key: true,
+                auth: EndpointAuth::HistoryRun { run_id: run.id },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            with_history_key,
+            "URL: https://relay.example.com/v1\nKey: sk-history-secret-8888"
+        );
     }
 
     #[test]

@@ -364,3 +364,164 @@ async fn logs_accumulate_across_requests_and_page_newest_first() {
     // The five requests all charged the one key in the pool.
     assert_eq!(store.keys_list().unwrap()[0].total_requests, 5);
 }
+
+#[tokio::test]
+async fn custom_pool_crud_promote_and_cascade_delete_preserves_requests() {
+    use orp_core::store::SaveEndpointPresetInput;
+    use orp_core::tester::EndpointAuth;
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset, KeyProvider, PromotePresetToPoolInput, UpdateCustomPoolInput,
+    };
+
+    let mock = MockUpstream::start(Behavior::Json {
+        status: 200,
+        body: r#"{"id":"cmpl-1","choices":[]}"#.into(),
+    })
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+
+    // Save an Endpoint Lab preset with a secret.
+    let preset = store
+        .save_endpoint_preset(SaveEndpointPresetInput {
+            id: None,
+            label: "My New API".into(),
+            base_url: mock.base.clone(),
+            raw_url_mode: false,
+            protocol_hint: None,
+            vendor_hint: Some("New API".into()),
+            auth: EndpointAuth::Ephemeral {
+                api_key: "sk-preset-promoted-secret".into(),
+            },
+        })
+        .unwrap();
+
+    // Host-mismatch promotion with a saved preset must be rejected.
+    let mismatch = store.custom_pools_promote_from_preset(PromotePresetToPoolInput {
+        pool: CreateCustomPoolInput {
+            slug: "evil-pool".into(),
+            display_name: "Evil".into(),
+            base_url: "https://attacker.example.com".into(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        },
+        auth: EndpointAuth::Preset {
+            preset_id: preset.id.clone(),
+        },
+        extra_api_keys: vec![],
+        key_label: None,
+    });
+    assert!(mismatch.is_err());
+    assert!(store.custom_pools_get("evil-pool").unwrap().is_none());
+
+    // Valid promotion reads the saved preset key purely in Rust and creates the pool.
+    let promoted = store
+        .custom_pools_promote_from_preset(PromotePresetToPoolInput {
+            pool: CreateCustomPoolInput {
+                slug: "relay-1".into(),
+                display_name: "Relay One".into(),
+                base_url: mock.base.clone(),
+                protocol_preset: CustomPoolProtocolPreset::DualRelay,
+                openai_auth_scheme: None,
+                anthropic_auth_scheme: None,
+                openai_path_prefix: None,
+                anthropic_messages_path: None,
+                balance_mode: CustomPoolBalanceMode::NewApi,
+                balance_path: None,
+                liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
+                liveness_model: None,
+                key_prefix_hint: Some("sk-".into()),
+            },
+            auth: EndpointAuth::Preset {
+                preset_id: preset.id.clone(),
+            },
+            extra_api_keys: vec!["ollama".into()],
+            key_label: Some("from-lab".into()),
+        })
+        .unwrap();
+    assert_eq!(promoted.pool.slug, "relay-1");
+    assert_eq!(promoted.imported_keys, 2);
+    assert_eq!(
+        store
+            .keys_count_for(KeyProvider::Custom("relay-1".into()))
+            .unwrap(),
+        2
+    );
+
+    // Update pool metadata in place.
+    let updated = store
+        .custom_pools_update(UpdateCustomPoolInput {
+            slug: "relay-1".into(),
+            display_name: "Relay One Updated".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::DualRelay,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+    assert_eq!(updated.display_name, "Relay One Updated");
+
+    // Send a request through `/p/relay-1/v1/chat/completions` so it is logged.
+    let proxy = start_proxy_with_store(&mock.base, store.clone()).await;
+    let resp = client()
+        .post(format!("{proxy}/p/relay-1/v1/chat/completions"))
+        .body(r#"{"model":"gpt-4o-mini"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        mock.only_request().header("authorization"),
+        Some("Bearer sk-preset-promoted-secret")
+    );
+
+    // Provider-filtered logs find the custom pool request.
+    let filtered = store
+        .logs_list(&LogQuery {
+            limit: 20,
+            provider: Some(KeyProvider::Custom("relay-1".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(filtered.total, 1);
+    assert_eq!(filtered.items[0].endpoint, "/p/relay-1/v1/chat/completions");
+
+    // Cascade delete removes the pool and all its keys, while preserving requests!
+    let deleted = store.custom_pools_delete_cascade("relay-1").unwrap();
+    assert_eq!(deleted.slug, "relay-1");
+    assert_eq!(deleted.deleted_keys, 2);
+    assert!(store.custom_pools_get("relay-1").unwrap().is_none());
+    assert_eq!(
+        store
+            .keys_count_for(KeyProvider::Custom("relay-1".into()))
+            .unwrap(),
+        0
+    );
+
+    let logs_after = store
+        .logs_list(&LogQuery {
+            limit: 20,
+            provider: Some(KeyProvider::Custom("relay-1".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        logs_after.total, 1,
+        "request logs must survive custom pool cascade deletion"
+    );
+}

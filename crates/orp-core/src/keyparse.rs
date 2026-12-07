@@ -36,8 +36,16 @@ pub struct ParsedImport {
 }
 
 /// §3.2.1 clause 4.
-fn validate(segment: &str, provider: KeyProvider) -> Result<(), InvalidKeyReason> {
-    let spec = provider_spec(provider);
+fn validate(segment: &str, provider: &KeyProvider) -> Result<(), InvalidKeyReason> {
+    let Some(spec) = provider_spec(provider) else {
+        // Custom pools accept any non-empty printable key (e.g. local Ollama
+        // placeholder `"ollama"` or arbitrary relay tokens). Control characters
+        // are rejected because they cannot travel safely in HTTP headers.
+        if segment.chars().any(|c| c.is_control()) {
+            return Err(InvalidKeyReason::BadPrefix);
+        }
+        return Ok(());
+    };
     if spec
         .forbidden_prefixes
         .iter()
@@ -60,11 +68,11 @@ fn validate(segment: &str, provider: KeyProvider) -> Result<(), InvalidKeyReason
 
 /// Parse a pasted blob into candidates, in-paste duplicates and rejects.
 pub fn parse_bulk(raw: &str) -> ParsedImport {
-    parse_bulk_for(raw, KeyProvider::OpenRouter)
+    parse_bulk_for(raw, &KeyProvider::OpenRouter)
 }
 
 /// Provider-aware variant used by the IPC and CLI import surfaces.
-pub fn parse_bulk_for(raw: &str, provider: KeyProvider) -> ParsedImport {
+pub fn parse_bulk_for(raw: &str, provider: &KeyProvider) -> ParsedImport {
     let mut out = ParsedImport::default();
     // Byte-exact and case-sensitive (clause 5): two keys differing only in case
     // are two different keys as far as OpenRouter is concerned.
@@ -156,7 +164,10 @@ mod tests {
         // so this is VALID. A `chars().count()` implementation calls it
         // `tooShort` and the two sides disagree in front of the user.
         let key = "sk-or-v1-中文中文";
-        let prefix_len = provider_spec(KeyProvider::OpenRouter).key_prefix.len();
+        let prefix_len = provider_spec(&KeyProvider::OpenRouter)
+            .unwrap()
+            .key_prefix
+            .len();
         assert_eq!(key[prefix_len..].chars().count(), 4);
         assert_eq!(key[prefix_len..].len(), 12);
 
@@ -238,13 +249,27 @@ mod tests {
 
     #[test]
     fn deepseek_keys_use_their_own_prefix_and_reject_openrouter_keys() {
-        let parsed = parse_bulk_for("sk-deepseek1234", KeyProvider::DeepSeek);
+        let parsed = parse_bulk_for("sk-deepseek1234", &KeyProvider::DeepSeek);
         assert_eq!(secrets(&parsed), ["sk-deepseek1234"]);
 
-        let wrong_pool = parse_bulk_for("sk-or-v1-aaaaaaaa", KeyProvider::DeepSeek);
+        let wrong_pool = parse_bulk_for("sk-or-v1-aaaaaaaa", &KeyProvider::DeepSeek);
         assert_eq!(wrong_pool.invalid[0].reason, InvalidKeyReason::BadPrefix);
 
-        let wrong_pool = parse_bulk_for("sk-deepseek1234", KeyProvider::OpenRouter);
+        let wrong_pool = parse_bulk_for("sk-deepseek1234", &KeyProvider::OpenRouter);
         assert_eq!(wrong_pool.invalid[0].reason, InvalidKeyReason::BadPrefix);
+    }
+
+    #[test]
+    fn custom_pools_accept_arbitrary_printable_keys_and_dedupe_case_sensitively() {
+        let provider = KeyProvider::Custom("local-ollama".into());
+        let parsed = parse_bulk_for(
+            "ollama\nollama\nOllama\ncustom-token-123\nbad\x07key",
+            &provider,
+        );
+        assert_eq!(secrets(&parsed), ["ollama", "Ollama", "custom-token-123"]);
+        assert_eq!(parsed.duplicates_in_paste, 1);
+        assert_eq!(parsed.invalid.len(), 1);
+        assert_eq!(parsed.invalid[0].line, 4);
+        assert_eq!(parsed.invalid[0].reason, InvalidKeyReason::BadPrefix);
     }
 }

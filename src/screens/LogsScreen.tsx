@@ -21,15 +21,20 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { EmptyState } from '@/components/EmptyState';
 import { OutcomeCell } from '@/components/FailureCell';
+import { PoolIcon } from '@/components/PoolIcon';
 import { TableSkeleton } from '@/components/Skeleton';
-import { useKeys, useLogs } from '@/hooks/useIpc';
+import { useKeys, useLogs, usePools } from '@/hooks/useIpc';
 import { useNewRequestCount } from '@/hooks/useIpcEvents';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import {
   KNOWN_ENDPOINTS,
+  customProviderId,
+  isCustomProvider,
   type ErrorKindFilter,
   type LogsListArgs,
 } from '@/lib/ipc';
+import { customPoolEndpoints, findCustomPool } from '@/lib/providers';
+import type { KeyProviderFilter } from '@/lib/keyListView';
 import { useTranslation } from '@/lib/i18n';
 import { useWorkbench } from '@/stores/workbenchStore';
 import { cn, formatClock, formatDateTime, formatNumber } from '@/lib/utils';
@@ -53,6 +58,8 @@ export function LogsScreen() {
   const { t } = useTranslation();
   const wb = useWorkbench('logsFilter', 'providerScope');
   const keysQuery = useKeys();
+  const poolsQuery = usePools();
+  const customPools = poolsQuery.data ?? [];
 
   const { logsFilter, setLogsFilter, providerScope } = wb;
   // The input shows every keystroke; the query (and cursor reset) only sees
@@ -114,14 +121,23 @@ export function LogsScreen() {
     [keysQuery.data],
   );
 
-  const endpointOptions = useMemo(() => {
-    if (providerScope === 'all') return KNOWN_ENDPOINTS;
+  const endpointOptions = useMemo<string[]>(() => {
+    if (providerScope === 'all') {
+      return [
+        ...KNOWN_ENDPOINTS,
+        ...customPools.flatMap((pool) => customPoolEndpoints(pool)),
+      ];
+    }
+    if (isCustomProvider(providerScope)) {
+      const pool = findCustomPool(providerScope, customPools);
+      return pool ? customPoolEndpoints(pool) : [];
+    }
     return KNOWN_ENDPOINTS.filter((ep) =>
       providerScope === 'deepSeek'
         ? ep.startsWith('/deepseek/')
         : ep.startsWith('/v1/'),
     );
-  }, [providerScope]);
+  }, [providerScope, customPools]);
 
   const refresh = () => {
     setCursorStack([undefined]);
@@ -151,6 +167,44 @@ export function LogsScreen() {
             className="h-8 pl-8 text-[12px]"
           />
         </div>
+
+        <Select
+          value={providerScope}
+          onValueChange={(value) => {
+            wb.setProviderScope(value as KeyProviderFilter);
+            setLogsFilter((prev) => ({ ...prev, endpoint: 'all' }));
+          }}
+        >
+          <SelectTrigger
+            aria-label={t('workbench.scope.aria')}
+            className="h-8 w-[10rem] text-[12px]"
+          >
+            <SelectValue placeholder={t('workbench.scope.all')} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t('workbench.scope.all')}</SelectItem>
+            <SelectItem value="openRouter">
+              <span className="inline-flex items-center gap-1.5">
+                <PoolIcon provider="openRouter" size={13} />
+                <span>{t('providers.openRouter')}</span>
+              </span>
+            </SelectItem>
+            <SelectItem value="deepSeek">
+              <span className="inline-flex items-center gap-1.5">
+                <PoolIcon provider="deepSeek" size={13} />
+                <span>{t('providers.deepSeek')}</span>
+              </span>
+            </SelectItem>
+            {customPools.map((pool) => (
+              <SelectItem key={pool.slug} value={customProviderId(pool.slug)}>
+                <span className="inline-flex items-center gap-1.5">
+                  <PoolIcon pool={pool} size={13} />
+                  <span className="truncate">{pool.displayName}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         <Select
           value={logsFilter.endpoint}

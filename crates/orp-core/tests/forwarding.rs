@@ -1471,3 +1471,430 @@ async fn health_reports_key_availability_without_revealing_it() {
     assert_eq!(body["hasKey"], true);
     assert!(!body.to_string().contains(TEST_KEY));
 }
+
+#[tokio::test]
+async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
+    use arc_swap::ArcSwap;
+    use orp_core::keypool::InMemoryKeyPool;
+    use orp_core::provider::CustomPoolRegistry;
+    use orp_core::proxy::{build_http_client, router, AppState, RecordingObserver};
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolAuthScheme, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset, UpdateCustomPoolInput,
+    };
+    use orp_core::Config;
+
+    let mock_a = MockUpstream::start(Behavior::Echo).await;
+    let mock_b = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+
+    // 1. OpenAI-compatible pool (with auth override test later)
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai-only".into(),
+            display_name: "OpenAI Only".into(),
+            base_url: mock_a.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    // 2. Anthropic-compatible pool
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "claude-only".into(),
+            display_name: "Claude Only".into(),
+            base_url: mock_a.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::AnthropicCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    // 3. Dual relay pool with explicit auth overrides (OpenAI -> x-api-key, Anthropic -> Bearer)
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "dual-relay".into(),
+            display_name: "Dual Relay".into(),
+            base_url: mock_a.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::DualRelay,
+            openai_auth_scheme: Some(CustomPoolAuthScheme::XApiKey),
+            anthropic_auth_scheme: Some(CustomPoolAuthScheme::Bearer),
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    // 4. Empty pool for cross-pool isolation verification
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "empty-pool".into(),
+            display_name: "Empty".into(),
+            base_url: mock_a.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::DualRelay,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+
+    store
+        .keys_add_bulk_for("key-openai-only", KeyProvider::Custom("openai-only".into()))
+        .unwrap();
+    store
+        .keys_add_bulk_for("key-claude-only", KeyProvider::Custom("claude-only".into()))
+        .unwrap();
+    store
+        .keys_add_bulk_for("key-dual-relay", KeyProvider::Custom("dual-relay".into()))
+        .unwrap();
+
+    let registry = Arc::new(ArcSwap::from_pointee(
+        CustomPoolRegistry::load_from_store(&store).unwrap(),
+    ));
+    let pool = Arc::new(InMemoryKeyPool::load_tracing(store.clone()).unwrap());
+    let observer = RecordingObserver::new();
+    let cfg = Arc::new(ArcSwap::from_pointee(Config {
+        port: 0,
+        proxy_api_key: "sk-kp-secret".into(),
+        ..Config::default()
+    }));
+    let state = AppState::build_live_with_pools(
+        cfg,
+        registry.clone(),
+        pool.clone(),
+        observer.clone(),
+        build_http_client().unwrap(),
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let proxy = format!("http://{addr}");
+
+    // Proxy auth gate applies to /p/<slug>/v1/*
+    let unauth = client()
+        .post(format!("{proxy}/p/openai-only/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // Browser Origin gate applies to /p/<slug>/v1/*
+    let blocked = client()
+        .post(format!("{proxy}/p/openai-only/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .header("origin", "https://evil.example")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 403);
+
+    // OpenAI-compatible forwards /chat/completions with Bearer, no OpenRouter headers,
+    // and never triggers the OpenRouter Claude $5 gate even with anthropic/claude-* model.
+    let body = r#"{"model":"anthropic/claude-sonnet-4","messages":[]}"#;
+    let resp = client()
+        .post(format!("{proxy}/p/openai-only/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let last = mock_a.requests().pop().unwrap();
+    assert_eq!(last.path, "/v1/chat/completions");
+    assert_eq!(last.header("authorization"), Some("Bearer key-openai-only"));
+    assert!(!last.has_header("x-api-key"));
+    assert!(!last.has_header("http-referer"));
+    assert!(!last.has_header("x-title"));
+    assert_eq!(last.body.as_ref(), body.as_bytes());
+
+    // OpenAI-compatible rejects /messages with 404 notRouted in Anthropic error dialect.
+    let disabled_msg = client()
+        .post(format!("{proxy}/p/openai-only/v1/messages"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_msg.status(), 404);
+    let err_json: Value = disabled_msg.json().await.unwrap();
+    assert_eq!(err_json["type"], "error");
+    assert_eq!(err_json["error"]["type"], "invalid_request_error");
+
+    // Anthropic-compatible forwards /messages with x-api-key, rejects /chat/completions with OpenAI dialect 404.
+    let resp = client()
+        .post(format!("{proxy}/p/claude-only/v1/messages"))
+        .header("x-api-key", "sk-kp-secret")
+        .body(r#"{"model":"claude-sonnet-4-20250514"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let last = mock_a.requests().pop().unwrap();
+    assert_eq!(last.path, "/v1/messages");
+    assert_eq!(last.header("x-api-key"), Some("key-claude-only"));
+    assert!(!last.has_header("authorization"));
+
+    let disabled_chat = client()
+        .post(format!("{proxy}/p/claude-only/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_chat.status(), 404);
+    let err_json: Value = disabled_chat.json().await.unwrap();
+    assert_eq!(err_json["error"]["type"], "invalid_request_error");
+    assert!(err_json.get("type").is_none());
+
+    // DualRelay with auth overrides sends x-api-key for OpenAI and Bearer for Anthropic.
+    let resp = client()
+        .post(format!("{proxy}/p/dual-relay/v1/responses"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let last = mock_a.requests().pop().unwrap();
+    assert_eq!(last.path, "/v1/responses");
+    assert_eq!(last.header("x-api-key"), Some("key-dual-relay"));
+
+    let resp = client()
+        .post(format!("{proxy}/p/dual-relay/v1/messages"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let last = mock_a.requests().pop().unwrap();
+    assert_eq!(last.path, "/v1/messages");
+    assert_eq!(last.header("authorization"), Some("Bearer key-dual-relay"));
+
+    // Cross-pool isolation: empty-pool returns 503 noKeys, never borrows from other custom pools;
+    // OpenRouter /v1/chat/completions also returns 503 noKeys, never borrows custom keys.
+    let no_custom = client()
+        .post(format!("{proxy}/p/empty-pool/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_custom.status(), 503);
+
+    let no_or = client()
+        .post(format!("{proxy}/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_or.status(), 503);
+
+    // Unknown slug returns 404 notRouted.
+    let unknown = client()
+        .post(format!("{proxy}/p/does-not-exist/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(
+        observer.logs().last().unwrap().error_kind,
+        Some(ErrorKind::NotRouted)
+    );
+
+    // /health lists customPools summary with hasKey.
+    let health: Value = client()
+        .get(format!("{proxy}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["hasKey"], true);
+    assert_eq!(health["hasOpenRouterKey"], false);
+    assert_eq!(health["customPools"].as_array().unwrap().len(), 4);
+
+    // ArcSwap hot update: repoint openai-only from mock_a -> mock_b with zero restart.
+    store
+        .custom_pools_update(UpdateCustomPoolInput {
+            slug: "openai-only".into(),
+            display_name: "OpenAI Only".into(),
+            base_url: mock_b.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::TrafficOnly,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+    registry.store(Arc::new(
+        CustomPoolRegistry::load_from_store(&store).unwrap(),
+    ));
+
+    let resp = client()
+        .post(format!("{proxy}/p/openai-only/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(mock_b.only_request().path, "/v1/chat/completions");
+
+    // Hot delete: removing from registry makes next request immediately 404 notRouted.
+    store.custom_pools_delete_cascade("openai-only").unwrap();
+    pool.remove_provider(&KeyProvider::Custom("openai-only".into()));
+    registry.store(Arc::new(
+        CustomPoolRegistry::load_from_store(&store).unwrap(),
+    ));
+
+    let after_delete = client()
+        .post(format!("{proxy}/p/openai-only/v1/chat/completions"))
+        .header("authorization", "Bearer sk-kp-secret")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_delete.status(), 404);
+}
+
+#[tokio::test]
+async fn anthropic_compatible_models_route_uses_anthropic_auth_override() {
+    use arc_swap::ArcSwap;
+    use orp_core::keypool::InMemoryKeyPool;
+    use orp_core::provider::CustomPoolRegistry;
+    use orp_core::proxy::{build_http_client, router, AppState, RecordingObserver};
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolAuthScheme, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+    use orp_core::Config;
+
+    let mock = MockUpstream::start(Behavior::Echo).await;
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "anthropic-bearer".into(),
+            display_name: "Anthropic Bearer".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::AnthropicCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: Some(CustomPoolAuthScheme::Bearer),
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
+            liveness_model: None,
+            key_prefix_hint: None,
+        })
+        .unwrap();
+    store
+        .keys_add_bulk_for(
+            "sk-ant-bearer-key",
+            KeyProvider::Custom("anthropic-bearer".into()),
+        )
+        .unwrap();
+
+    let registry = Arc::new(ArcSwap::from_pointee(
+        CustomPoolRegistry::load_from_store(&store).unwrap(),
+    ));
+    let pool = Arc::new(InMemoryKeyPool::load_tracing(store).unwrap());
+    let state = AppState::build_live_with_pools(
+        Arc::new(ArcSwap::from_pointee(Config {
+            port: 0,
+            ..Config::default()
+        })),
+        registry,
+        pool,
+        RecordingObserver::new(),
+        build_http_client().unwrap(),
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let proxy = format!("http://{addr}");
+
+    let models_resp = client()
+        .get(format!("{proxy}/p/anthropic-bearer/v1/models"))
+        .header("anthropic-version", "2023-06-01")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), 200);
+
+    let messages_resp = client()
+        .post(format!("{proxy}/p/anthropic-bearer/v1/messages"))
+        .header("anthropic-version", "2023-06-01")
+        .body(r#"{"model":"claude-sonnet-4-20250514"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(messages_resp.status(), 200);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/v1/models");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Bearer sk-ant-bearer-key")
+    );
+    assert!(!requests[0].has_header("x-api-key"));
+    assert_eq!(requests[0].header("anthropic-version"), Some("2023-06-01"));
+
+    assert_eq!(requests[1].path, "/v1/messages");
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some("Bearer sk-ant-bearer-key")
+    );
+    assert!(!requests[1].has_header("x-api-key"));
+}
