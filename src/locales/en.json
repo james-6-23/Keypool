@@ -121,6 +121,7 @@
     }
   },
   "common": {
+    "undo": "Undo",
     "cancel": "Cancel",
     "save": "Save",
     "reset": "Reset",
@@ -259,7 +260,8 @@
       "keysUsed": "Active keys"
     },
     "timeline": {
-      "title": "Request & token timeline"
+      "title": "Request & token timeline",
+      "zoomHint": "Most traffic is recent — view {{range}}"
     }
   },
   "settings": {
@@ -728,7 +730,9 @@
       "title": "Key pool",
       "subtitle": "Select a metric to open the key list with that filter applied.",
       "claudeRoutable": "Claude routable",
-      "claudeAvailable": "Claude available"
+      "claudeAvailable": "Claude available",
+      "emptyTitle": "No keys in this pool yet",
+      "emptyHint": "Import keys to see availability, cooldowns and balance here"
     },
     "openLogs": "All logs",
     "hero": {
@@ -893,6 +897,7 @@
     "refreshCredits": "Refresh credits",
     "deleteKey": "Delete key",
     "copyKey": "Copy full key",
+    "moreActions": "More actions",
     "showKey": "Show full key",
     "hideKey": "Hide key",
     "tokensTitle": "{{formatted}} tokens",
@@ -958,6 +963,8 @@
       "deleted": "Deleted {{count}} keys",
       "deleteFailed": "Delete failed",
       "toggleFailed": "Could not change key",
+      "disabledOne": "Disabled {{name}}",
+      "enabledOne": "Enabled {{name}}",
       "copied": "Copied to clipboard",
       "copiedSelected": "Copied {{count}} keys, one per line",
       "copyFailed": "Could not copy",
@@ -976,7 +983,7 @@
       "model": "Probe model",
       "modelProbesEmpty": "No model probes recorded for this key yet",
       "testAnotherModel": "Test this key with another model",
-      "customModelPlaceholder": "OpenRouter model ID (e.g. openai/gpt-4o-mini)",
+      "customModelPlaceholder": "Model ID, e.g. openai/gpt-4o-mini",
       "reprobeModel": "Re-probe model",
       "probeWithModel": "Probe with model",
       "probeWithDefault": "Use default ({{model}})",

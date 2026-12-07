@@ -406,18 +406,39 @@ function KeyDetailBody({
         {apiKey.provider === 'openRouter' && (
           <Section title={t('keys.detail.claude')}>
             {modelProbes.length === 0 ? (
-              <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-[11.5px] text-muted-foreground">
-                <span>
-                  {isProbing
-                    ? t('keys.claude.checking')
-                    : t('keys.detail.modelProbesEmpty')}
+              <div className="flex items-center gap-2.5 px-3 py-3">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.05] text-muted-foreground">
+                  {isProbing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                  ) : (
+                    <Stethoscope className="h-3.5 w-3.5" />
+                  )}
                 </span>
-                {isProbing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                ) : (
-                  <span className="font-mono text-[10.5px] opacity-75">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] text-foreground/85">
+                    {isProbing
+                      ? t('keys.claude.checking')
+                      : t('keys.detail.modelProbesEmpty')}
+                  </div>
+                  <div
+                    className="truncate font-mono text-[10.5px] text-muted-foreground"
+                    title={probeModel}
+                  >
                     {probeModel}
-                  </span>
+                  </div>
+                </div>
+                {!isProbing && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={actionsDisabled}
+                    onClick={() => onProbe(apiKey, probeModel)}
+                    className="h-7 shrink-0 gap-1 px-2.5 text-[11px]"
+                  >
+                    <Stethoscope className="h-3 w-3" />
+                    {t('keys.detail.probeCustomSubmit')}
+                  </Button>
                 )}
               </div>
             ) : (

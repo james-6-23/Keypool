@@ -292,7 +292,10 @@ function CopyableEndpointRow({
         <div className="text-[10.5px] font-medium text-muted-foreground">
           {label}
         </div>
-        <div className="mt-0.5 truncate font-mono text-[11.5px] text-foreground">
+        <div
+          className="mt-0.5 truncate font-mono text-[11.5px] text-foreground"
+          title={value}
+        >
           {value}
         </div>
       </div>
@@ -1040,12 +1043,12 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           onCopy={(v) => copyText(v)}
                         />
                       </div>
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="flex flex-wrap gap-2 pt-1">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-8 gap-1.5 text-[11.5px]"
+                          className="h-8 flex-1 gap-1.5 whitespace-nowrap text-[11.5px]"
                           onClick={() =>
                             copyText(
                               curlSnippet,
@@ -1054,7 +1057,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           }
                         >
                           <Copy className="h-3 w-3" aria-hidden />
-                          <span className="truncate">
+                          <span>
                             {t('settings.card.quickConnect.copyCurl')}
                           </span>
                         </Button>
@@ -1062,7 +1065,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-8 gap-1.5 text-[11.5px]"
+                          className="h-8 flex-1 gap-1.5 whitespace-nowrap text-[11.5px]"
                           onClick={() =>
                             copyText(
                               claudeCodeSnippet,
@@ -1071,7 +1074,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                           }
                         >
                           <Copy className="h-3 w-3" aria-hidden />
-                          <span className="truncate">
+                          <span>
                             {t('settings.card.quickConnect.copyClaudeEnv')}
                           </span>
                         </Button>

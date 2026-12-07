@@ -126,7 +126,9 @@ export function OutcomeCell({ log }: { log: RequestLog }) {
 
   if (errorKind === null) {
     return (
-      <span className="tabular inline-flex rounded-md bg-status-active/12 px-1.5 py-[3px] text-[11px] font-semibold leading-none text-status-active">
+      // Success is the common case: keep it quiet so the coloured failures
+      // are what the eye lands on when scanning a long log.
+      <span className="tabular inline-flex px-1.5 py-[3px] text-[11px] font-medium leading-none text-muted-foreground">
         {clientStatus}
       </span>
     );

@@ -8,6 +8,7 @@ import {
   Radio,
   Square,
   Terminal,
+  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -51,7 +52,13 @@ import {
 import { useLiveFeed } from '@/stores/LiveFeedProvider';
 import { useWorkbench } from '@/stores/workbenchStore';
 import { QueryErrorState } from '@/components/QueryErrorState';
-import { cn, formatClock, formatCompact, formatNumber, formatUptime } from '@/lib/utils';
+import {
+  cn,
+  formatClock,
+  formatCompact,
+  formatNumber,
+  formatUptime,
+} from '@/lib/utils';
 
 function PoolCard({
   provider,
@@ -59,12 +66,16 @@ function PoolCard({
   keys,
   probeModel,
   onSelectView,
+  onImport,
 }: {
   provider: KeyProvider;
   customPool?: CustomPool;
   keys: ApiKey[];
   probeModel: string;
-  onSelectView: (view: Parameters<ReturnType<typeof useWorkbench>['openKeysWithView']>[0]) => void;
+  onSelectView: (
+    view: Parameters<ReturnType<typeof useWorkbench>['openKeysWithView']>[0],
+  ) => void;
+  onImport: () => void;
 }) {
   const { t } = useTranslation();
   const active = keys.filter((k) => k.status === 'active').length;
@@ -76,7 +87,9 @@ function PoolCard({
 
   const claudeAvail =
     provider === 'openRouter'
-      ? keys.filter((k) => persistedClaudeProbeState(k, probeModel) === 'available').length
+      ? keys.filter(
+          (k) => persistedClaudeProbeState(k, probeModel) === 'available',
+        ).length
       : 0;
   const claudeRoutable =
     provider === 'openRouter'
@@ -101,18 +114,18 @@ function PoolCard({
         <div className="flex min-w-0 items-center gap-2">
           <PoolIcon provider={provider} pool={customPool} size={16} />
           <span className="panel-title truncate">
-            {customPool
-              ? customPool.displayName
-              : t(`providers.${provider}`)}
+            {customPool ? customPool.displayName : t(`providers.${provider}`)}
           </span>
           <span className="tabular rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
             {total}
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="tabular text-[14px] font-semibold tracking-tight text-foreground">
-            {balanceText}
-          </span>
+          {total > 0 && (
+            <span className="tabular text-[14px] font-semibold tracking-tight text-foreground">
+              {balanceText}
+            </span>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -126,141 +139,174 @@ function PoolCard({
         </div>
       </div>
 
-      <div className="space-y-3 p-4">
-        {/* Segmented pool health bar */}
-        <div
-          className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
-          aria-hidden
-        >
-          {active > 0 && (
-            <div
-              className="bg-status-active transition-all duration-300"
-              style={{ width: `${pct(active)}%` }}
-            />
-          )}
-          {cooling > 0 && (
-            <div
-              className="bg-status-cooling transition-all duration-300"
-              style={{ width: `${pct(cooling)}%` }}
-            />
-          )}
-          {dead > 0 && (
-            <div
-              className="bg-status-dead transition-all duration-300"
-              style={{ width: `${pct(dead)}%` }}
-            />
-          )}
-          {disabled > 0 && (
-            <div
-              className="bg-status-disabled/60 transition-all duration-300"
-              style={{ width: `${pct(disabled)}%` }}
-            />
+      {total === 0 ? (
+        // An empty pool has nothing to break down: a row of zeros and an
+        // empty bar read as "broken", so offer the next step instead.
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-6 text-center">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-foreground/[0.05] ring-1 ring-border/60">
+            <PoolIcon provider={provider} pool={customPool} size={18} />
+          </span>
+          <div className="space-y-0.5">
+            <div className="text-[13px] font-medium text-foreground/90">
+              {t('dashboard.pool.emptyTitle')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {t('dashboard.pool.emptyHint')}
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="mt-0.5 h-7 gap-1.5 rounded-full px-3 text-[11.5px]"
+            onClick={onImport}
+          >
+            <Upload className="h-3 w-3" aria-hidden />
+            {t('keys.import')}
+          </Button>
+          {customPool && (
+            <code className="code-chip text-[10.5px] text-muted-foreground">
+              /p/{customPool.slug}/v1
+            </code>
           )}
         </div>
+      ) : (
+        <div className="space-y-3 p-4">
+          {/* Segmented pool health bar */}
+          <div
+            className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
+            aria-hidden
+          >
+            {active > 0 && (
+              <div
+                className="bg-status-active transition-all duration-300"
+                style={{ width: `${pct(active)}%` }}
+              />
+            )}
+            {cooling > 0 && (
+              <div
+                className="bg-status-cooling transition-all duration-300"
+                style={{ width: `${pct(cooling)}%` }}
+              />
+            )}
+            {dead > 0 && (
+              <div
+                className="bg-status-dead transition-all duration-300"
+                style={{ width: `${pct(dead)}%` }}
+              />
+            )}
+            {disabled > 0 && (
+              <div
+                className="bg-status-disabled/60 transition-all duration-300"
+                style={{ width: `${pct(disabled)}%` }}
+              />
+            )}
+          </div>
 
-        {/* Clickable metric tiles */}
-        <div className="grid grid-cols-4 gap-2">
-          <button
-            type="button"
-            onClick={() => onSelectView('active')}
-            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-active/50 hover:bg-status-active/[0.04]"
-          >
-            <div className="text-[11px] text-muted-foreground">
-              {t('keyStatus.active.label')}
-            </div>
-            <div className="tabular mt-0.5 text-[16px] font-semibold text-status-active">
-              {active}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectView('cooling')}
-            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-cooling/50 hover:bg-status-cooling/[0.04]"
-          >
-            <div className="text-[11px] text-muted-foreground">
-              {t('keyStatus.cooling.label')}
-            </div>
-            <div className="tabular mt-0.5 text-[16px] font-semibold text-status-cooling">
-              {cooling}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectView('dead')}
-            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-dead/50 hover:bg-status-dead/[0.04]"
-          >
-            <div className="text-[11px] text-muted-foreground">
-              {t('keyStatus.dead.label')}
-            </div>
-            <div className="tabular mt-0.5 text-[16px] font-semibold text-status-dead">
-              {dead}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectView('disabled')}
-            className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-border hover:bg-muted/40"
-          >
-            <div className="text-[11px] text-muted-foreground">
-              {t('keyStatus.disabled.label')}
-            </div>
-            <div className="tabular mt-0.5 text-[16px] font-semibold text-muted-foreground">
-              {disabled}
-            </div>
-          </button>
-        </div>
-
-        {/* Provider-specific capability / health footer */}
-        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11.5px]">
-          {provider === 'openRouter' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => onSelectView('claudeRoutable')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-status-active" />
-                <span>{t('dashboard.pool.claudeRoutable')}</span>
-                <strong className="tabular">{claudeRoutable}</strong>
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectView('claudeAvailable')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
-              >
-                <span>{t('dashboard.pool.claudeAvailable')}</span>
-                <strong className="tabular">{claudeAvail}</strong>
-              </button>
-            </>
-          ) : customPool ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground">
-              <code className="code-chip text-[10.5px]">
-                /p/{customPool.slug}/v1
-              </code>
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
-                {t(`pools.protocol.${customPool.protocolPreset}.title`)}
-              </span>
-            </div>
-          ) : (
-            <span className="text-muted-foreground">
-              {t('dashboard.balances.checkedCount', {
-                checked: checkedKeys,
-                total,
-              })}
-            </span>
-          )}
-          {unauthorized > 0 && (
+          {/* Clickable metric tiles */}
+          <div className="grid grid-cols-4 gap-2">
             <button
               type="button"
-              onClick={() => onSelectView('creditsRefreshFailed')}
-              className="ml-auto inline-flex items-center gap-1 rounded-full border border-status-dead/20 bg-status-dead/10 px-2.5 py-1 font-medium text-status-dead hover:bg-status-dead/20"
+              onClick={() => onSelectView('active')}
+              className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-active/50 hover:bg-status-active/[0.04]"
             >
-              <AlertTriangle className="h-3 w-3" aria-hidden />
-              <span>401 · {unauthorized}</span>
+              <div className="text-[11px] text-muted-foreground">
+                {t('keyStatus.active.label')}
+              </div>
+              <div className="tabular mt-0.5 text-[16px] font-semibold text-status-active">
+                {active}
+              </div>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => onSelectView('cooling')}
+              className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-cooling/50 hover:bg-status-cooling/[0.04]"
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t('keyStatus.cooling.label')}
+              </div>
+              <div className="tabular mt-0.5 text-[16px] font-semibold text-status-cooling">
+                {cooling}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectView('dead')}
+              className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-status-dead/50 hover:bg-status-dead/[0.04]"
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t('keyStatus.dead.label')}
+              </div>
+              <div className="tabular mt-0.5 text-[16px] font-semibold text-status-dead">
+                {dead}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectView('disabled')}
+              className="rounded-xl border border-border/50 bg-background/50 px-3 py-2 text-left transition-colors dark:bg-white/[0.03] hover:border-border hover:bg-muted/40"
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t('keyStatus.disabled.label')}
+              </div>
+              <div className="tabular mt-0.5 text-[16px] font-semibold text-muted-foreground">
+                {disabled}
+              </div>
+            </button>
+          </div>
+
+          {/* Provider-specific capability / health footer */}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11.5px]">
+            {provider === 'openRouter' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectView('claudeRoutable')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-status-active" />
+                  <span>{t('dashboard.pool.claudeRoutable')}</span>
+                  <strong className="tabular">{claudeRoutable}</strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectView('claudeAvailable')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-foreground/[0.035] px-2.5 py-1 text-foreground/90 transition-colors hover:bg-foreground/[0.07]"
+                >
+                  <span>{t('dashboard.pool.claudeAvailable')}</span>
+                  <strong className="tabular">{claudeAvail}</strong>
+                </button>
+              </>
+            ) : customPool ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground">
+                <code className="code-chip text-[10.5px]">
+                  /p/{customPool.slug}/v1
+                </code>
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
+                  {t(`pools.protocol.${customPool.protocolPreset}.title`)}
+                </span>
+              </div>
+            ) : (
+              <span className="text-muted-foreground">
+                {t('dashboard.balances.checkedCount', {
+                  checked: checkedKeys,
+                  total,
+                })}
+              </span>
+            )}
+            {unauthorized > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectView('creditsRefreshFailed')}
+                className="ml-auto inline-flex items-center gap-1 rounded-full border border-status-dead/20 bg-status-dead/10 px-2.5 py-1 font-medium text-status-dead hover:bg-status-dead/20"
+              >
+                <AlertTriangle className="h-3 w-3" aria-hidden />
+                <span>401 · {unauthorized}</span>
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -343,7 +389,8 @@ export function DashboardScreen() {
     if (wb.providerScope === 'all') return liveFeed;
     const scope = wb.providerScope;
     return liveFeed.filter((item) => {
-      const ep = item.state === 'inFlight' ? item.started.endpoint : item.log.endpoint;
+      const ep =
+        item.state === 'inFlight' ? item.started.endpoint : item.log.endpoint;
       return isEndpointForProvider(ep, scope);
     });
   }, [liveFeed, wb.providerScope]);
@@ -566,15 +613,19 @@ export function DashboardScreen() {
         <div
           className={cn(
             'grid gap-4',
-            wb.providerScope === 'all' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1',
+            wb.providerScope === 'all'
+              ? 'grid-cols-1 lg:grid-cols-2'
+              : 'grid-cols-1',
           )}
         >
-          {(wb.providerScope === 'all' || wb.providerScope === 'openRouter') && (
+          {(wb.providerScope === 'all' ||
+            wb.providerScope === 'openRouter') && (
             <PoolCard
               provider="openRouter"
               keys={openRouterKeys}
               probeModel={probeModel}
               onSelectView={(view) => wb.openKeysWithView(view, 'openRouter')}
+              onImport={() => wb.openImportDialog('openRouter')}
             />
           )}
           {(wb.providerScope === 'all' || wb.providerScope === 'deepSeek') && (
@@ -583,6 +634,7 @@ export function DashboardScreen() {
               keys={deepSeekKeys}
               probeModel={probeModel}
               onSelectView={(view) => wb.openKeysWithView(view, 'deepSeek')}
+              onImport={() => wb.openImportDialog('deepSeek')}
             />
           )}
           {customPools
@@ -601,6 +653,7 @@ export function DashboardScreen() {
                   keys={allKeys.filter((k) => k.provider === pid)}
                   probeModel={probeModel}
                   onSelectView={(view) => wb.openKeysWithView(view, pid)}
+                  onImport={() => wb.openImportDialog(pid)}
                 />
               );
             })}
@@ -615,16 +668,20 @@ export function DashboardScreen() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="seg-track max-w-full overflow-x-auto">
-                {(
-                  [
-                    { id: 'openRouter' as KeyProvider, label: t('providers.openRouter') },
-                    { id: 'deepSeek' as KeyProvider, label: t('providers.deepSeek') },
-                    ...customPools.map((pool) => ({
-                      id: customProviderId(pool.slug) as KeyProvider,
-                      label: pool.displayName,
-                    })),
-                  ]
-                ).map((item) => (
+                {[
+                  {
+                    id: 'openRouter' as KeyProvider,
+                    label: t('providers.openRouter'),
+                  },
+                  {
+                    id: 'deepSeek' as KeyProvider,
+                    label: t('providers.deepSeek'),
+                  },
+                  ...customPools.map((pool) => ({
+                    id: customProviderId(pool.slug) as KeyProvider,
+                    label: pool.displayName,
+                  })),
+                ].map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -671,7 +728,9 @@ export function DashboardScreen() {
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] text-zinc-400">
                 <span className="font-mono">
                   {connectProviderLabel} ·{' '}
-                  {connectClient === 'claude' ? 'Anthropic / Claude Code' : 'OpenAI Compatible'}
+                  {connectClient === 'claude'
+                    ? 'Anthropic / Claude Code'
+                    : 'OpenAI Compatible'}
                 </span>
                 <button
                   type="button"

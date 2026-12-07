@@ -3,12 +3,18 @@ import {
   FlaskConical,
   History,
   Loader2,
+  Plus,
   Search,
   Upload,
   X,
 } from 'lucide-react';
 import { PoolIcon } from '@/components/PoolIcon';
 import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useKeys, usePools } from '@/hooks/useIpc';
 import { useKeyImportProgress } from '@/hooks/useIpcEvents';
 import { useKeyCreditRefreshTask } from '@/hooks/useKeyCreditRefreshTask';
@@ -91,6 +97,10 @@ export function TopBar() {
   const isHistory = wb.screen === 'history';
   // Lab runs and their history are not tied to a key pool.
   const showScopeSwitcher = wb.screen !== 'settings' && !isLab && !isHistory;
+  // Importing keys is the primary action only where keys are the subject.
+  // Logs / usage / settings have no natural primary action; ⌘K still offers
+  // import from anywhere.
+  const showImport = wb.screen === 'dashboard' || wb.screen === 'keys';
 
   return (
     <header
@@ -138,6 +148,23 @@ export function TopBar() {
               );
             })}
           </div>
+        )}
+        {showScopeSwitcher && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t('pools.newButton')}
+                onClick={() => wb.requestNewPool()}
+                className="glass-pill -ml-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-all hover:text-foreground hover:brightness-[1.03] active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {t('pools.newButton')}
+            </TooltipContent>
+          </Tooltip>
         )}
       </div>
 
@@ -209,7 +236,7 @@ export function TopBar() {
             <FlaskConical className="h-3.5 w-3.5" aria-hidden />
             <span className="workbench-label-wide">{t('history.newTest')}</span>
           </Button>
-        ) : (
+        ) : showImport ? (
           <Button
             type="button"
             size="sm"
@@ -219,7 +246,7 @@ export function TopBar() {
             <Upload className="h-3.5 w-3.5" aria-hidden />
             <span className="workbench-label-wide">{t('keys.import')}</span>
           </Button>
-        )}
+        ) : null}
       </div>
     </header>
   );

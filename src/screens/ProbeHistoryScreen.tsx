@@ -1031,7 +1031,11 @@ export function ProbeHistoryScreen() {
                     className="seg-item gap-1 px-2 text-[11px]"
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    <span className="hidden xl:inline">{opt.label}</span>
+                    {/* Only the current layout spells itself out; the
+                        rest are icon + tooltip to keep the band compact. */}
+                    {active && (
+                      <span className="hidden xl:inline">{opt.label}</span>
+                    )}
                   </button>
                 );
               })}

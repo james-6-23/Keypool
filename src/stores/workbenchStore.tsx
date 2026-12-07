@@ -84,6 +84,9 @@ export interface WorkbenchState {
   importDialogOpen: boolean;
   importDialogProvider: KeyProvider;
   commandPaletteOpen: boolean;
+  // Set by the TopBar "+" next to the pool switcher. KeysScreen owns the
+  // custom-pool dialog, opens it and clears the flag.
+  newPoolRequested: boolean;
 
   // Endpoint Lab coordination (TopBar / Popover / CommandPalette -> Lab)
   pendingLabAction: PendingLabAction | null;
@@ -112,6 +115,8 @@ export interface WorkbenchActions {
   openImportDialog: (provider?: KeyProvider) => void;
   closeImportDialog: () => void;
   setCommandPaletteOpen: Dispatch<boolean>;
+  requestNewPool: () => void;
+  clearNewPoolRequest: () => void;
 
   // Cross-screen drill-down helpers
   openKeysWithView: (view: KeyListView, provider?: KeyProviderFilter) => void;
@@ -161,6 +166,7 @@ const INITIAL_STATE: WorkbenchState = {
   importDialogOpen: false,
   importDialogProvider: 'openRouter',
   commandPaletteOpen: false,
+  newPoolRequested: false,
   pendingLabAction: null,
   labHistoryOpen: false,
   labResetNonce: 0,
@@ -307,6 +313,10 @@ export function createWorkbenchStore(
     },
     setLabHistoryOpen: dispatcher('labHistoryOpen'),
     triggerLabReset: () => setState({ labResetNonce: state.labResetNonce + 1 }),
+    requestNewPool: () => {
+      navigateWithGuard('keys', () => setState({ newPoolRequested: true }));
+    },
+    clearNewPoolRequest: () => setState({ newPoolRequested: false }),
     setLabStatus: dispatcher('labStatus'),
     openHistoryRun: (runId) => {
       navigateWithGuard('history', () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Zap } from 'lucide-react';
 import { Toaster } from 'sonner';
+import { TOAST_ICONS } from '@/components/toastIcons';
 import { useIpcEventBridge } from '@/hooks/useIpcEvents';
 import {
   useKeys,
@@ -241,9 +242,9 @@ function PopoverContent() {
       <Toaster
         position="top-center"
         theme={theme}
-        toastOptions={{
-          className: 'text-[11.5px] py-2 px-3',
-        }}
+        className="app-toaster app-toaster-compact"
+        offset={10}
+        icons={TOAST_ICONS}
       />
     </div>
   );

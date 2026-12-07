@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { TopBar } from '@/components/layout/TopBar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { KeyCreditRefreshTaskProvider } from '@/hooks/useKeyCreditRefreshTask';
 import { KeyProbeTaskProvider } from '@/hooks/useKeyProbeTask';
@@ -21,6 +22,8 @@ function renderKeys() {
         <WorkbenchProvider>
           <KeyProbeTaskProvider>
             <KeyCreditRefreshTaskProvider>
+              {/* The pool switcher and its "+" live in the TopBar. */}
+              <TopBar />
               <KeysScreen />
             </KeyCreditRefreshTaskProvider>
           </KeyProbeTaskProvider>
@@ -68,12 +71,19 @@ describe('KeysScreen', () => {
     const user = userEvent.setup();
     renderKeys();
 
-    const deleteButtons = await screen.findAllByRole('button', {
-      name: 'Delete',
-    });
+    // Row delete lives in the row's "More actions" menu.
+    const openRowDelete = async () => {
+      const moreButtons = await screen.findAllByRole('button', {
+        name: 'More actions',
+      });
+      await user.click(moreButtons[0]!);
+      await user.click(
+        await screen.findByRole('menuitem', { name: 'Delete' }),
+      );
+    };
     const beforeCount = (await ipc.keysList()).length;
 
-    await user.click(deleteButtons[0]!);
+    await openRowDelete();
 
     expect(
       await screen.findByText('Delete keys permanently?'),
@@ -85,7 +95,7 @@ describe('KeysScreen', () => {
     expect((await ipc.keysList()).length).toBe(beforeCount);
 
     // Re-open and confirm deletion.
-    await user.click(deleteButtons[0]!);
+    await openRowDelete();
     const confirmButtons = screen.getAllByRole('button', { name: 'Delete' });
     await user.click(confirmButtons[confirmButtons.length - 1]!);
 

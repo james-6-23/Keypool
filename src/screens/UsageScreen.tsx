@@ -1,5 +1,10 @@
 import { useMemo, useState } from 'react';
-import { AlertCircle, ArrowUpRight, RefreshCw } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  ArrowUpRight,
+  RefreshCw,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AnimatedNumber } from '@/components/AnimatedNumber';
 import { EmptyState } from '@/components/EmptyState';
@@ -57,6 +62,24 @@ export function UsageScreen() {
   };
 
   const data = usage.data;
+
+  // When nearly all traffic sits in the newest slice of a long range the
+  // chart is a flat line with one spike; offer the shorter range instead.
+  const zoomHint = useMemo(() => {
+    if (!data) return null;
+    const rangeIndex = RANGES.findIndex((r) => r.id === rangeSpec.id);
+    const shorter = rangeIndex > 0 ? RANGES[rangeIndex - 1] : undefined;
+    if (!shorter) return null;
+    const total = data.timeline.reduce((n, b) => n + b.requests, 0);
+    if (total === 0) return null;
+    const busy = data.timeline.filter((b) => b.requests > 0).length;
+    if (busy > Math.ceil(data.timeline.length / 4)) return null;
+    const cutoff = new Date(data.rangeTo).getTime() - shorter.ms;
+    const recent = data.timeline
+      .filter((b) => new Date(b.start).getTime() >= cutoff - 1)
+      .reduce((n, b) => n + b.requests, 0);
+    return recent / total >= 0.8 ? shorter : null;
+  }, [data, rangeSpec.id]);
   const visibleByKey = showAllKeys
     ? (data?.byKey ?? [])
     : (data?.byKey ?? []).slice(0, 20);
@@ -163,9 +186,29 @@ export function UsageScreen() {
             <section className="panel">
               <div className="panel-header">
                 <span className="panel-title">{t('usage.timeline.title')}</span>
-                <span className="text-[11.5px] text-muted-foreground">
-                  {t('workbench.usage.clickToInspect')}
-                </span>
+                {zoomHint ? (
+                  <button
+                    type="button"
+                    onClick={() => wb.setUsageRange(zoomHint.id)}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/[0.16]"
+                  >
+                    {t('usage.timeline.zoomHint', {
+                      range: t(`usage.range.${zoomHint.id}`),
+                    })}
+                    <ArrowRight className="h-3 w-3" aria-hidden />
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-3 text-[11.5px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-[2px] bg-primary/75" />
+                      {t('usage.trend.success')}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-[2px] bg-status-dead/85" />
+                      {t('usage.trend.errors')}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="p-4">
                 <TimelineChart

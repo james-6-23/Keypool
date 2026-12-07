@@ -15,6 +15,15 @@ function formatBucketTime(iso: string, spanMs: number): string {
   return date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' });
 }
 
+/** Round a half-scale step up to 1 / 2 / 5 × 10ⁿ so axis ticks are whole, readable numbers. */
+function niceStep(raw: number): number {
+  if (raw <= 1) return 1;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const unit = raw / pow;
+  const nice = unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 5 ? 5 : 10;
+  return nice * pow;
+}
+
 /**
  * Stacked request/error columns over a usage timeline. Plain elements rather
  * than a charting dependency: one bar per bucket and a hover readout is all
@@ -34,11 +43,13 @@ export function TimelineChart({
   const first = buckets[0];
   if (first === undefined) return null;
 
-  const max = Math.max(1, ...buckets.map((b) => b.requests));
+  const peak = Math.max(0, ...buckets.map((b) => b.requests));
+  const step = niceStep(peak / 2);
+  const max = step * 2;
   const total = buckets.reduce((n, b) => n + b.requests, 0);
   const spanMs = new Date(rangeTo).getTime() - new Date(first.start).getTime();
   const bucketEnd = (index: number) => buckets[index + 1]?.start ?? rangeTo;
-  const ticks = [max, Math.round(max / 2), 0];
+  const ticks = [max, step, 0];
   const labelEvery = Math.max(1, Math.ceil(buckets.length / 6));
   const active = hover === null ? null : buckets[hover];
 
@@ -47,7 +58,7 @@ export function TimelineChart({
       role="img"
       aria-label={t('usage.trend.aria', {
         total: formatNumber(total),
-        peak: formatNumber(max),
+        peak: formatNumber(peak),
       })}
       className="flex gap-3"
     >
@@ -94,7 +105,10 @@ export function TimelineChart({
             return (
               <div
                 key={bucket.start}
-                className="group flex h-full min-w-0 flex-1 flex-col justify-end"
+                className={cn(
+                  'group flex h-full min-w-0 flex-1 flex-col justify-end rounded-t-[4px] transition-colors duration-150',
+                  isHover && 'bg-foreground/[0.045]',
+                )}
                 onMouseEnter={() => setHover(index)}
               >
                 <div

@@ -114,6 +114,10 @@ export function LogsScreen() {
   ]);
 
   const logsQuery = useLogs(queryArgs, refreshToken);
+  const totalPages = Math.max(
+    1,
+    Math.ceil((logsQuery.data?.total ?? 0) / PAGE_SIZE),
+  );
   const newCount = useNewRequestCount(refreshToken);
 
   const keyById = useMemo(
@@ -399,11 +403,16 @@ export function LogsScreen() {
                     ? (log.promptTokens ?? 0) + (log.completionTokens ?? 0)
                     : null;
                 const keyMeta = log.keyId ? keyById.get(log.keyId) : undefined;
+                const failed = log.errorKind !== null;
                 return (
                   <Fragment key={log.id}>
                     <tr
                       className={cn(
                         'inset-row row-hover cursor-pointer',
+                        failed &&
+                          (log.clientStatus >= 500
+                            ? 'bg-status-dead/[0.035]'
+                            : 'bg-status-cooling/[0.03]'),
                         expanded && 'bg-foreground/[0.03]',
                       )}
                       onClick={() =>
@@ -412,7 +421,18 @@ export function LogsScreen() {
                         )
                       }
                     >
-                      <td className="px-3 py-2 text-muted-foreground">
+                      <td className="relative px-3 py-2 text-muted-foreground">
+                        {failed && (
+                          <span
+                            aria-hidden
+                            className={cn(
+                              'absolute inset-y-1.5 left-0 w-[2px] rounded-full',
+                              log.clientStatus >= 500
+                                ? 'bg-status-dead/80'
+                                : 'bg-status-cooling/80',
+                            )}
+                          />
+                        )}
                         {expanded ? (
                           <ChevronDown className="h-3.5 w-3.5" aria-hidden />
                         ) : (
@@ -458,7 +478,7 @@ export function LogsScreen() {
                           <span
                             title={t('workbench.logs.streamActive')}
                             aria-label={t('workbench.logs.streamActive')}
-                            className="inline-flex items-center justify-center text-primary"
+                            className="inline-flex items-center justify-center text-muted-foreground/80"
                           >
                             <Radio className="h-3.5 w-3.5" />
                           </span>
@@ -597,6 +617,12 @@ export function LogsScreen() {
           </Button>
           <span className="tabular px-2 text-[12px] font-medium text-foreground">
             {pageNumber}
+            {totalPages > 1 && (
+              <span className="font-normal text-muted-foreground">
+                {' '}
+                / {totalPages}
+              </span>
+            )}
           </span>
           <Button
             type="button"

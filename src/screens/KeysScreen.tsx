@@ -19,11 +19,12 @@ import {
   Copy,
   Loader2,
   Minus,
+  MoreHorizontal,
   Pencil,
-  Plus,
   Power,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Search,
   Stethoscope,
   Trash2,
@@ -259,7 +260,12 @@ interface PendingDelete {
 
 export function KeysScreen() {
   const { t } = useTranslation();
-  const wb = useWorkbench('inspectedKeyId', 'keysFilter', 'providerScope');
+  const wb = useWorkbench(
+    'inspectedKeyId',
+    'keysFilter',
+    'providerScope',
+    'newPoolRequested',
+  );
   const keysQuery = useKeys();
   const poolsQuery = usePools();
   const statusQuery = useServerStatus();
@@ -294,6 +300,15 @@ export function KeysScreen() {
     null,
   );
   const [copiedPoolRoute, setCopiedPoolRoute] = useState(false);
+
+  // The pool switcher (and its "+") lives in the TopBar; it asks us to open
+  // the create dialog through the workbench store.
+  useEffect(() => {
+    if (!wb.newPoolRequested) return;
+    setEditingPool(null);
+    setPoolDialogOpen(true);
+    wb.clearNewPoolRequest();
+  }, [wb]);
   const { keysTableDensity } = useUiPreferences();
   const rowHeight =
     keysTableDensity === 'comfortable'
@@ -786,9 +801,30 @@ export function KeysScreen() {
 
   const handleToggleEnabled = (key: ApiKey) => {
     const nextEnabled = key.status === 'disabled';
+    const name = key.label || key.keyMasked;
     setKeyEnabled.mutate(
       { id: key.id, enabled: nextEnabled },
       {
+        onSuccess: () => {
+          // Toggling is trivially reversible, so confirm with an undo
+          // instead of a dialog.
+          toast.success(
+            t(nextEnabled ? 'keys.toast.enabledOne' : 'keys.toast.disabledOne', {
+              name,
+            }),
+            {
+              id: `key-toggle-${key.id}`,
+              action: {
+                label: t('common.undo'),
+                onClick: () =>
+                  setKeyEnabled.mutate(
+                    { id: key.id, enabled: !nextEnabled },
+                    { onError: (err) => toast.error(err.message) },
+                  ),
+              },
+            },
+          );
+        },
         onError: (err) => toast.error(err.message),
       },
     );
@@ -802,7 +838,7 @@ export function KeysScreen() {
   const showClaudeCol =
     providerScope === 'all' || providerScope === 'openRouter';
   const gridColsClass = showClaudeCol
-    ? 'grid-cols-[26px_minmax(210px,1.9fr)_minmax(96px,0.95fr)_minmax(86px,0.8fr)_minmax(76px,0.75fr)_minmax(68px,0.65fr)_minmax(78px,0.75fr)_134px]'
+    ? 'grid-cols-[26px_minmax(210px,1.9fr)_minmax(96px,0.95fr)_minmax(86px,0.8fr)_minmax(76px,0.75fr)_minmax(68px,0.65fr)_minmax(78px,0.75fr)_112px]'
     : 'grid-cols-[26px_minmax(220px,2.1fr)_minmax(96px,0.95fr)_minmax(92px,0.85fr)_minmax(72px,0.7fr)_minmax(82px,0.8fr)_108px]';
 
   const statusPills: ReadonlyArray<{
@@ -903,112 +939,6 @@ export function KeysScreen() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden px-4 pb-3 pt-1">
       <div className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
-        {/* Dynamic Provider Pool Tab Bar */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/45 bg-foreground/[0.02] px-4 py-2">
-          <div
-            role="tablist"
-            aria-label={t('app.keyPoolsAria')}
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
-          >
-            {(
-              [
-                {
-                  id: 'all' as const,
-                  label: t('workbench.scope.all'),
-                  count: allKeys.length,
-                },
-                {
-                  id: 'openRouter' as const,
-                  label: t('providers.openRouter'),
-                  count: allKeys.filter((k) => k.provider === 'openRouter')
-                    .length,
-                },
-                {
-                  id: 'deepSeek' as const,
-                  label: t('providers.deepSeek'),
-                  count: allKeys.filter((k) => k.provider === 'deepSeek').length,
-                },
-              ] as const
-            ).map((tab) => {
-              const active = providerScope === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => wb.setProviderScope(tab.id)}
-                  className={cn(
-                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all',
-                    active
-                      ? 'border-primary/40 bg-primary/12 text-foreground shadow-sm'
-                      : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
-                  )}
-                >
-                  {tab.id !== 'all' && <PoolIcon provider={tab.id} size={13} />}
-                  <span>{tab.label}</span>
-                  <span
-                    className={cn(
-                      'tabular text-[10.5px]',
-                      active ? 'text-primary' : 'text-muted-foreground/80',
-                    )}
-                  >
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
-
-            {customPools.map((pool) => {
-              const pid = customProviderId(pool.slug);
-              const active = providerScope === pid;
-              const count = allKeys.filter((k) => k.provider === pid).length;
-              return (
-                <button
-                  key={pool.slug}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => wb.setProviderScope(pid)}
-                  className={cn(
-                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all',
-                    active
-                      ? 'border-primary/40 bg-primary/12 text-foreground shadow-sm'
-                      : 'border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground',
-                  )}
-                >
-                  <PoolIcon provider={pid} pool={pool} size={13} />
-                  <span className="max-w-[10rem] truncate">
-                    {pool.displayName}
-                  </span>
-                  <span
-                    className={cn(
-                      'tabular text-[10.5px]',
-                      active ? 'text-primary' : 'text-muted-foreground/80',
-                    )}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 shrink-0 gap-1 rounded-full px-2.5 text-[11.5px]"
-            onClick={() => {
-              setEditingPool(null);
-              setPoolDialogOpen(true);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden />
-            <span>{t('pools.newButton')}</span>
-          </Button>
-        </div>
-
         {/* Active Custom Pool Summary & Management Bar */}
         {activeCustomPool && (
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-primary/[0.035] px-4 py-2 text-[11.5px]">
@@ -1902,9 +1832,20 @@ export function KeysScreen() {
                               {formatRelative(t, key.lastUsedAt)}
                             </div>
 
-                            {/* Quick Row Action Cluster */}
+                            {/* Quick Row Action Cluster: hidden at rest so the
+                                table reads as data, revealed on hover / focus.
+                                Stays visible while this row is busy or its
+                                menu is open so spinners and state aren't lost. */}
                             <div
-                              className="flex items-center justify-end gap-[1px] opacity-65 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
+                              className={cn(
+                                'flex items-center justify-end gap-[1px] transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100',
+                                isCopied ||
+                                  isRefreshingRow ||
+                                  isProbingRow ||
+                                  isInspected
+                                  ? 'opacity-100'
+                                  : 'opacity-0',
+                              )}
                               onClick={(e) => e.stopPropagation()}
                             >
                               <Button
@@ -1913,7 +1854,8 @@ export function KeysScreen() {
                                 size="icon"
                                 className={cn(
                                   'h-[26px] w-[26px] text-muted-foreground hover:text-foreground',
-                                  isCopied && 'text-status-active hover:text-status-active',
+                                  isCopied &&
+                                    'text-status-active hover:text-status-active',
                                 )}
                                 onClick={() => handleCopyOne(key)}
                                 aria-label={t('keys.copyKey')}
@@ -1940,7 +1882,8 @@ export function KeysScreen() {
                                 <RefreshCw
                                   className={cn(
                                     'h-3.5 w-3.5',
-                                    isRefreshingRow && 'animate-spin text-primary',
+                                    isRefreshingRow &&
+                                      'animate-spin text-primary',
                                   )}
                                 />
                               </Button>
@@ -1967,43 +1910,52 @@ export function KeysScreen() {
                                   />
                                 </Button>
                               )}
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-[26px] w-[26px] text-muted-foreground hover:text-foreground"
-                                onClick={() => handleToggleEnabled(key)}
-                                aria-label={
-                                  key.status === 'disabled'
-                                    ? t('keys.enable')
-                                    : t('keys.disable')
-                                }
-                                title={
-                                  key.status === 'disabled'
-                                    ? t('keys.enable')
-                                    : t('keys.disable')
-                                }
-                              >
-                                <Power
-                                  className={cn(
-                                    'h-3.5 w-3.5',
-                                    key.status === 'disabled'
-                                      ? 'text-muted-foreground/45'
-                                      : 'text-status-active/80',
-                                  )}
-                                />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-[26px] w-[26px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                                onClick={() => requestDeleteOne(key)}
-                                aria-label={t('common.delete')}
-                                title={t('common.delete')}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-[26px] w-[26px] text-muted-foreground hover:text-foreground data-[state=open]:bg-foreground/[0.08] data-[state=open]:text-foreground"
+                                    aria-label={t('keys.moreActions')}
+                                    title={t('keys.moreActions')}
+                                  >
+                                    <MoreHorizontal className="h-3.5 w-3.5" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent
+                                  align="end"
+                                  className="min-w-[11rem]"
+                                >
+                                  <DropdownMenuItem
+                                    className="text-[12.5px]"
+                                    onSelect={() => handleToggleEnabled(key)}
+                                  >
+                                    <Power className="h-3.5 w-3.5" />
+                                    {key.status === 'disabled'
+                                      ? t('keys.enable')
+                                      : t('keys.disable')}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    className="text-[12.5px]"
+                                    onSelect={() =>
+                                      wb.openLogsForKey(key.id, key.provider)
+                                    }
+                                  >
+                                    <ScrollText className="h-3.5 w-3.5" />
+                                    {t('workbench.inspector.viewLogs')}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    destructive
+                                    className="text-[12.5px]"
+                                    onSelect={() => requestDeleteOne(key)}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    {t('common.delete')}
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
                           </div>
                         </div>
