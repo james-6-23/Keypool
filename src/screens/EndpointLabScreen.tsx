@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { KeyRound, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
 import { useAddKeys, useInvalidateProbeHistory } from '@/hooks/useIpc';
 import { useTauriEvent } from '@/hooks/useTauriEvent';
 import { getIpc } from '@/lib/ipc';
@@ -44,7 +45,7 @@ import { LabActionBar } from '@/features/endpoint-lab/LabActionBar';
 import { LabHistoryRail } from '@/features/endpoint-lab/LabHistoryRail';
 import { ModelInspectorDrawer } from '@/features/endpoint-lab/ModelInspectorDrawer';
 import { ModelList } from '@/features/endpoint-lab/ModelList';
-import { OmniPasteBar } from '@/features/endpoint-lab/OmniPasteBar';
+import { OmniPasteBar, VendorIcon } from '@/features/endpoint-lab/OmniPasteBar';
 import { ProtocolStrip } from '@/features/endpoint-lab/ProtocolStrip';
 import { catalogModelToCapabilities } from '@/features/endpoint-lab/catalogUtils';
 import {
@@ -1204,10 +1205,11 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     activeKey.trim() || (presetId !== null && presetKeyMasked !== null),
   );
   const needsKeyHint = Boolean(
-    detected &&
-      models.length === 0 &&
-      !hasAnyAuth &&
-      detected.protocols.some((p) => p.status === 'partial'),
+    !hasAnyAuth &&
+      ((detected &&
+        models.length === 0 &&
+        detected.protocols.some((p) => p.status === 'partial')) ||
+        (hasSession && !detected && !detecting)),
   );
 
   const passedCount = Object.values(results).filter(
@@ -1217,6 +1219,18 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
     (r) => r.status === 'failed',
   ).length;
   const isProbing = runningModels.size > 0 || probeProgress !== null;
+
+  const handleActiveKeyEdit = useCallback(
+    (val: string) => {
+      setApiKeys((prev) => {
+        if (prev.length === 0) return [val];
+        const next = [...prev];
+        next[activeKeyIndex] = val;
+        return next;
+      });
+    },
+    [activeKeyIndex],
+  );
 
   // Report live session / background-probing state to TopBar and Sidebar
   const setLabStatus = wb.setLabStatus;
@@ -1244,14 +1258,7 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
           apiKeys={apiKeys}
           activeKeyIndex={activeKeyIndex}
           onActiveKeyIndexChange={setActiveKeyIndex}
-          onActiveKeyEdit={(val) => {
-            setApiKeys((prev) => {
-              if (prev.length === 0) return [val];
-              const next = [...prev];
-              next[activeKeyIndex] = val;
-              return next;
-            });
-          }}
+          onActiveKeyEdit={handleActiveKeyEdit}
           apiKeyInputRef={apiKeyInputRef}
           needsKeyHint={needsKeyHint}
           awaitingProviderChoice={awaitingProviderChoice}
@@ -1372,6 +1379,99 @@ export function EndpointLabScreen({ isActive = true }: EndpointLabScreenProps) {
               onImportToKeypool={handleImportToKeypool}
             />
           </>
+        ) : hasSession ? (
+          <div className="panel flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+            <div className="w-full max-w-md space-y-4">
+              <div className="flex flex-col items-center gap-2.5">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/25 bg-primary/10">
+                  {detecting ? (
+                    <Loader2
+                      className="h-5 w-5 animate-spin text-primary"
+                      aria-hidden
+                    />
+                  ) : (
+                    <VendorIcon
+                      vendorHint={vendorHint}
+                      baseUrl={baseUrl}
+                      size={22}
+                    />
+                  )}
+                </span>
+                <div className="space-y-1">
+                  <h3 className="text-[14px] font-semibold tracking-tight text-foreground">
+                    {detecting
+                      ? t('lab.readyForKey.detectingTitle', {
+                          vendor:
+                            presetLabel ||
+                            vendorHint ||
+                            extractHost(baseUrl) ||
+                            t('lab.vendorCustom'),
+                        })
+                      : t('lab.readyForKey.title', {
+                          vendor:
+                            presetLabel ||
+                            vendorHint ||
+                            extractHost(baseUrl) ||
+                            t('lab.vendorCustom'),
+                        })}
+                  </h3>
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
+                    {detecting ? t('lab.detecting') : t('lab.readyForKey.desc')}
+                  </p>
+                  {baseUrl.trim() && (
+                    <p className="truncate font-mono text-[11px] text-muted-foreground/80">
+                      {baseUrl}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {!detecting && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleManualDetect();
+                  }}
+                  className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/65 bg-background/55 p-2 shadow-sm focus-within:border-primary/60 focus-within:ring-[3px] focus-within:ring-primary/15"
+                >
+                  <KeyRound
+                    className="ml-1.5 h-4 w-4 shrink-0 text-primary/80"
+                    aria-hidden
+                  />
+                  <input
+                    type="password"
+                    autoFocus
+                    value={activeKey}
+                    onChange={(e) => handleActiveKeyEdit(e.target.value)}
+                    placeholder={t('lab.readyForKey.placeholder', {
+                      vendor:
+                        presetLabel ||
+                        vendorHint ||
+                        extractHost(baseUrl) ||
+                        t('lab.vendorCustom'),
+                    })}
+                    aria-label={t('lab.readyForKey.placeholder', {
+                      vendor:
+                        presetLabel ||
+                        vendorHint ||
+                        extractHost(baseUrl) ||
+                        t('lab.vendorCustom'),
+                    })}
+                    className="h-[34px] min-w-[180px] flex-1 bg-transparent px-1 font-mono text-[12px] text-foreground placeholder:font-sans placeholder:text-muted-foreground/70 focus:outline-none"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!baseUrl.trim() || detecting}
+                    className="h-8 shrink-0 gap-1.5 rounded-xl px-3.5 text-[12px]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('lab.endpoint.detectInitial')}
+                  </Button>
+                </form>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="panel flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">

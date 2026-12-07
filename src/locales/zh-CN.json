@@ -1188,6 +1188,12 @@
       "title": "把中转站地址和 Key 直接粘进来",
       "desc": "无需新建供应商、不污染聊天客户端。本地毫秒级解析折行 Key、自动识别多协议与模型能力，并一键生成 Telegram 验货报告。"
     },
+    "readyForKey": {
+      "title": "已选择 {{vendor}}，输入 API Key 即可探测",
+      "desc": "接口地址与协议已自动配置，粘贴或输入 API Key 后按回车即可零消耗拉取模型列表。",
+      "placeholder": "粘贴或输入 {{vendor}} API Key…",
+      "detectingTitle": "正在探测 {{vendor}}…"
+    },
     "protocol": {
       "aria": "接口协议切换",
       "auto": "Auto",

@@ -1,4 +1,9 @@
-import { useState, type ClipboardEvent, type RefObject } from 'react';
+import {
+  useEffect,
+  useState,
+  type ClipboardEvent,
+  type RefObject,
+} from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -195,6 +200,14 @@ export function OmniPasteBar({
   const [showAllProviders, setShowAllProviders] = useState(false);
   const [pendingCustomUrl, setPendingCustomUrl] = useState('');
 
+  // Reset transient paste-box toggle whenever the session is cleared so
+  // selecting a provider or preset next time lands directly in the session bar.
+  useEffect(() => {
+    if (!hasSession) {
+      setShowPasteBox(false);
+    }
+  }, [hasSession]);
+
   const activeKey = apiKeys[activeKeyIndex] ?? '';
   const usingPresetSecret =
     presetId !== null &&
@@ -330,7 +343,10 @@ export function OmniPasteBar({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => onSelectBuiltinProvider?.(preset)}
+                onClick={() => {
+                  setShowPasteBox(false);
+                  onSelectBuiltinProvider?.(preset);
+                }}
                 className="glass-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-foreground transition-all hover:border-primary/50 hover:text-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ProviderBrandIcon icon={preset.icon} size={14} />
@@ -548,12 +564,13 @@ export function OmniPasteBar({
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setShowPasteBox(false);
                           onSelectBuiltinProvider(
                             preset,
                             quickKey.trim() || undefined,
-                          )
-                        }
+                          );
+                        }}
                         className="glass-pill inline-flex h-[30px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-foreground/90 transition-all hover:border-primary/45 hover:text-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ProviderBrandIcon icon={preset.icon} size={14} />
@@ -574,7 +591,10 @@ export function OmniPasteBar({
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => onLoadPreset(preset)}
+                      onClick={() => {
+                        setShowPasteBox(false);
+                        onLoadPreset(preset);
+                      }}
                       className="glass-pill inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-foreground/90 transition-all hover:border-primary/40 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <VendorIcon

@@ -796,4 +796,41 @@ describe('EndpointLabScreen', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/GPT-6\.2 Astra/i)).toBeInTheDocument();
   });
+
+  it('selecting a built-in provider (Google Gemini) goes directly to API key entry instead of paste box', async () => {
+    const user = userEvent.setup();
+    const detectSpy = vi.spyOn(ipc, 'testerDetectEndpoint');
+
+    renderLab();
+
+    // Click the built-in Google Gemini quick-launch chip on the landing screen
+    await user.click(
+      await screen.findByRole('button', { name: /Google Gemini/i }),
+    );
+
+    // Must NOT keep the multi-line paste textarea open
+    expect(
+      screen.queryByPlaceholderText(/Paste chat snippet, URL \+ Key/i),
+    ).not.toBeInTheDocument();
+
+    // Must show the direct Google Gemini API Key entry prompt & input
+    expect(
+      await screen.findByText(/Google Gemini selected — enter API Key to detect/i),
+    ).toBeInTheDocument();
+
+    const keyInput = screen.getByPlaceholderText(
+      /Paste or enter your Google Gemini API Key/i,
+    );
+    await user.type(keyInput, 'AIzaSyTestGeminiKey1234567890{Enter}');
+
+    await waitFor(() =>
+      expect(detectSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          protocolHint: 'geminiNative',
+          auth: { kind: 'ephemeral', apiKey: 'AIzaSyTestGeminiKey1234567890' },
+        }),
+      ),
+    );
+  });
 });

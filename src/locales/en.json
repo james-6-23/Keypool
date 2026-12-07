@@ -1191,6 +1191,12 @@
       "title": "Drop in any temporary API URL & Key",
       "desc": "Verify relays without polluting your chat apps. Instantly parses wrapped keys, detects protocols & capabilities, and copies clean Telegram or Markdown reports."
     },
+    "readyForKey": {
+      "title": "{{vendor}} selected — enter API Key to detect",
+      "desc": "Endpoint URL and protocol are prefilled. Paste or enter your API Key and press Enter to list models at zero token cost.",
+      "placeholder": "Paste or enter your {{vendor}} API Key…",
+      "detectingTitle": "Detecting {{vendor}}…"
+    },
     "protocol": {
       "aria": "Endpoint protocol",
       "auto": "Auto",
