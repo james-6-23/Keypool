@@ -75,7 +75,9 @@ pub fn infer_capabilities(model_id: &str, raw_meta: Option<&Value>) -> Vec<Capab
     }
 
     if !specialized_non_chat {
-        if let Some(catalog_entry) = super::models_catalog::global_catalog().lookup(model_id, None, None) {
+        if let Some(catalog_entry) =
+            super::models_catalog::global_catalog().lookup(model_id, None, None)
+        {
             let src_detail = Some("models.dev".to_string());
             if catalog_entry.vision {
                 insert_inferred(&mut badges, CapabilityKey::Vision, src_detail.clone());

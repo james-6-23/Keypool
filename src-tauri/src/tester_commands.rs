@@ -14,8 +14,8 @@ use orp_core::tester::{
     ChatStreamEvent, ChatStreamRequest, DetectEndpointRequest, DetectedEndpoint, EndpointAuth,
     EndpointPresetSummary, ModelsCatalogMeta, ModelsCatalogRecommendations, ParsedEndpointInput,
     ProbeErrorCategory, ProbeHistoryPage, ProbeHistoryQuery, ProbeModelResult, ProbeModelStatus,
-    ProbeProfile, ProbeRunDetail, ProbeRunSummary, ProtocolKind, SecretString,
-    TesterClipboardPeek, TesterProbeModelsResult,
+    ProbeProfile, ProbeRunDetail, ProbeRunSummary, ProtocolKind, SecretString, TesterClipboardPeek,
+    TesterProbeModelsResult,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;

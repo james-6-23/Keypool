@@ -502,11 +502,7 @@ impl ModelsCatalog {
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| pid.clone());
             if picked.is_empty() {
-                (
-                    self.pick_for_protocol(protocol, limit),
-                    None,
-                    None,
-                )
+                (self.pick_for_protocol(protocol, limit), None, None)
             } else {
                 (picked, Some(pid), Some(pname))
             }
@@ -616,9 +612,12 @@ impl ModelsCatalog {
         }
 
         scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.cmp(a.1))
-                .then_with(|| self.all_models[a.2].id.len().cmp(&self.all_models[b.2].id.len()))
+            b.0.cmp(&a.0).then_with(|| b.1.cmp(a.1)).then_with(|| {
+                self.all_models[a.2]
+                    .id
+                    .len()
+                    .cmp(&self.all_models[b.2].id.len())
+            })
         });
 
         let mut seen_ids = HashSet::new();
@@ -637,11 +636,17 @@ impl ModelsCatalog {
 
     fn pick_for_protocol(&self, protocol: ProtocolKind, limit: usize) -> Vec<CatalogModel> {
         match protocol {
-            ProtocolKind::AnthropicMessages => self.pick_latest_for_provider("anthropic", limit, None),
+            ProtocolKind::AnthropicMessages => {
+                self.pick_latest_for_provider("anthropic", limit, None)
+            }
             ProtocolKind::GeminiNative => self.pick_latest_for_provider("google", limit, None),
             ProtocolKind::OpenAiResponses => {
                 // Prioritize frontier reasoning/coding models from OpenAI.
-                let picked = self.pick_latest_for_provider("openai", limit, Some(|m: &CatalogModel| m.reasoning));
+                let picked = self.pick_latest_for_provider(
+                    "openai",
+                    limit,
+                    Some(|m: &CatalogModel| m.reasoning),
+                );
                 if picked.len() >= limit {
                     picked
                 } else {
@@ -1129,7 +1134,10 @@ fn map_vendor_hint_to_provider(hint_lower: &str) -> Option<&'static str> {
         Some("huggingface")
     } else if hint_lower.contains("moonshot") || hint_lower.contains("kimi") {
         Some("moonshotai-cn")
-    } else if hint_lower.contains("zhipu") || hint_lower.contains("glm") || hint_lower.contains("智谱") {
+    } else if hint_lower.contains("zhipu")
+        || hint_lower.contains("glm")
+        || hint_lower.contains("智谱")
+    {
         Some("zhipuai")
     } else if hint_lower.contains("minimax") {
         Some("minimax")
@@ -1191,7 +1199,10 @@ mod tests {
         );
         assert_eq!(gem.matched_provider_id.as_deref(), Some("google"));
         assert!(gem.models.len() >= 4);
-        assert!(gem.models.iter().all(|m| !m.id.contains("image") && !m.id.contains("live")));
+        assert!(gem
+            .models
+            .iter()
+            .all(|m| !m.id.contains("image") && !m.id.contains("live")));
     }
 
     #[test]
@@ -1231,11 +1242,17 @@ mod tests {
         let catalog = ModelsCatalog::from_embedded();
         let exact = catalog.lookup("gpt-6.2-astra", None, None);
         assert!(exact.is_some());
-        let openai_scoped =
-            catalog.lookup("openai/gpt-6.2-astra", Some("https://api.openai.com/v1"), None);
+        let openai_scoped = catalog.lookup(
+            "openai/gpt-6.2-astra",
+            Some("https://api.openai.com/v1"),
+            None,
+        );
         assert_eq!(openai_scoped.map(|m| m.id.as_str()), Some("gpt-6.2-astra"));
         let custom_prefixed = catalog.lookup("custom-org/gpt-6.2-astra", None, None);
-        assert_eq!(custom_prefixed.map(|m| m.id.as_str()), Some("gpt-6.2-astra"));
+        assert_eq!(
+            custom_prefixed.map(|m| m.id.as_str()),
+            Some("gpt-6.2-astra")
+        );
         let dated = catalog.lookup("gpt-6.2-astra-2026-11-17", None, None);
         assert_eq!(dated.map(|m| m.id.as_str()), Some("gpt-6.2-astra"));
     }
