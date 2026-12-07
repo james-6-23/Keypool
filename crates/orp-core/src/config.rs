@@ -3,6 +3,52 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_CLAUDE_PROBE_MODEL: &str = "anthropic/claude-haiku-4.5";
 pub const DEFAULT_DEEPSEEK_UPSTREAM_BASE: &str = "https://api.deepseek.com";
 
+/// True when `value` is a standard interactive Anthropic Claude model ID on
+/// OpenRouter (e.g. `anthropic/claude-haiku-4.5`, `anthropic/claude-sonnet-4`).
+/// Variant suffixes like `:batch` or `:free` return `false` so only standard
+/// Claude models update the Claude Code routing gate.
+pub fn is_claude_model_id(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let Some(suffix) = lower.strip_prefix("anthropic/claude-") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// True when `value` is a valid OpenRouter model ID of the form
+/// `vendor/model` or `vendor/model:variant` (for example
+/// `anthropic/claude-haiku-4.5`, `openai/gpt-4o-mini`,
+/// `google/gemini-2.5-flash`, `meta-llama/llama-3.3-70b-instruct:free`).
+pub fn is_valid_openrouter_model_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed != value {
+        return false;
+    }
+    let Some((vendor, rest)) = trimmed.split_once('/') else {
+        return false;
+    };
+    if vendor.is_empty() || rest.is_empty() || rest.contains('/') {
+        return false;
+    }
+    let is_seg = |s: &str| {
+        !s.is_empty()
+            && s.as_bytes()[0].is_ascii_alphanumeric()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !is_seg(vendor) {
+        return false;
+    }
+    if let Some((model_part, variant)) = rest.split_once(':') {
+        !variant.contains(':') && is_seg(model_part) && is_seg(variant)
+    } else {
+        is_seg(rest)
+    }
+}
+
 /// Mirrors `Settings` in CONTRACT.md §3.1.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,9 +89,15 @@ pub struct Config {
     #[serde(default = "default_credits_concurrency")]
     pub credits_concurrency: u32,
     /// OpenRouter model used by the paid, one-token Claude availability test.
-    /// Stored as a model id returned by `GET /v1/models`.
+    /// Stored as a standard `anthropic/claude-*` model id returned by `GET /v1/models`.
     #[serde(default = "default_claude_probe_model")]
     pub claude_probe_model: String,
+    /// Optional general OpenRouter model (e.g. `openai/gpt-4o-mini`,
+    /// `google/gemini-2.5-flash`, or `:free`) tested alongside `claude_probe_model`
+    /// during OpenRouter probes without affecting the Claude routing gate.
+    /// Empty disables the extra general model check.
+    #[serde(default)]
+    pub openrouter_probe_model: String,
     pub autostart_server: bool,
     /// On macOS, keep the running app in the menu bar without a Dock icon.
     ///
@@ -123,6 +175,7 @@ impl Default for Config {
             probe_interval_secs: 60,
             credits_concurrency: default_credits_concurrency(),
             claude_probe_model: default_claude_probe_model(),
+            openrouter_probe_model: String::new(),
             autostart_server: false,
             hide_dock_icon: false,
             launch_at_login: false,

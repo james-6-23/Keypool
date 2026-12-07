@@ -25,6 +25,17 @@ pub enum KeyProvider {
     DeepSeek,
 }
 
+/// Per-model availability probe verdict stored for a pooled API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyModelProbe {
+    pub model: String,
+    pub usable: bool,
+    pub error: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub checked_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKey {
@@ -58,12 +69,17 @@ pub struct ApiKey {
     /// Last credits refresh attempt, whether it succeeded or failed.
     pub credits_attempted_at: Option<DateTime<Utc>>,
     /// Whether this key can complete a minimal Claude request through
-    /// OpenRouter. Null until the dedicated model probe has run.
+    /// OpenRouter. Null until a Claude model probe has run.
     pub claude_usable: Option<bool>,
     pub claude_error: Option<String>,
     pub claude_checked_at: Option<DateTime<Utc>>,
     /// Exact model used for the persisted Claude result.
     pub claude_model: Option<String>,
+    /// Per-model probe verdicts (most recently checked first). Includes both
+    /// Claude and non-Claude OpenRouter models without cross-contaminating
+    /// `claude_usable`.
+    #[serde(default)]
+    pub model_probes: Vec<KeyModelProbe>,
     pub created_at: DateTime<Utc>,
 }
 

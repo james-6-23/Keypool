@@ -61,7 +61,7 @@ describe('SettingsScreen', () => {
     });
   });
 
-  it('switches to Health & credits tab and updates Claude probe model', async () => {
+  it('switches to Health & credits tab and updates both Claude and OpenRouter general probe models', async () => {
     const user = userEvent.setup();
     renderSettings();
 
@@ -70,16 +70,40 @@ describe('SettingsScreen', () => {
     });
     await user.click(healthTab);
 
-    const modelInput = await screen.findByLabelText(/Claude probe model/i);
-    await user.clear(modelInput);
-    await user.type(modelInput, 'anthropic/claude-sonnet-4');
+    const claudeInput = await screen.findByLabelText(/Claude probe model/i);
+    await user.clear(claudeInput);
+    await user.type(claudeInput, 'anthropic/claude-sonnet-4');
+
+    const generalInput = await screen.findByLabelText(
+      /OpenRouter general probe model/i,
+    );
+    await user.clear(generalInput);
+    await user.type(generalInput, 'google/gemini-2.5-flash');
+
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(async () => {
-      expect((await ipc.settingsGet()).claudeProbeModel).toBe(
-        'anthropic/claude-sonnet-4',
-      );
+      const saved = await ipc.settingsGet();
+      expect(saved.claudeProbeModel).toBe('anthropic/claude-sonnet-4');
+      expect(saved.openrouterProbeModel).toBe('google/gemini-2.5-flash');
     });
+  });
+
+  it('exposes Endpoint Lab defaults in its own dedicated settings tab', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    const labTab = await screen.findByRole('tab', {
+      name: /Endpoint Lab/i,
+    });
+    await user.click(labTab);
+
+    expect(
+      await screen.findByRole('heading', { name: /Endpoint Lab Defaults/i }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '8' }));
+    expect(getUiPreferences().defaultLabConcurrency).toBe(8);
   });
 
   it('applies routing presets and persists instant-apply UI preferences', async () => {

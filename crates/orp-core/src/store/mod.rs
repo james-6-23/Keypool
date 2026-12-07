@@ -216,6 +216,30 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_probe_run_models_model ON probe_run_models (model_id);
     CREATE INDEX idx_probe_runs_pinned_created ON probe_runs (pinned, created_at DESC, id DESC);
     "#,
+    // v12 — multi-model availability probe records per pooled key.
+    // Allows probing any OpenRouter model (GPT, Gemini, DeepSeek, :free, etc.)
+    // without overwriting or polluting the Claude routing gate (`claude_usable`).
+    r#"
+    CREATE TABLE key_model_probes (
+        key_id     TEXT NOT NULL REFERENCES keys (id) ON DELETE CASCADE,
+        model_id   TEXT NOT NULL,
+        usable     INTEGER NOT NULL,
+        error      TEXT,
+        latency_ms INTEGER,
+        checked_at TEXT NOT NULL,
+        PRIMARY KEY (key_id, model_id)
+    );
+
+    CREATE INDEX idx_key_model_probes_key_checked ON key_model_probes (key_id, checked_at DESC);
+
+    INSERT OR IGNORE INTO key_model_probes (key_id, model_id, usable, error, latency_ms, checked_at)
+    SELECT id, claude_model, claude_usable, claude_error, NULL, claude_checked_at
+    FROM keys
+    WHERE claude_usable IS NOT NULL
+      AND claude_checked_at IS NOT NULL
+      AND claude_model IS NOT NULL
+      AND claude_model != '';
+    "#,
 ];
 
 /// Create the database file as 0600 *before* SQLite opens it, so there is no

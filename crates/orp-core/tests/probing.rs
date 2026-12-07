@@ -634,3 +634,131 @@ async fn probing_an_empty_selection_probes_nothing() {
         "omitting `ids` must still mean all keys"
     );
 }
+
+#[tokio::test]
+async fn probing_non_claude_model_uses_chat_completions_and_preserves_claude_gate() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        // 1st probe: Claude denied (403)
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[]}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":{"total_credits":20,"total_usage":2}}"#.into(),
+        },
+        Behavior::Json {
+            status: 403,
+            body: r#"{"error":{"message":"Anthropic access denied"}}"#.into(),
+        },
+        // 2nd probe: openai/gpt-4o-mini succeeds via /v1/chat/completions
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[]}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":{"total_credits":20,"total_usage":2}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"choices":[{"message":{"role":"assistant","content":"Hi"}}]}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-bbbbbbbb").unwrap().added[0].clone();
+
+    let (p, _) = prober(&mock.base, store.clone(), Config::default());
+
+    // 1. Default Claude probe fails -> claude_usable = false
+    let after_claude = p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    assert_eq!(after_claude[0].claude_usable, Some(false));
+    assert_eq!(after_claude[0].model_probes.len(), 1);
+    assert_eq!(
+        after_claude[0].model_probes[0].model,
+        orp_core::DEFAULT_CLAUDE_PROBE_MODEL
+    );
+    assert!(!after_claude[0].model_probes[0].usable);
+
+    // 2. Non-Claude probe succeeds -> stored in model_probes, claude_usable stays false!
+    let after_gpt = p
+        .probe_with_model(Some(std::slice::from_ref(&id)), Some("openai/gpt-4o-mini"))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_gpt[0].claude_usable,
+        Some(false),
+        "non-Claude probe must never pollute the Claude routing gate"
+    );
+    assert_eq!(after_gpt[0].model_probes.len(), 2);
+    assert_eq!(after_gpt[0].model_probes[0].model, "openai/gpt-4o-mini");
+    assert!(after_gpt[0].model_probes[0].usable);
+    assert!(after_gpt[0].model_probes[0].latency_ms.is_some());
+
+    // Verify wire path & payload for non-Claude model
+    let requests = mock.requests();
+    let gpt_req = &requests[5];
+    assert_eq!(gpt_req.method, "POST");
+    assert_eq!(gpt_req.path, "/v1/chat/completions");
+    let body: serde_json::Value = serde_json::from_slice(&gpt_req.body).unwrap();
+    assert_eq!(body["model"], "openai/gpt-4o-mini");
+    assert_eq!(body["max_tokens"], 16);
+
+    // Verify persistence via keys_list
+    let persisted = store.keys_list().unwrap();
+    assert_eq!(persisted[0].model_probes.len(), 2);
+}
+
+#[tokio::test]
+async fn default_probe_tests_both_claude_and_configured_openrouter_general_model() {
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        // Liveness + credits + Claude (403) + general OpenRouter model (200)
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[]}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":{"total_credits":15,"total_usage":1}}"#.into(),
+        },
+        Behavior::Json {
+            status: 403,
+            body: r#"{"error":{"message":"Claude unavailable"}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"choices":[{"message":{"role":"assistant","content":"Hi"}}]}"#.into(),
+        },
+    ]))
+    .await;
+    let store = Store::open(temp_db()).unwrap();
+    let id = store.keys_add_bulk("sk-or-v1-cccccccc").unwrap().added[0].clone();
+
+    let cfg = Config {
+        claude_probe_model: "anthropic/claude-haiku-4.5".into(),
+        openrouter_probe_model: "google/gemini-2.5-flash".into(),
+        ..Config::default()
+    };
+    let (p, _) = prober(&mock.base, store.clone(), cfg);
+
+    let updated = p.probe(Some(std::slice::from_ref(&id))).await.unwrap();
+    assert_eq!(updated[0].claude_usable, Some(false));
+    assert_eq!(
+        updated[0].claude_model.as_deref(),
+        Some("anthropic/claude-haiku-4.5")
+    );
+    assert_eq!(updated[0].model_probes.len(), 2);
+    assert!(updated[0]
+        .model_probes
+        .iter()
+        .any(|m| m.model == "anthropic/claude-haiku-4.5" && !m.usable));
+    assert!(updated[0]
+        .model_probes
+        .iter()
+        .any(|m| m.model == "google/gemini-2.5-flash" && m.usable));
+
+    let requests = mock.requests();
+    assert_eq!(requests[2].path, "/v1/messages");
+    assert_eq!(requests[3].path, "/v1/chat/completions");
+}

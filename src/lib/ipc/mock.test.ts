@@ -735,6 +735,24 @@ describe('mock ipc', () => {
     const ids = keys.slice(0, 2).map((k) => k.id);
     const results = await ipc.keysProbe({ ids });
     expect(results.map((r) => r.id).sort()).toEqual([...ids].sort());
+
+    // Probing an OpenRouter key with a non-Claude model records it in modelProbes
+    // without overwriting its existing Claude availability verdict.
+    const refreshedKeys = await ipc.keysList();
+    const openRouterKey = refreshedKeys.find(
+      (k) => k.provider === 'openRouter',
+    )!;
+    const beforeClaudeUsable = openRouterKey.claudeUsable;
+    const beforeClaudeModel = openRouterKey.claudeModel;
+    const [gptProbed] = await ipc.keysProbe({
+      ids: [openRouterKey.id],
+      model: 'openai/gpt-4o-mini',
+    });
+    expect(gptProbed!.claudeUsable).toBe(beforeClaudeUsable);
+    expect(gptProbed!.claudeModel).toBe(beforeClaudeModel);
+    expect(
+      gptProbed!.modelProbes?.some((p) => p.model === 'openai/gpt-4o-mini'),
+    ).toBe(true);
   });
 
   it('round-trips settings and rejects an out-of-range port', async () => {
@@ -750,12 +768,14 @@ describe('mock ipc', () => {
       retryMax: 5,
       proxyApiKey: 'sk-kp-0123456789abcdef',
       claudeProbeModel: 'anthropic/claude-sonnet-4',
+      openrouterProbeModel: 'openai/gpt-4o-mini',
       hideDockIcon: true,
     });
     expect(updated.port).toBe(4000);
     expect(updated.retryMax).toBe(5);
     expect(updated.proxyApiKey).toBe('sk-kp-0123456789abcdef');
     expect(updated.claudeProbeModel).toBe('anthropic/claude-sonnet-4');
+    expect(updated.openrouterProbeModel).toBe('openai/gpt-4o-mini');
     expect(updated.hideDockIcon).toBe(true);
     // Untouched fields survive a partial update.
     expect(updated.probeIntervalSecs).toBe(60);
@@ -764,6 +784,9 @@ describe('mock ipc', () => {
     await expect(
       ipc.settingsUpdate({ claudeProbeModel: 'openai/gpt-4o' }),
     ).rejects.toThrow(/anthropic\/claude-/);
+    await expect(
+      ipc.settingsUpdate({ openrouterProbeModel: 'not-a-valid-model' }),
+    ).rejects.toThrow(/vendor\/model/i);
     await expect(
       ipc.settingsUpdate({ proxyApiKey: 'too short' }),
     ).rejects.toThrow(/8–128/);

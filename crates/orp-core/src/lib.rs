@@ -24,5 +24,8 @@ pub mod store;
 pub mod tester;
 pub mod types;
 
-pub use config::{Config, Language, DEFAULT_CLAUDE_PROBE_MODEL, DEFAULT_DEEPSEEK_UPSTREAM_BASE};
+pub use config::{
+    is_claude_model_id, is_valid_openrouter_model_id, Config, Language, DEFAULT_CLAUDE_PROBE_MODEL,
+    DEFAULT_DEEPSEEK_UPSTREAM_BASE,
+};
 pub use error::{Error, Result};

@@ -275,8 +275,13 @@
       },
       "health": {
         "title": "Health & credits",
-        "description": "Claude availability, cooldown recovery, and credit refresh.",
-        "desc": "Pool sweep interval, concurrency, and Lab defaults"
+        "description": "Pool sweep interval, concurrency, and default OpenRouter probe model.",
+        "desc": "Pool sweep interval, concurrency, and probe model"
+      },
+      "lab": {
+        "title": "Endpoint Lab",
+        "description": "Default probe profile, concurrency, report format, and clipboard behavior.",
+        "desc": "Default probe profile, concurrency, and report format"
       },
       "desktop": {
         "title": "Desktop & appearance",
@@ -334,14 +339,22 @@
     },
     "claudeProbeModel": {
       "label": "Claude probe model",
-      "help": "Fetches /v1/models from the current upstream and keeps synchronous model IDs matching ^anthropic/claude-[a-z0-9][a-z0-9._-]*$. The next import or manual probe sends hi to this model with a 1-token limit.",
+      "help": "Dedicated model used to verify Claude availability and Claude Code routing eligibility on OpenRouter keys (anthropic/claude-* only).",
       "refresh": "Refresh model list",
       "loading": "Fetching models from OpenRouter…",
       "loaded": "Found {{count}} Claude models",
       "error": "Could not fetch the model list. The currently saved model remains available.",
-      "hint": "Model used for minimal 1-token Claude availability checks on OpenRouter keys.",
-      "pickFromCatalogue": "Quick pick from synced OpenRouter models",
+      "hint": "Model used for minimal 1-token Claude availability checks on OpenRouter keys; controls Claude Code routing eligibility.",
+      "pickFromCatalogue": "Quick pick from synced Claude models",
       "pickPlaceholder": "Select a Claude model…"
+    },
+    "openrouterProbeModel": {
+      "label": "OpenRouter general probe model",
+      "hint": "Optional. When set, OpenRouter key imports and probes also verify general key usability with this model (GPT, Gemini, DeepSeek, or :free) without affecting the Claude routing gate. Leave blank to probe Claude only.",
+      "placeholder": "Leave blank for Claude-only, e.g. openai/gpt-4o-mini",
+      "quickPresets": "Quick presets",
+      "pickFromCatalogue": "Pick from synced OpenRouter models",
+      "pickPlaceholder": "Select an OpenRouter model…"
     },
     "rotation": {
       "label": "Rotation strategy",
@@ -407,7 +420,7 @@
       "probeLow": "Refreshing more often than every 10s wastes quota",
       "creditsConcurrencyLow": "Concurrency must be at least 1",
       "creditsConcurrencyHigh": "Cap is 50 — higher values just get rate-limited",
-      "claudeProbeModel": "Choose a standard Claude model starting with anthropic/claude-"
+      "claudeProbeModel": "Enter a valid OpenRouter model ID (e.g. anthropic/claude-haiku-4.5 or openai/gpt-4o-mini)"
     },
     "loading": "Loading settings…",
     "validation": {
@@ -417,7 +430,8 @@
       "openRouterNoV1": "Do not end with /v1 — routes append /v1/* automatically",
       "deepSeekNoSuffix": "Use the DeepSeek root URL without /v1 or /anthropic",
       "proxyApiKey": "Leave blank or use 8–128 header-safe characters",
-      "claudeProbeModel": "Must be an interactive anthropic/claude-* model ID"
+      "claudeProbeModel": "Must be an interactive anthropic/claude-* model ID",
+      "openrouterProbeModel": "Leave blank to disable, or enter a valid vendor/model ID (e.g. openai/gpt-4o-mini or :free)"
     },
     "bar": {
       "unsaved": "Unsaved changes",
@@ -929,7 +943,8 @@
     },
     "toast": {
       "probed": "Checked {{count}} keys",
-      "probedHint": "{{active}} globally active · {{claude}} Claude available.",
+      "probedHint": "{{active}} globally active · {{claude}} model available.",
+      "probedModelHint": "{{active}} globally active · {{usable}} available for {{model}}.",
       "probeFailed": "Probe failed",
       "creditsRefreshed": "Credits updated",
       "creditsBatchRefreshed": "Updated credits for {{count}} keys",
@@ -953,8 +968,15 @@
       "neverChecked": "No balance fetched yet",
       "checkedAt": "Checked",
       "refreshFailed": "Last refresh failed",
-      "claude": "Claude availability",
+      "claude": "Model availability",
       "model": "Probe model",
+      "modelProbesEmpty": "No model probes recorded for this key yet",
+      "testAnotherModel": "Test this key with another model",
+      "customModelPlaceholder": "OpenRouter model ID (e.g. openai/gpt-4o-mini)",
+      "reprobeModel": "Re-probe model",
+      "probeWithModel": "Probe with model",
+      "probeWithDefault": "Use default ({{model}})",
+      "probeCustomSubmit": "Probe",
       "activity": "Activity",
       "requests": "Requests",
       "tokens": "Tokens",
@@ -968,6 +990,7 @@
       "allCurrencies": "All currencies"
     },
     "view": {
+      "modelAvailable": "Model available",
       "claudeNeedsCheck": "Claude unchecked",
       "creditsRefreshFailed": "Balance failed"
     },

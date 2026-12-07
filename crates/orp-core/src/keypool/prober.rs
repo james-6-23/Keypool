@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use futures::stream::{self, StreamExt};
@@ -23,7 +23,7 @@ use crate::provider::{provider_spec, AuthScheme};
 use crate::proxy::KeyObserver;
 use crate::store::Store;
 use crate::types::{ApiKey, BulkImportResult, KeyProvider, KeyStatus, OpenRouterModel};
-use crate::{Config, Error, Result};
+use crate::{is_claude_model_id, is_valid_openrouter_model_id, Config, Error, Result};
 
 const PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -253,36 +253,115 @@ impl Prober {
         parse_provider_credits(provider, &body)
     }
 
-    async fn check_claude(
+    async fn check_model(
         http: &reqwest::Client,
         upstream_base: &str,
         secret: &str,
         model: &str,
-    ) -> (bool, Option<String>) {
-        let url = format!("{}/v1/messages", upstream_base.trim_end_matches('/'));
-        let response = http
-            .post(&url)
-            .timeout(PROBE_REQUEST_TIMEOUT)
-            .header("authorization", format!("Bearer {secret}"))
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .json(&serde_json::json!({
+    ) -> (bool, Option<String>, Option<u64>) {
+        let started = Instant::now();
+        let base = upstream_base.trim_end_matches('/');
+
+        if is_claude_model_id(model) {
+            let url = format!("{base}/v1/messages");
+            let response = http
+                .post(&url)
+                .timeout(PROBE_REQUEST_TIMEOUT)
+                .header("authorization", format!("Bearer {secret}"))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .json(&serde_json::json!({
+                    "model": model,
+                    "max_tokens": 1,
+                    "messages": [{
+                        "role": "user",
+                        "content": "hi"
+                    }]
+                }))
+                .send()
+                .await;
+            return Self::interpret_model_probe_response(response, started, "Claude").await;
+        }
+
+        // Non-Claude OpenRouter models (OpenAI, Google, DeepSeek, Qwen, :free,
+        // etc.) use the standard OpenAI-compatible chat completions endpoint.
+        let url = format!("{base}/v1/chat/completions");
+        let send_chat = |use_max_completion: bool| {
+            let mut payload = serde_json::json!({
                 "model": model,
-                "max_tokens": 1,
                 "messages": [{
                     "role": "user",
                     "content": "hi"
                 }]
-            }))
-            .send()
-            .await;
+            });
+            if use_max_completion {
+                payload["max_completion_tokens"] = serde_json::json!(16);
+            } else {
+                payload["max_tokens"] = serde_json::json!(16);
+            }
+            http.post(&url)
+                .timeout(PROBE_REQUEST_TIMEOUT)
+                .header("authorization", format!("Bearer {secret}"))
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .json(&payload)
+                .send()
+        };
 
+        let response = match send_chat(false).await {
+            Ok(resp) => resp,
+            Err(error) => {
+                return (
+                    false,
+                    Some(format!("could not reach the upstream: {error}")),
+                    Some(started.elapsed().as_millis() as u64),
+                );
+            }
+        };
+
+        let status = response.status();
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error) => {
+                return (
+                    false,
+                    Some(format!("model probe response ended unexpectedly: {error}")),
+                    Some(started.elapsed().as_millis() as u64),
+                );
+            }
+        };
+
+        if status.is_success() {
+            return (true, None, Some(started.elapsed().as_millis() as u64));
+        }
+
+        if status.as_u16() == 400 && body.to_ascii_lowercase().contains("max_completion_tokens") {
+            let retry_resp = send_chat(true).await;
+            return Self::interpret_model_probe_response(retry_resp, started, "model").await;
+        }
+
+        let detail = concise_error(&body)
+            .or_else(|| status.canonical_reason().map(str::to_string))
+            .unwrap_or_else(|| "upstream rejected the request".to_string());
+        (
+            false,
+            Some(format!("HTTP {}: {detail}", status.as_u16())),
+            Some(started.elapsed().as_millis() as u64),
+        )
+    }
+
+    async fn interpret_model_probe_response(
+        response: std::result::Result<reqwest::Response, reqwest::Error>,
+        started: Instant,
+        label: &str,
+    ) -> (bool, Option<String>, Option<u64>) {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
                 return (
                     false,
                     Some(format!("could not reach the upstream: {error}")),
+                    Some(started.elapsed().as_millis() as u64),
                 );
             }
         };
@@ -292,18 +371,26 @@ impl Prober {
             Err(error) => {
                 return (
                     false,
-                    Some(format!("Claude probe response ended unexpectedly: {error}")),
+                    Some(format!(
+                        "{label} probe response ended unexpectedly: {error}"
+                    )),
+                    Some(started.elapsed().as_millis() as u64),
                 );
             }
         };
+        let latency_ms = Some(started.elapsed().as_millis() as u64);
 
         if status.is_success() {
-            (true, None)
+            (true, None, latency_ms)
         } else {
             let detail = concise_error(&body)
                 .or_else(|| status.canonical_reason().map(str::to_string))
                 .unwrap_or_else(|| "upstream rejected the request".to_string());
-            (false, Some(format!("HTTP {}: {detail}", status.as_u16())))
+            (
+                false,
+                Some(format!("HTTP {}: {detail}", status.as_u16())),
+                latency_ms,
+            )
         }
     }
 
@@ -347,26 +434,29 @@ impl Prober {
         })
     }
 
-    async fn probe_one_claude(
+    async fn probe_one_model(
         context: ProbeContext,
         upstream: String,
         model: String,
         id: String,
         secret: String,
     ) -> Result<ApiKey> {
-        let (usable, error) = {
+        let (usable, error, latency_ms) = {
             let _permit = context
                 .permits
                 .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
-            Self::check_claude(&context.http, &upstream, &secret, &model).await
+            Self::check_model(&context.http, &upstream, &secret, &model).await
         };
-        let updated =
-            context
-                .store
-                .keys_set_claude_status(&id, &model, usable, error.as_deref())?;
+        let updated = context.store.keys_set_model_probe_status(
+            &id,
+            &model,
+            usable,
+            error.as_deref(),
+            latency_ms,
+        )?;
         context.publish(&updated);
         Ok(updated)
     }
@@ -576,12 +666,39 @@ impl Prober {
     }
 
     pub async fn probe(&self, ids: Option<&[String]>) -> Result<Vec<ApiKey>> {
+        self.probe_with_model(ids, None).await
+    }
+
+    pub async fn probe_with_model(
+        &self,
+        ids: Option<&[String]>,
+        model_override: Option<&str>,
+    ) -> Result<Vec<ApiKey>> {
+        let cfg = self.current_config();
+        let models: Vec<String> = match model_override.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) => {
+                if !is_valid_openrouter_model_id(m) {
+                    return Err(Error::Config(format!(
+                        "invalid OpenRouter probe model id: {m:?}"
+                    )));
+                }
+                vec![m.to_string()]
+            }
+            None => {
+                let mut list = vec![cfg.claude_probe_model.clone()];
+                let general = cfg.openrouter_probe_model.trim();
+                if !general.is_empty() && !general.eq_ignore_ascii_case(&cfg.claude_probe_model) {
+                    list.push(general.to_string());
+                }
+                list
+            }
+        };
+
         let targets = self.store.keys_for_manual_probe(ids)?;
         if targets.is_empty() {
             return Ok(Vec::new());
         }
 
-        let cfg = self.current_config();
         let base = Duration::from_secs(cfg.cooldown_server_error_secs.max(1));
         let order: Vec<String> = targets.iter().map(|(id, _, _)| id.clone()).collect();
         let total_keys = targets.len();
@@ -594,7 +711,6 @@ impl Prober {
             http: self.http.clone(),
             permits: permits.clone(),
         };
-        let model = cfg.claude_probe_model.clone();
         let liveness_prober = self.clone();
         let liveness_permits = permits.clone();
 
@@ -635,7 +751,7 @@ impl Prober {
             .map(|ready| {
                 let context = context.clone();
                 let cfg = cfg.clone();
-                let model = model.clone();
+                let models = models.clone();
                 let progress = self.progress.clone();
                 let run_id = run_id.clone();
                 let completed_counter = completed_counter.clone();
@@ -652,7 +768,18 @@ impl Prober {
                     )
                     .await?;
                     let updated = if spec.supports_claude_probe {
-                        Self::probe_one_claude(context, upstream, model, id.clone(), secret).await?
+                        let mut latest = balance_outcome.key;
+                        for model in &models {
+                            latest = Self::probe_one_model(
+                                context.clone(),
+                                upstream.clone(),
+                                model.clone(),
+                                id.clone(),
+                                secret.clone(),
+                            )
+                            .await?;
+                        }
+                        latest
                     } else {
                         balance_outcome.key
                     };
@@ -817,7 +944,11 @@ impl Prober {
         let cfg = self.current_config();
         let concurrency = cfg.credits_concurrency.max(1) as usize;
         let upstream = cfg.upstream_base.clone();
-        let model = cfg.claude_probe_model.clone();
+        let mut models = vec![cfg.claude_probe_model.clone()];
+        let general = cfg.openrouter_probe_model.trim();
+        if !general.is_empty() && !general.eq_ignore_ascii_case(&cfg.claude_probe_model) {
+            models.push(general.to_string());
+        }
         let permits = Arc::new(Semaphore::new(concurrency));
         let context = ProbeContext {
             store: self.store.clone(),
@@ -835,13 +966,24 @@ impl Prober {
         run_bounded_ordered(items, concurrency, move |id, secret| {
             let context = context.clone();
             let upstream = upstream.clone();
-            let model = model.clone();
+            let models = models.clone();
             let on_one_done = on_one_done.clone();
             async move {
-                let updated =
-                    Self::probe_one_claude(context, upstream, model, id.clone(), secret).await?;
+                let mut updated = None;
+                for model in &models {
+                    updated = Some(
+                        Self::probe_one_model(
+                            context.clone(),
+                            upstream.clone(),
+                            model.clone(),
+                            id.clone(),
+                            secret.clone(),
+                        )
+                        .await?,
+                    );
+                }
                 on_one_done();
-                Ok((id, updated))
+                Ok((id, updated.expect("models list is never empty")))
             }
         })
         .await

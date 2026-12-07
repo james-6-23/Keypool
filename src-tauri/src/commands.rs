@@ -310,12 +310,13 @@ pub async fn keys_probe(
     app: AppHandle,
     shared: State<'_, Arc<Shared>>,
     ids: Option<Vec<String>>,
+    model: Option<String>,
 ) -> Result<Vec<ApiKey>, String> {
     let shared = shared.inner().clone();
     let prober = build_prober(&app, &shared);
 
     let updated = prober
-        .probe(ids.as_deref())
+        .probe_with_model(ids.as_deref(), model.as_deref())
         .await
         .map_err(|e| ui(&shared, e))?;
     emit_status(&app, &shared);

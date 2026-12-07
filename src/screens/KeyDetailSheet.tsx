@@ -3,6 +3,7 @@ import { Claude, DeepSeek, OpenRouter } from '@lobehub/icons';
 import {
   Activity,
   Check,
+  CheckCircle2,
   CircleAlert,
   Copy,
   Loader2,
@@ -10,8 +11,10 @@ import {
   Power,
   RefreshCw,
   ScrollText,
+  Stethoscope,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -28,8 +31,13 @@ import { currencyBalances } from '@/lib/credits';
 import {
   CLAUDE_ROUTABLE_CREDITS_MINIMUM,
   creditsHttpStatus,
-  persistedClaudeProbeState,
+  getKeyModelProbes,
 } from '@/lib/keyHealth';
+import {
+  QUICK_PROBE_MODELS,
+  isClaudeModelId,
+  isValidOpenRouterModelId,
+} from '@/lib/openRouterModels';
 import { useTranslation } from '@/lib/i18n';
 import {
   cn,
@@ -90,7 +98,7 @@ export function KeyDetailSheet({
   actionsDisabled: boolean;
   onToggleEnabled: (key: ApiKey) => void;
   onRefreshCredits: (key: ApiKey) => void;
-  onProbe: (key: ApiKey) => void;
+  onProbe: (key: ApiKey, model?: string) => void;
   onDelete: (key: ApiKey) => void;
   onCopy: (key: ApiKey) => void;
   onViewLogs?: (key: ApiKey) => void;
@@ -140,7 +148,7 @@ function KeyDetailBody({
   actionsDisabled: boolean;
   onToggleEnabled: (key: ApiKey) => void;
   onRefreshCredits: (key: ApiKey) => void;
-  onProbe: (key: ApiKey) => void;
+  onProbe: (key: ApiKey, model?: string) => void;
   onDelete: (key: ApiKey) => void;
   onCopy: (key: ApiKey) => void;
   onViewLogs?: (key: ApiKey) => void;
@@ -182,9 +190,16 @@ function KeyDetailBody({
     apiKey.creditsTotal > 0
       ? Math.min(1, Math.max(0, apiKey.creditsRemaining / apiKey.creditsTotal))
       : null;
-  const claudeState = isProbing
-    ? 'checking'
-    : persistedClaudeProbeState(apiKey, probeModel);
+  const [customModel, setCustomModel] = useState('');
+  const modelProbes = getKeyModelProbes(apiKey);
+  const trimmedCustomModel = customModel.trim();
+  const customModelValid = isValidOpenRouterModelId(trimmedCustomModel);
+
+  const handleProbeCustomModel = () => {
+    if (!customModelValid || actionsDisabled) return;
+    onProbe(apiKey, trimmedCustomModel);
+    setCustomModel('');
+  };
   const disabled = apiKey.status === 'disabled';
 
   return (
@@ -383,44 +398,144 @@ function KeyDetailBody({
 
         {apiKey.provider === 'openRouter' && (
           <Section title={t('keys.detail.claude')}>
-            <Row label={t('keys.col.status')}>
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-1.5 py-[3px] text-[11px] leading-none',
-                  claudeState === 'available' &&
-                    'bg-status-active/12 text-status-active',
-                  claudeState === 'unavailable' &&
-                    'bg-status-dead/12 text-status-dead',
-                  claudeState === 'checking' && 'bg-primary/12 text-primary',
-                  claudeState === 'stale' &&
-                    'bg-status-cooling/12 text-status-cooling',
-                  claudeState === 'unchecked' &&
-                    'bg-foreground/[0.06] text-muted-foreground',
-                )}
-              >
-                {claudeState === 'checking' ? (
-                  <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+            {modelProbes.length === 0 ? (
+              <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-[11.5px] text-muted-foreground">
+                <span>
+                  {isProbing
+                    ? t('keys.claude.checking')
+                    : t('keys.detail.modelProbesEmpty')}
+                </span>
+                {isProbing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                 ) : (
-                  <Claude.Color size={11} aria-hidden />
+                  <span className="font-mono text-[10.5px] opacity-75">
+                    {probeModel}
+                  </span>
                 )}
-                {t(`keys.claude.${claudeState}`)}
-              </span>
-            </Row>
-            <Row label={t('keys.detail.model')}>
-              <span className="font-mono text-[11px]">
-                {apiKey.claudeModel ?? probeModel}
-              </span>
-            </Row>
-            <Row label={t('keys.detail.checkedAt')}>
-              {apiKey.claudeCheckedAt === null
-                ? t('time.never')
-                : formatDateTime(apiKey.claudeCheckedAt)}
-            </Row>
-            {apiKey.claudeError !== null && (
-              <div className="border-t border-border/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-status-dead">
-                {apiKey.claudeError}
+              </div>
+            ) : (
+              <div className="divide-y divide-border/60">
+                {modelProbes.map((probe) => {
+                  const isClaude = isClaudeModelId(probe.model);
+                  return (
+                    <div key={probe.model} className="px-3 py-2 text-[11.5px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {isClaude ? (
+                            <Claude.Color
+                              size={12}
+                              className="shrink-0"
+                              aria-hidden
+                            />
+                          ) : probe.usable ? (
+                            <CheckCircle2
+                              className="h-3.5 w-3.5 shrink-0 text-status-active"
+                              aria-hidden
+                            />
+                          ) : (
+                            <XCircle
+                              className="h-3.5 w-3.5 shrink-0 text-status-dead"
+                              aria-hidden
+                            />
+                          )}
+                          <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                            {probe.model}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-md px-1.5 py-[2px] text-[10.5px] font-medium leading-none',
+                              probe.usable
+                                ? 'bg-status-active/12 text-status-active'
+                                : 'bg-status-dead/12 text-status-dead',
+                            )}
+                          >
+                            {t(
+                              probe.usable
+                                ? 'keys.claude.available'
+                                : 'keys.claude.unavailable',
+                            )}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            disabled={actionsDisabled}
+                            onClick={() => onProbe(apiKey, probe.model)}
+                            aria-label={`${t('keys.detail.reprobeModel')} ${probe.model}`}
+                            title={t('keys.detail.reprobeModel')}
+                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                          >
+                            <Stethoscope className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+                        <span>{formatDateTime(probe.checkedAt)}</span>
+                        {probe.latencyMs !== null && (
+                          <span className="tabular font-mono">
+                            {probe.latencyMs} ms
+                          </span>
+                        )}
+                      </div>
+                      {probe.error !== null && (
+                        <div className="mt-1.5 break-words rounded-md bg-status-dead/[0.07] px-2 py-1 font-mono text-[10.5px] leading-relaxed text-status-dead">
+                          {probe.error}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
+
+            {/* Quick probe with another OpenRouter model */}
+            <div className="space-y-2 border-t border-border/60 bg-foreground/[0.015] px-3 py-2.5">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span>{t('keys.detail.testAnotherModel')}</span>
+                {isProbing && (
+                  <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {QUICK_PROBE_MODELS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={actionsDisabled}
+                    onClick={() => onProbe(apiKey, preset.id)}
+                    className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background/60 px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {preset.id}
+                  </button>
+                ))}
+              </div>
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleProbeCustomModel();
+                }}
+              >
+                <Input
+                  value={customModel}
+                  onChange={(e) => setCustomModel(e.target.value)}
+                  placeholder={t('keys.detail.customModelPlaceholder')}
+                  aria-label={t('keys.detail.testAnotherModel')}
+                  className="h-7 flex-1 font-mono text-[11px]"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={actionsDisabled || !customModelValid}
+                  className="h-7 px-2.5 text-[11px]"
+                >
+                  {t('keys.detail.probeCustomSubmit')}
+                </Button>
+              </form>
+            </div>
           </Section>
         )}
 

@@ -154,15 +154,23 @@ export function useSetKeyLabel(): UseMutationResult<
   });
 }
 
+export type ProbeKeysInput =
+  | string[]
+  | { ids?: string[]; model?: string }
+  | undefined;
+
 export function useProbeKeys(): UseMutationResult<
   ApiKey[],
   Error,
-  string[] | undefined
+  ProbeKeysInput
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ids: string[] | undefined) =>
-      ids === undefined ? getIpc().keysProbe({}) : getIpc().keysProbe({ ids }),
+    mutationFn: (input: ProbeKeysInput) => {
+      if (input === undefined) return getIpc().keysProbe({});
+      if (Array.isArray(input)) return getIpc().keysProbe({ ids: input });
+      return getIpc().keysProbe(input);
+    },
     onSuccess: (updated) => {
       const updates = new Map(updated.map((key) => [key.id, key]));
       qc.setQueryData<ApiKey[]>(queryKeys.keys, (prev) =>

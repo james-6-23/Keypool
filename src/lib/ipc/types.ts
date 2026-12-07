@@ -10,6 +10,14 @@
 export type KeyStatus = 'active' | 'cooling' | 'dead' | 'disabled';
 export type KeyProvider = 'openRouter' | 'deepSeek';
 
+export interface KeyModelProbe {
+  model: string;
+  usable: boolean;
+  error: string | null;
+  latencyMs: number | null;
+  checkedAt: string;
+}
+
 export interface ApiKey {
   id: string;
   provider: KeyProvider;
@@ -36,12 +44,14 @@ export interface ApiKey {
   creditsError: string | null;
   /** Last refresh attempt, whether it succeeded or failed. */
   creditsAttemptedAt: string | null;
-  /** Result of the configured minimal Claude request. */
+  /** Result of the latest standard Claude request. */
   claudeUsable: boolean | null;
   claudeError: string | null;
   claudeCheckedAt: string | null;
   /** Exact model used to produce the persisted Claude verdict. */
   claudeModel: string | null;
+  /** Per-model probe verdicts (most recently checked first). */
+  modelProbes?: KeyModelProbe[];
   createdAt: string;
 }
 
@@ -87,6 +97,8 @@ export interface Settings {
   creditsConcurrency: number;
   /** Model used for the paid, one-token Claude availability check. */
   claudeProbeModel: string;
+  /** Optional general OpenRouter model probed alongside Claude (empty = disabled). */
+  openrouterProbeModel: string;
   autostartServer: boolean;
   /** macOS: hide the Dock icon and keep the menu-bar entry available. */
   hideDockIcon: boolean;
@@ -385,9 +397,10 @@ export type KeysRefreshCreditsArgs = {
   ids?: string[];
 };
 
-/** `ids` omitted means "probe every key in the pool". */
+/** `ids` omitted means "probe every key in the pool". Optional `model` overrides the configured OpenRouter probe model for this run. */
 export type KeysProbeArgs = {
   ids?: string[];
+  model?: string;
 };
 
 /**

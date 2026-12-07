@@ -59,7 +59,10 @@ import { LANGUAGES, setLanguage, useTranslation } from '@/lib/i18n';
 import {
   CLAUDE_MODEL_ID_RE,
   DEFAULT_CLAUDE_PROBE_MODEL,
+  QUICK_GENERAL_PROBE_MODELS,
   filterClaudeModels,
+  filterOpenRouterProbeModels,
+  isValidOpenRouterModelId,
 } from '@/lib/openRouterModels';
 import {
   resetUiPreferences,
@@ -79,7 +82,13 @@ import type { ReportFormat } from '@/lib/tester/report';
 import { useWorkbenchActions } from '@/stores/workbenchStore';
 import { cn } from '@/lib/utils';
 
-type SettingsSection = 'connection' | 'routing' | 'health' | 'desktop' | 'data';
+type SettingsSection =
+  | 'connection'
+  | 'routing'
+  | 'health'
+  | 'lab'
+  | 'desktop'
+  | 'data';
 
 const DEFAULT_OPENROUTER_UPSTREAM = 'https://openrouter.ai/api';
 const DEFAULT_DEEPSEEK_UPSTREAM = 'https://api.deepseek.com';
@@ -168,6 +177,13 @@ function buildSchema(t: (key: string) => string) {
         (v) => CLAUDE_MODEL_ID_RE.test(v),
         t('settings.validation.claudeProbeModel'),
       ),
+    openrouterProbeModel: z
+      .string()
+      .trim()
+      .refine(
+        (v) => v === '' || isValidOpenRouterModelId(v),
+        t('settings.validation.openrouterProbeModel'),
+      ),
     autostartServer: z.boolean(),
     hideDockIcon: z.boolean(),
     launchAtLogin: z.boolean(),
@@ -190,6 +206,7 @@ function toFormValues(s: Settings): FormValues {
     probeIntervalSecs: s.probeIntervalSecs,
     creditsConcurrency: s.creditsConcurrency,
     claudeProbeModel: s.claudeProbeModel,
+    openrouterProbeModel: s.openrouterProbeModel ?? '',
     autostartServer: s.autostartServer,
     hideDockIcon: s.hideDockIcon,
     launchAtLogin: s.launchAtLogin,
@@ -384,6 +401,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
     () => filterClaudeModels(catalogue.data ?? []),
     [catalogue.data],
   );
+  const probeModels = useMemo(
+    () => filterOpenRouterProbeModels(catalogue.data ?? []),
+    [catalogue.data],
+  );
 
   const onSubmit = handleSubmit((values) => {
     const portChanged = values.port !== initial.port;
@@ -432,6 +453,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
   const probeIntervalVal = watch('probeIntervalSecs');
   const creditsConcurrencyVal = watch('creditsConcurrency');
   const claudeProbeModelVal = watch('claudeProbeModel');
+  const openrouterProbeModelVal = watch('openrouterProbeModel');
 
   const effectivePort = Number.isFinite(portVal) ? portVal : initial.port;
   const localBase = `http://127.0.0.1:${effectivePort}`;
@@ -457,8 +479,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
     health: Boolean(
       dirtyFields.probeIntervalSecs ||
         dirtyFields.creditsConcurrency ||
-        dirtyFields.claudeProbeModel,
+        dirtyFields.claudeProbeModel ||
+        dirtyFields.openrouterProbeModel,
     ),
+    lab: false,
     desktop: Boolean(
       dirtyFields.autostartServer ||
         dirtyFields.launchAtLogin ||
@@ -497,7 +521,15 @@ function SettingsForm({ initial }: { initial: Settings }) {
       subtitle: t('settings.section.health.desc'),
       icon: Activity,
       keywords:
-        'health probe interval credits concurrency claude model lab profile report clipboard 探活 额度 巡检 并发 验真 默认 剪贴板',
+        'health probe interval credits concurrency claude openrouter model 探活 额度 巡检 并发 模型',
+    },
+    {
+      id: 'lab',
+      label: t('settings.section.lab.title'),
+      subtitle: t('settings.section.lab.desc'),
+      icon: FlaskConical,
+      keywords:
+        'lab endpoint verify profile concurrency report format markdown clipboard auto test 验真 接口 探测 并发 报告 格式 剪贴板',
     },
     {
       id: 'desktop',
@@ -600,6 +632,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
       shouldValidate: true,
     });
     setValue('claudeProbeModel', DEFAULT_CLAUDE_PROBE_MODEL, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+    setValue('openrouterProbeModel', '', {
       shouldDirty: true,
       shouldValidate: true,
     });
@@ -1441,6 +1477,136 @@ function SettingsForm({ initial }: { initial: Settings }) {
                   </SettingsCard>
                 </div>
 
+                <SettingsCard
+                  title={t('settings.openrouterProbeModel.label')}
+                  description={t('settings.openrouterProbeModel.hint')}
+                  action={
+                    openrouterProbeModelVal ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                        onClick={() =>
+                          setValue('openrouterProbeModel', '', {
+                            shouldDirty: true,
+                            shouldValidate: true,
+                          })
+                        }
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden />
+                        <span>{t('common.clear')}</span>
+                      </Button>
+                    ) : null
+                  }
+                >
+                  <div className="space-y-3">
+                    <div className="grid gap-3 lg:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="openrouterProbeModel">
+                          {t('settings.openrouterProbeModel.label')}
+                        </Label>
+                        <Input
+                          id="openrouterProbeModel"
+                          placeholder={t(
+                            'settings.openrouterProbeModel.placeholder',
+                          )}
+                          className="font-mono text-[12px]"
+                          {...register('openrouterProbeModel')}
+                        />
+                        {errors.openrouterProbeModel && (
+                          <p className="text-[11.5px] text-destructive">
+                            {errors.openrouterProbeModel.message}
+                          </p>
+                        )}
+                      </div>
+
+                      {probeModels.length > 0 && (
+                        <div className="space-y-1.5">
+                          <Label className="text-[12px]">
+                            {t(
+                              'settings.openrouterProbeModel.pickFromCatalogue',
+                            )}
+                          </Label>
+                          <Select
+                            value={
+                              probeModels.some(
+                                (m) => m.id === openrouterProbeModelVal,
+                              )
+                                ? openrouterProbeModelVal
+                                : ''
+                            }
+                            onValueChange={(v) => {
+                              if (!v) return;
+                              setValue('openrouterProbeModel', v, {
+                                shouldDirty: true,
+                                shouldValidate: true,
+                              });
+                            }}
+                          >
+                            <SelectTrigger className="w-full font-mono text-[11.5px]">
+                              <SelectValue
+                                placeholder={t(
+                                  'settings.openrouterProbeModel.pickPlaceholder',
+                                )}
+                              />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {probeModels.map((m) => (
+                                <SelectItem
+                                  key={m.id}
+                                  value={m.id}
+                                  className="font-mono text-[11.5px]"
+                                >
+                                  {m.id}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t('settings.openrouterProbeModel.quickPresets')}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_GENERAL_PROBE_MODELS.map((preset) => {
+                          const active = openrouterProbeModelVal === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                setValue('openrouterProbeModel', preset.id, {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                })
+                              }
+                              className={cn(
+                                'inline-flex items-center rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors',
+                                active
+                                  ? 'border-primary/45 bg-primary/12 font-medium text-primary'
+                                  : 'border-border/60 bg-background/50 text-muted-foreground hover:border-border hover:text-foreground',
+                              )}
+                            >
+                              {preset.id}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </SettingsCard>
+              </section>
+
+              {/* ── SECTION 4: ENDPOINT LAB ── */}
+              <section
+                className={
+                  section === 'lab' ? 'flex flex-col gap-4' : 'hidden'
+                }
+              >
                 <SettingsCard
                   title={t('settings.card.labDefaults.title')}
                   description={t('settings.card.labDefaults.desc')}

@@ -1,6 +1,6 @@
 //! Key CRUD and bulk import. CONTRACT.md §3.2 / §3.2.1.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use std::time::Duration;
 
@@ -9,10 +9,11 @@ use rusqlite::{params, Row};
 use uuid::Uuid;
 
 use super::{decode_ts, encode_ts, Store};
+use crate::config::is_claude_model_id;
 use crate::keyparse::parse_bulk_for;
 use crate::proxy::keysource::{KeyCapability, KeyLease, KeySelection, KeySource, SelectionQuery};
 use crate::proxy::KeyAction;
-use crate::types::{mask_key, ApiKey, BulkImportResult, KeyProvider, KeyStatus};
+use crate::types::{mask_key, ApiKey, BulkImportResult, KeyModelProbe, KeyProvider, KeyStatus};
 use crate::{Error, Result};
 
 /// §2.3's ceiling. A key that has been failing for half an hour is not going to
@@ -146,8 +147,63 @@ fn row_to_api_key(row: &Row<'_>) -> rusqlite::Result<ApiKey> {
             .transpose()
             .map_err(conv)?,
         claude_model: row.get(17)?,
+        model_probes: Vec::new(),
         created_at: decode_ts(&created_at).map_err(conv)?,
     })
+}
+
+fn row_to_model_probe(row: &Row<'_>) -> rusqlite::Result<(String, KeyModelProbe)> {
+    let key_id: String = row.get(0)?;
+    let model: String = row.get(1)?;
+    let usable: i64 = row.get(2)?;
+    let error: Option<String> = row.get(3)?;
+    let latency_ms: Option<i64> = row.get(4)?;
+    let checked_at: String = row.get(5)?;
+    let conv = |e: Error| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+    };
+    Ok((
+        key_id,
+        KeyModelProbe {
+            model,
+            usable: usable != 0,
+            error,
+            latency_ms: latency_ms.and_then(|ms| u64::try_from(ms).ok()),
+            checked_at: decode_ts(&checked_at).map_err(conv)?,
+        },
+    ))
+}
+
+fn load_all_model_probes(
+    conn: &rusqlite::Connection,
+) -> Result<HashMap<String, Vec<KeyModelProbe>>> {
+    let mut stmt = conn.prepare(
+        "SELECT key_id, model_id, usable, error, latency_ms, checked_at \
+         FROM key_model_probes ORDER BY checked_at DESC, model_id ASC",
+    )?;
+    let rows = stmt.query_map([], row_to_model_probe)?;
+    let mut map: HashMap<String, Vec<KeyModelProbe>> = HashMap::new();
+    for item in rows {
+        let (key_id, probe) = item?;
+        map.entry(key_id).or_default().push(probe);
+    }
+    Ok(map)
+}
+
+fn load_model_probes_for_key(
+    conn: &rusqlite::Connection,
+    key_id: &str,
+) -> Result<Vec<KeyModelProbe>> {
+    let mut stmt = conn.prepare(
+        "SELECT key_id, model_id, usable, error, latency_ms, checked_at \
+         FROM key_model_probes WHERE key_id = ?1 ORDER BY checked_at DESC, model_id ASC",
+    )?;
+    let rows = stmt.query_map(params![key_id], row_to_model_probe)?;
+    let mut probes = Vec::new();
+    for item in rows {
+        probes.push(item?.1);
+    }
+    Ok(probes)
 }
 
 /// Internal full record (including plaintext secret and SQLite rowid) used to
@@ -167,7 +223,14 @@ impl Store {
         let mut stmt =
             conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys ORDER BY rowid"))?;
         let rows = stmt.query_map([], row_to_api_key)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut keys = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut probes = load_all_model_probes(&conn)?;
+        for key in &mut keys {
+            if let Some(list) = probes.remove(&key.id) {
+                key.model_probes = list;
+            }
+        }
+        Ok(keys)
     }
 
     /// Load all keys with their secrets and rowids for in-memory pool hydration.
@@ -182,7 +245,14 @@ impl Store {
             let rowid: i64 = row.get("rowid")?;
             Ok(StoredKeyRecord { key, secret, rowid })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut probes = load_all_model_probes(&conn)?;
+        for record in &mut records {
+            if let Some(list) = probes.remove(&record.key.id) {
+                record.key.model_probes = list;
+            }
+        }
+        Ok(records)
     }
 
     /// O(1) SQLite count of `(total_keys, active_keys)` on the read connection.
@@ -382,10 +452,57 @@ impl Store {
     }
 
     /// Persist the result of the dedicated Claude model probe.
+    /// Record a per-model availability probe result without touching the key's
+    /// pool `status`, `last_error`, or failure counters.
     ///
-    /// This must not touch `status`, `last_error`, or failure counters. A key
-    /// can be valid for OpenRouter generally while access to one provider or
-    /// model is denied.
+    /// Always upserts into `key_model_probes`. Syncs the legacy `claude_*`
+    /// routing-gate columns **only** when `model` is a standard Claude model
+    /// (`anthropic/claude-*`), so probing a non-Claude model (e.g. GPT or
+    /// Gemini) never pollutes Claude Code routing eligibility.
+    pub fn keys_set_model_probe_status(
+        &self,
+        id: &str,
+        model: &str,
+        usable: bool,
+        error: Option<&str>,
+        latency_ms: Option<u64>,
+    ) -> Result<ApiKey> {
+        let checked = encode_ts(Utc::now());
+        let latency_i64 = latency_ms.and_then(|ms| i64::try_from(ms).ok());
+        {
+            let mut conn = self.lock();
+            let tx = conn.transaction()?;
+            let exists: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM keys WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                return Err(Error::Config(format!("no key with id {id}")));
+            }
+            tx.execute(
+                "INSERT INTO key_model_probes (key_id, model_id, usable, error, latency_ms, checked_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(key_id, model_id) DO UPDATE SET \
+                     usable = excluded.usable, \
+                     error = excluded.error, \
+                     latency_ms = excluded.latency_ms, \
+                     checked_at = excluded.checked_at",
+                params![id, model, usable, error, latency_i64, &checked],
+            )?;
+            if is_claude_model_id(model) {
+                tx.execute(
+                    "UPDATE keys SET claude_usable = ?1, claude_error = ?2, \
+                     claude_checked_at = ?3, claude_model = ?4 WHERE id = ?5",
+                    params![usable, error, &checked, model, id],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.key_by_id(id)
+    }
+
+    /// Backwards-compatible helper for recording a Claude probe result.
     pub fn keys_set_claude_status(
         &self,
         id: &str,
@@ -393,19 +510,7 @@ impl Store {
         usable: bool,
         error: Option<&str>,
     ) -> Result<ApiKey> {
-        let checked = encode_ts(Utc::now());
-        {
-            let conn = self.lock();
-            let n = conn.execute(
-                "UPDATE keys SET claude_usable = ?1, claude_error = ?2, \
-                 claude_checked_at = ?3, claude_model = ?4 WHERE id = ?5",
-                params![usable, error, &checked, model, id],
-            )?;
-            if n == 0 {
-                return Err(Error::Config(format!("no key with id {id}")));
-            }
-        }
-        self.key_by_id(id)
+        self.keys_set_model_probe_status(id, model, usable, error, None)
     }
 
     /// Plaintext secret for local-only use (clipboard). Never put this on the
@@ -436,13 +541,16 @@ impl Store {
     pub fn key_by_id(&self, id: &str) -> Result<ApiKey> {
         let conn = self.reader();
         let mut stmt = conn.prepare(&format!("SELECT {SELECT_COLUMNS} FROM keys WHERE id = ?1"))?;
-        stmt.query_row(params![id], row_to_api_key)
+        let mut key = stmt
+            .query_row(params![id], row_to_api_key)
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
                     Error::Config(format!("no key with id {id}"))
                 }
                 other => Error::from(other),
-            })
+            })?;
+        key.model_probes = load_model_probes_for_key(&conn, &key.id)?;
+        Ok(key)
     }
 
     fn status_of(&self, conn: &rusqlite::Connection, id: &str) -> Result<KeyStatus> {

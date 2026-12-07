@@ -168,8 +168,13 @@ fn validate(cfg: &Config) -> Result<(), String> {
     if !is_valid_proxy_api_key(&cfg.proxy_api_key) {
         return Err(t(lang, M::ProxyApiKeyInvalid));
     }
-    if !is_claude_model_id(&cfg.claude_probe_model) {
+    if !orp_core::is_claude_model_id(&cfg.claude_probe_model) {
         return Err(t(lang, M::ClaudeProbeModelInvalid));
+    }
+    if !cfg.openrouter_probe_model.is_empty()
+        && !orp_core::is_valid_openrouter_model_id(&cfg.openrouter_probe_model)
+    {
+        return Err(t(lang, M::OpenRouterProbeModelInvalid));
     }
     Ok(())
 }
@@ -184,19 +189,6 @@ fn is_valid_proxy_api_key(value: &str) -> bool {
                 byte.is_ascii_alphanumeric()
                     || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
             }))
-}
-
-/// Rust-side guard for the same model-id shape the settings UI filters with:
-/// `^anthropic/claude-[a-z0-9][a-z0-9._-]*$` (case-insensitive).
-fn is_claude_model_id(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let Some(suffix) = lower.strip_prefix("anthropic/claude-") else {
-        return false;
-    };
-    !suffix.is_empty()
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -358,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn non_claude_or_variant_model_ids_are_refused() {
+    fn non_claude_or_variant_claude_probe_model_ids_are_refused() {
         for model in [
             "openai/gpt-4o",
             "anthropic/claude-sonnet-4:batch",
@@ -367,6 +359,33 @@ mod tests {
             let err =
                 apply_patch(&en(), &serde_json::json!({ "claudeProbeModel": model })).unwrap_err();
             assert!(err.contains("anthropic/claude-"), "{model}: {err}");
+        }
+    }
+
+    #[test]
+    fn openrouter_probe_model_accepts_empty_and_general_models_and_refuses_malformed() {
+        for model in [
+            "",
+            "openai/gpt-4o-mini",
+            "google/gemini-2.5-flash",
+            "deepseek/deepseek-chat",
+            "meta-llama/llama-3.3-70b-instruct:free",
+        ] {
+            let got = apply_patch(&en(), &serde_json::json!({ "openrouterProbeModel": model }))
+                .unwrap_or_else(|e| panic!("{model:?} should be accepted: {e}"));
+            assert_eq!(got.openrouter_probe_model, model);
+        }
+
+        for bad in [
+            "gpt-4o",
+            "openai/",
+            "/gpt-4o",
+            "openai/gpt-4o:free:extra",
+            "openai/gpt 4o",
+        ] {
+            let err = apply_patch(&en(), &serde_json::json!({ "openrouterProbeModel": bad }))
+                .unwrap_err();
+            assert!(err.contains("vendor/model"), "{bad}: {err}");
         }
     }
 }

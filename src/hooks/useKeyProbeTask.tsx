@@ -19,6 +19,7 @@ export interface KeyProbeRun {
   source: ProbeSource;
   targetIds: readonly string[];
   pendingIds: ReadonlySet<string>;
+  model?: string;
 }
 
 interface InternalProbeRun extends KeyProbeRun {
@@ -36,7 +37,7 @@ interface KeyProbeTaskContextValue {
   run: KeyProbeRun | null;
   progress: KeyProbeProgress | null;
   isBusy: boolean;
-  runProbe: (ids: string[], source: ProbeSource) => void;
+  runProbe: (ids: string[], source: ProbeSource, model?: string) => void;
 }
 
 const KeyProbeTaskContext = createContext<KeyProbeTaskContextValue | null>(
@@ -61,11 +62,17 @@ function shallowEqualRecord(
 export function probeCompletionChanged(before: ApiKey, after: ApiKey): boolean {
   if (before === after) return false;
   if (after.provider === 'openRouter') {
+    const beforeLatest = before.modelProbes?.[0];
+    const afterLatest = after.modelProbes?.[0];
     return (
       before.claudeUsable !== after.claudeUsable ||
       before.claudeError !== after.claudeError ||
       before.claudeCheckedAt !== after.claudeCheckedAt ||
-      before.claudeModel !== after.claudeModel
+      before.claudeModel !== after.claudeModel ||
+      (before.modelProbes?.length ?? 0) !== (after.modelProbes?.length ?? 0) ||
+      beforeLatest?.model !== afterLatest?.model ||
+      beforeLatest?.checkedAt !== afterLatest?.checkedAt ||
+      beforeLatest?.usable !== afterLatest?.usable
     );
   }
   return (
@@ -118,7 +125,7 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
   }, [keys.data]);
 
   const runProbe = useCallback(
-    (ids: string[], source: ProbeSource) => {
+    (ids: string[], source: ProbeSource, model?: string) => {
       const targetIds = [...new Set(ids)];
       // Ref-based gating also blocks a second rapid click before React has
       // painted the disabled controls.
@@ -130,29 +137,59 @@ export function KeyProbeTaskProvider({ children }: { children: ReactNode }) {
           .filter((key) => targetIdSet.has(key.id))
           .map((key) => [key.id, key] as const),
       );
+      const trimmedModel = model?.trim() || undefined;
       const run: InternalProbeRun = {
         id: ++nextRunId.current,
         source,
         targetIds,
         pendingIds: targetIdSet,
+        model: trimmedModel,
         completionSnapshots,
       };
       runRef.current = run;
       setInternalRun(run);
 
-      mutateProbe(targetIds, {
-        onSuccess: (updated) => {
-          const active = updated.filter(
-            (key) => key.status === 'active',
-          ).length;
-          const claude = updated.filter(
-            (key) => key.claudeUsable === true,
-          ).length;
-          toast.success(t('keys.toast.probed', { count: updated.length }), {
-            description: t('keys.toast.probedHint', { active, claude }),
-          });
-        },
-        onError: (error: Error) =>
+      mutateProbe(
+        trimmedModel ? { ids: targetIds, model: trimmedModel } : targetIds,
+        {
+          onSuccess: (updated) => {
+            const active = updated.filter(
+              (key) => key.status === 'active',
+            ).length;
+            if (trimmedModel) {
+              const usable = updated.filter((key) =>
+                key.modelProbes?.some(
+                  (p) => p.model === trimmedModel && p.usable,
+                ),
+              ).length;
+              toast.success(
+                t('keys.toast.probed', { count: updated.length }),
+                {
+                  description: t('keys.toast.probedModelHint', {
+                    active,
+                    usable,
+                    model: trimmedModel,
+                  }),
+                },
+              );
+            } else {
+              const usable = updated.filter(
+                (key) =>
+                  key.modelProbes?.[0]?.usable === true ||
+                  key.claudeUsable === true,
+              ).length;
+              toast.success(
+                t('keys.toast.probed', { count: updated.length }),
+                {
+                  description: t('keys.toast.probedHint', {
+                    active,
+                    claude: usable,
+                  }),
+                },
+              );
+            }
+          },
+          onError: (error: Error) =>
           toast.error(t('keys.toast.probeFailed'), {
             description: error.message,
           }),

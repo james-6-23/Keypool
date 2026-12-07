@@ -12,6 +12,7 @@ import { maskKey, parseKeys } from '@/lib/keyParser';
 import {
   CLAUDE_MODEL_ID_RE,
   DEFAULT_CLAUDE_PROBE_MODEL,
+  OPENROUTER_MODEL_ID_RE,
 } from '@/lib/openRouterModels';
 import { PROXY_API_KEY_RE } from '@/lib/proxyApiKey';
 import {
@@ -141,6 +142,13 @@ const OPENROUTER_MODELS: readonly OpenRouterModel[] = [
     name: 'Anthropic: Claude Sonnet 4 (Batch)',
   },
   { id: 'openai/gpt-4o', name: 'OpenAI: GPT-4o' },
+  { id: 'openai/gpt-4o-mini', name: 'OpenAI: GPT-4o mini' },
+  { id: 'google/gemini-2.5-flash', name: 'Google: Gemini 2.5 Flash' },
+  { id: 'deepseek/deepseek-chat', name: 'DeepSeek: DeepSeek Chat' },
+  {
+    id: 'meta-llama/llama-3.3-70b-instruct:free',
+    name: 'Meta: Llama 3.3 70B Instruct (free)',
+  },
 ];
 
 const ENDPOINTS: readonly KnownEndpoint[] = [
@@ -516,7 +524,11 @@ function seedClaudeStatus(
   status: KeyStatus,
 ): Pick<
   ApiKey,
-  'claudeUsable' | 'claudeError' | 'claudeCheckedAt' | 'claudeModel'
+  | 'claudeUsable'
+  | 'claudeError'
+  | 'claudeCheckedAt'
+  | 'claudeModel'
+  | 'modelProbes'
 > {
   if (index % 7 === 0) {
     return {
@@ -524,17 +536,43 @@ function seedClaudeStatus(
       claudeError: null,
       claudeCheckedAt: null,
       claudeModel: null,
+      modelProbes: [],
     };
   }
   const usable = status !== 'dead' && index % 5 !== 0;
+  const checkedAt = new Date(
+    now - ((index % 36) + 1) * 3_600_000,
+  ).toISOString();
+  const error = usable ? null : claudeError(DEFAULT_CLAUDE_PROBE_MODEL);
   return {
     claudeUsable: usable,
-    claudeError: usable ? null : claudeError(DEFAULT_CLAUDE_PROBE_MODEL),
-    claudeCheckedAt: new Date(
-      now - ((index % 36) + 1) * 3_600_000,
-    ).toISOString(),
+    claudeError: error,
+    claudeCheckedAt: checkedAt,
     claudeModel: DEFAULT_CLAUDE_PROBE_MODEL,
+    modelProbes: [
+      {
+        model: DEFAULT_CLAUDE_PROBE_MODEL,
+        usable,
+        error,
+        latencyMs: 320 + (index % 5) * 45,
+        checkedAt,
+      },
+    ],
   };
+}
+
+function upsertModelProbe(
+  existing: ApiKey['modelProbes'],
+  next: {
+    model: string;
+    usable: boolean;
+    error: string | null;
+    latencyMs: number | null;
+    checkedAt: string;
+  },
+) {
+  const rest = (existing ?? []).filter((p) => p.model !== next.model);
+  return [next, ...rest];
 }
 
 /**
@@ -821,6 +859,7 @@ const DEFAULT_SETTINGS: Settings = {
   probeIntervalSecs: 60,
   creditsConcurrency: 10,
   claudeProbeModel: DEFAULT_CLAUDE_PROBE_MODEL,
+  openrouterProbeModel: '',
   autostartServer: false,
   hideDockIcon: false,
   launchAtLogin: false,
@@ -1738,6 +1777,7 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
           claudeError: null,
           claudeCheckedAt: null,
           claudeModel: null,
+          modelProbes: [],
           createdAt: new Date().toISOString(),
         };
         keys = [...keys, key];
@@ -1819,16 +1859,41 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             await lag();
             const target = keys.find((key) => key.id === id);
             if (!target) continue;
-            const claudeUsable = rng() > 0.15;
-            replaceKey({
-              ...target,
-              claudeUsable,
-              claudeError: claudeUsable
-                ? null
-                : claudeError(settings.claudeProbeModel),
-              claudeCheckedAt: new Date().toISOString(),
-              claudeModel: settings.claudeProbeModel,
-            });
+            const modelsToProbe = [settings.claudeProbeModel];
+            const generalModel = settings.openrouterProbeModel.trim();
+            if (
+              generalModel &&
+              generalModel.toLowerCase() !==
+                settings.claudeProbeModel.toLowerCase()
+            ) {
+              modelsToProbe.push(generalModel);
+            }
+            let current = target;
+            for (const probeModel of modelsToProbe) {
+              const usable = rng() > 0.15;
+              const err = usable ? null : claudeError(probeModel);
+              const checkedAt = new Date().toISOString();
+              const isClaude = CLAUDE_MODEL_ID_RE.test(probeModel);
+              current = {
+                ...current,
+                ...(isClaude
+                  ? {
+                      claudeUsable: usable,
+                      claudeError: err,
+                      claudeCheckedAt: checkedAt,
+                      claudeModel: probeModel,
+                    }
+                  : {}),
+                modelProbes: upsertModelProbe(current.modelProbes, {
+                  model: probeModel,
+                  usable,
+                  error: err,
+                  latencyMs: randomInt(rng, 180, 620),
+                  checkedAt,
+                }),
+              };
+            }
+            replaceKey(current);
             emit('keys:import-progress', {
               runId,
               provider,
@@ -2013,6 +2078,26 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         }
         const checkedAt = new Date().toISOString();
         if (target.provider === 'openRouter') {
+          const overrideModel = args.model?.trim();
+          const modelsToProbe: string[] = [];
+          if (overrideModel) {
+            if (!OPENROUTER_MODEL_ID_RE.test(overrideModel)) {
+              throw new Error(
+                `Invalid OpenRouter probe model: ${overrideModel}`,
+              );
+            }
+            modelsToProbe.push(overrideModel);
+          } else {
+            modelsToProbe.push(settings.claudeProbeModel);
+            const generalModel = settings.openrouterProbeModel.trim();
+            if (
+              generalModel &&
+              generalModel.toLowerCase() !==
+                settings.claudeProbeModel.toLowerCase()
+            ) {
+              modelsToProbe.push(generalModel);
+            }
+          }
           const total = target.creditsTotal ?? randomInt(rng, 10, 150);
           const used =
             status === 'dead'
@@ -2020,9 +2105,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
               : status === 'cooling'
                 ? randomInt(rng, Math.floor(total * 0.5), total)
                 : randomInt(rng, 0, Math.floor(total * 0.8));
-          const claudeUsable = rng() > 0.18;
           const remaining = Math.round((total - used) * 100) / 100;
-          next = {
+          let current: ApiKey = {
             ...target,
             status,
             cooldownUntil,
@@ -2036,13 +2120,31 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
             creditsCheckedAt: checkedAt,
             creditsError: null,
             creditsAttemptedAt: checkedAt,
-            claudeUsable,
-            claudeError: claudeUsable
-              ? null
-              : claudeError(settings.claudeProbeModel),
-            claudeCheckedAt: checkedAt,
-            claudeModel: settings.claudeProbeModel,
           };
+          for (const probeModel of modelsToProbe) {
+            const usable = rng() > 0.18;
+            const err = usable ? null : claudeError(probeModel);
+            const isClaude = CLAUDE_MODEL_ID_RE.test(probeModel);
+            current = {
+              ...current,
+              ...(isClaude
+                ? {
+                    claudeUsable: usable,
+                    claudeError: err,
+                    claudeCheckedAt: checkedAt,
+                    claudeModel: probeModel,
+                  }
+                : {}),
+              modelProbes: upsertModelProbe(current.modelProbes, {
+                model: probeModel,
+                usable,
+                error: err,
+                latencyMs: randomInt(rng, 160, 580),
+                checkedAt,
+              }),
+            };
+          }
+          next = current;
         } else {
           next = {
             ...target,
@@ -2090,6 +2192,15 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       ) {
         throw new Error(
           'Claude probe model must start with anthropic/claude-.',
+        );
+      }
+      if (
+        patch.openrouterProbeModel !== undefined &&
+        patch.openrouterProbeModel !== '' &&
+        !OPENROUTER_MODEL_ID_RE.test(patch.openrouterProbeModel)
+      ) {
+        throw new Error(
+          'OpenRouter general probe model must be empty or a valid vendor/model ID.',
         );
       }
       if (

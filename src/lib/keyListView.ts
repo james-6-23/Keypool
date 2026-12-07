@@ -13,6 +13,7 @@ export const KEY_LIST_VIEWS = [
   'disabled',
   'claudeAvailable',
   'claudeRoutable',
+  'modelAvailable',
   'claudeNeedsCheck',
   'creditsRefreshFailed',
 ] as const;

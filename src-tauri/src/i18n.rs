@@ -33,6 +33,7 @@ pub enum M<'a> {
     DeepSeekUpstreamBaseHasApiSuffix,
     ProxyApiKeyInvalid,
     ClaudeProbeModelInvalid,
+    OpenRouterProbeModelInvalid,
     DataDirFailed(&'a str),
     SettingsSerialiseFailed(&'a str),
     SettingsWriteFailed(&'a str),
@@ -123,6 +124,13 @@ pub fn t(lang: Language, m: M<'_>) -> String {
         }
         M::ClaudeProbeModelInvalid => {
             "claudeProbeModel must be a standard model id starting with anthropic/claude-".into()
+        }
+
+        M::OpenRouterProbeModelInvalid if zh => {
+            "OpenRouter 通用检测模型留空可关闭；填写时必须是合法的 vendor/model 格式（如 openai/gpt-4o-mini 或带 :free 后缀）".into()
+        }
+        M::OpenRouterProbeModelInvalid => {
+            "openrouterProbeModel may be empty to disable; otherwise use a valid vendor/model id (for example openai/gpt-4o-mini or :free)".into()
         }
 
         M::DataDirFailed(e) if zh => format!("无法创建数据目录：{e}"),

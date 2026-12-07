@@ -14,6 +14,8 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
+  ChevronDown,
   Copy,
   Loader2,
   Minus,
@@ -24,10 +26,19 @@ import {
   Stethoscope,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { RevealableKeyText } from '@/components/RevealableKeyText';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   Tooltip,
@@ -57,11 +68,20 @@ import {
 import {
   CLAUDE_ROUTABLE_CREDITS_MINIMUM,
   creditsHttpStatus,
+  getKeyModelProbes,
+  hasAnyUsableModelProbe,
   isClaudeRoutable,
   isUnauthorizedCreditsKey,
   persistedClaudeProbeState,
+  persistedModelProbeState,
 } from '@/lib/keyHealth';
-import { DEFAULT_CLAUDE_PROBE_MODEL } from '@/lib/openRouterModels';
+import {
+  DEFAULT_CLAUDE_PROBE_MODEL,
+  QUICK_PROBE_MODELS,
+  isClaudeModelId,
+  isValidOpenRouterModelId,
+  shortModelLabel,
+} from '@/lib/openRouterModels';
 import { useTranslation } from '@/lib/i18n';
 import type { ApiKey } from '@/lib/ipc';
 import type { KeyListView } from '@/lib/keyListView';
@@ -251,6 +271,11 @@ export function KeysScreen() {
 
   const probeModel =
     settings.data?.claudeProbeModel ?? DEFAULT_CLAUDE_PROBE_MODEL;
+  const generalProbeModel =
+    settings.data?.openrouterProbeModel?.trim() ?? '';
+  const [customProbeModel, setCustomProbeModel] = useState('');
+  const [probeMenuOpen, setProbeMenuOpen] = useState(false);
+  const [bulkProbeMenuOpen, setBulkProbeMenuOpen] = useState(false);
 
   // `/` focuses search; `Esc` clears selection.
   useEffect(() => {
@@ -310,8 +335,10 @@ export function KeysScreen() {
     let disabled = 0;
     let claudeRoutable = 0;
     let claudeAvailable = 0;
+    let modelAvailable = 0;
     let claudeNeedsCheck = 0;
     let creditsRefreshFailed = 0;
+    let hasNonClaudeProbes = false;
 
     for (const key of providerKeys) {
       if (key.status === 'active') active++;
@@ -326,6 +353,13 @@ export function KeysScreen() {
         if (st === 'available') claudeAvailable++;
         else claudeNeedsCheck++;
         if (isClaudeRoutable(key, probeModel)) claudeRoutable++;
+        if (hasAnyUsableModelProbe(key)) modelAvailable++;
+        if (
+          !hasNonClaudeProbes &&
+          getKeyModelProbes(key).some((p) => !isClaudeModelId(p.model))
+        ) {
+          hasNonClaudeProbes = true;
+        }
       }
     }
 
@@ -337,8 +371,10 @@ export function KeysScreen() {
       disabled,
       claudeRoutable,
       claudeAvailable,
+      modelAvailable,
       claudeNeedsCheck,
       creditsRefreshFailed,
+      hasNonClaudeProbes,
     };
   }, [providerKeys, probeModel]);
 
@@ -381,6 +417,10 @@ export function KeysScreen() {
           );
         case 'claudeRoutable':
           return isClaudeRoutable(key, probeModel);
+        case 'modelAvailable':
+          return (
+            key.provider === 'openRouter' && hasAnyUsableModelProbe(key)
+          );
         case 'claudeNeedsCheck':
           return (
             key.provider === 'openRouter' &&
@@ -734,6 +774,16 @@ export function KeysScreen() {
             count: viewCounts.claudeAvailable,
             alwaysShow: true,
           },
+          ...(generalProbeModel !== '' || viewCounts.hasNonClaudeProbes
+            ? [
+                {
+                  id: 'modelAvailable' as const,
+                  label: t('keys.view.modelAvailable'),
+                  count: viewCounts.modelAvailable,
+                  alwaysShow: true,
+                },
+              ]
+            : []),
           {
             id: 'claudeNeedsCheck' as const,
             label: t('keys.view.claudeNeedsCheck'),
@@ -850,28 +900,186 @@ export function KeysScreen() {
                 {t('keys.refreshCredits')}
               </span>
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={probeTask.isBusy || filteredKeys.length === 0}
-              onClick={() =>
-                probeTask.runProbe(
-                  filteredKeys.map((k) => k.id),
-                  'all',
-                )
-              }
-              className="h-8 gap-1.5 text-[12px]"
-            >
-              <Stethoscope
-                className={cn(
-                  'h-3.5 w-3.5',
-                  probeTask.isBusy && 'animate-pulse text-primary',
-                )}
-                aria-hidden
-              />
-              <span className="workbench-label-wide">{t('keys.probeAll')}</span>
-            </Button>
+            {showClaudeCol ? (
+              <div className="inline-flex items-center overflow-hidden rounded-[9px] border border-border/70 bg-background/60 shadow-soft">
+                <button
+                  type="button"
+                  disabled={probeTask.isBusy || filteredKeys.length === 0}
+                  onClick={() =>
+                    probeTask.runProbe(
+                      filteredKeys.map((k) => k.id),
+                      'all',
+                    )
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.05] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Stethoscope
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      probeTask.isBusy && 'animate-pulse text-primary',
+                    )}
+                    aria-hidden
+                  />
+                  <span className="workbench-label-wide">
+                    {t('keys.probeAll')}
+                  </span>
+                </button>
+                <DropdownMenu
+                  open={probeMenuOpen}
+                  onOpenChange={setProbeMenuOpen}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={probeTask.isBusy || filteredKeys.length === 0}
+                      aria-label={t('keys.detail.probeWithModel')}
+                      className="inline-flex h-8 items-center border-l border-border/60 px-1.5 text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+                      {t('keys.detail.probeWithModel')}
+                    </DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        probeTask.runProbe(
+                          filteredKeys.map((k) => k.id),
+                          'all',
+                        );
+                      }}
+                      className="justify-between text-[12px]"
+                    >
+                      <span className="truncate font-mono text-[11.5px]">
+                        {generalProbeModel
+                          ? `${shortModelLabel(probeModel)} + ${shortModelLabel(generalProbeModel)}`
+                          : probeModel}
+                      </span>
+                      <span className="ml-2 shrink-0 text-[10px] text-muted-foreground">
+                        default
+                      </span>
+                    </DropdownMenuItem>
+                    {generalProbeModel && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            probeTask.runProbe(
+                              filteredKeys.map((k) => k.id),
+                              'all',
+                              probeModel,
+                            );
+                          }}
+                          className="justify-between text-[12px]"
+                        >
+                          <span className="truncate font-mono text-[11.5px]">
+                            {probeModel}
+                          </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            probeTask.runProbe(
+                              filteredKeys.map((k) => k.id),
+                              'all',
+                              generalProbeModel,
+                            );
+                          }}
+                          className="justify-between text-[12px]"
+                        >
+                          <span className="truncate font-mono text-[11.5px]">
+                            {generalProbeModel}
+                          </span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                    <DropdownMenuSeparator />
+                    {QUICK_PROBE_MODELS.filter(
+                      (p) => p.id !== probeModel && p.id !== generalProbeModel,
+                    ).map(
+                      (preset) => (
+                        <DropdownMenuItem
+                          key={preset.id}
+                          onSelect={() => {
+                            probeTask.runProbe(
+                              filteredKeys.map((k) => k.id),
+                              'all',
+                              preset.id,
+                            );
+                          }}
+                          className="justify-between text-[12px]"
+                        >
+                          <span className="truncate font-mono text-[11.5px]">
+                            {preset.id}
+                          </span>
+                        </DropdownMenuItem>
+                      ),
+                    )}
+                    <DropdownMenuSeparator />
+                    <form
+                      className="flex items-center gap-1.5 p-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = customProbeModel.trim();
+                        if (!isValidOpenRouterModelId(trimmed)) return;
+                        setProbeMenuOpen(false);
+                        setCustomProbeModel('');
+                        probeTask.runProbe(
+                          filteredKeys.map((k) => k.id),
+                          'all',
+                          trimmed,
+                        );
+                      }}
+                    >
+                      <Input
+                        value={customProbeModel}
+                        onChange={(e) => setCustomProbeModel(e.target.value)}
+                        placeholder={t('keys.detail.customModelPlaceholder')}
+                        className="h-7 flex-1 font-mono text-[11px]"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          !isValidOpenRouterModelId(customProbeModel.trim())
+                        }
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        {t('keys.detail.probeCustomSubmit')}
+                      </Button>
+                    </form>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={probeTask.isBusy || filteredKeys.length === 0}
+                onClick={() =>
+                  probeTask.runProbe(
+                    filteredKeys.map((k) => k.id),
+                    'all',
+                  )
+                }
+                className="h-8 gap-1.5 text-[12px]"
+              >
+                <Stethoscope
+                  className={cn(
+                    'h-3.5 w-3.5',
+                    probeTask.isBusy && 'animate-pulse text-primary',
+                  )}
+                  aria-hidden
+                />
+                <span className="workbench-label-wide">
+                  {t('keys.probeAll')}
+                </span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -1087,7 +1295,11 @@ export function KeysScreen() {
                 />
                 {showClaudeCol && (
                   <SortHeader
-                    label="Claude"
+                    label={
+                      isClaudeModelId(probeModel)
+                        ? 'Claude'
+                        : shortModelLabel(probeModel)
+                    }
                     colKey="claude"
                     activeKey={keysFilter.sortKey}
                     dir={keysFilter.sortDir}
@@ -1141,12 +1353,22 @@ export function KeysScreen() {
                         probeTask.run?.pendingIds.has(key.id) ?? false;
                       const isRefreshingRow = creditTask.pendingIds.has(key.id);
                       const isCopied = copiedId === key.id;
-                      const claudeState =
+                      const probeState =
                         key.provider === 'openRouter'
                           ? isProbingRow
                             ? 'checking'
-                            : persistedClaudeProbeState(key, probeModel)
+                            : persistedModelProbeState(key, probeModel)
                           : null;
+                      const keyProbes =
+                        key.provider === 'openRouter'
+                          ? getKeyModelProbes(key)
+                          : [];
+                      const extraProbeCount =
+                        probeState === 'available' ||
+                        probeState === 'unavailable'
+                          ? Math.max(0, keyProbes.length - 1)
+                          : keyProbes.length;
+                      const probeIsClaude = isClaudeModelId(probeModel);
 
                       const lowBalance =
                         key.provider === 'openRouter' &&
@@ -1312,30 +1534,77 @@ export function KeysScreen() {
                               )}
                             </div>
 
-                            {/* Claude Capability Pill (OpenRouter) */}
+                            {/* Model Capability Pill (OpenRouter) */}
                             {showClaudeCol && (
-                              <div className="flex items-center">
+                              <div className="flex items-center gap-1">
                                 {key.provider === 'deepSeek' ? (
                                   <span className="text-[11px] text-muted-foreground/45">
                                     —
                                   </span>
-                                ) : claudeState === 'checking' ? (
+                                ) : probeState === 'checking' ? (
                                   <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
                                     <Loader2 className="h-3 w-3 animate-spin" />
                                   </span>
-                                ) : claudeState === 'available' ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-status-active/20 bg-status-active/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-active">
-                                    <Claude.Color size={10} />
-                                    <span>{t('keys.claude.usable')}</span>
-                                  </span>
-                                ) : claudeState === 'unavailable' ? (
-                                  <span className="inline-flex items-center rounded-full border border-status-dead/20 bg-status-dead/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-dead">
-                                    {t('keys.claude.unavailable')}
-                                  </span>
                                 ) : (
-                                  <span className="inline-flex items-center rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-[2.5px] text-[10.5px] leading-none text-muted-foreground">
-                                    {t('keys.claude.unknown')}
-                                  </span>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <span className="inline-flex items-center gap-1">
+                                        {probeState === 'available' ? (
+                                          <span className="inline-flex items-center gap-1 rounded-full border border-status-active/20 bg-status-active/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-active">
+                                            {probeIsClaude ? (
+                                              <Claude.Color size={10} />
+                                            ) : (
+                                              <CheckCircle2 className="h-2.5 w-2.5" />
+                                            )}
+                                            <span>
+                                              {t('keys.claude.usable')}
+                                            </span>
+                                          </span>
+                                        ) : probeState === 'unavailable' ? (
+                                          <span className="inline-flex items-center gap-1 rounded-full border border-status-dead/20 bg-status-dead/10 px-2 py-[2.5px] text-[10.5px] font-medium leading-none text-status-dead">
+                                            {!probeIsClaude && (
+                                              <XCircle className="h-2.5 w-2.5" />
+                                            )}
+                                            <span>
+                                              {t('keys.claude.unavailable')}
+                                            </span>
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center rounded-full border border-border/50 bg-foreground/[0.04] px-2 py-[2.5px] text-[10.5px] leading-none text-muted-foreground">
+                                            {t('keys.claude.unknown')}
+                                          </span>
+                                        )}
+                                        {extraProbeCount > 0 && (
+                                          <span className="tabular rounded-full bg-foreground/[0.06] px-1.5 py-[2px] font-mono text-[9.5px] text-muted-foreground">
+                                            +{extraProbeCount}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </TooltipTrigger>
+                                    {keyProbes.length > 0 && (
+                                      <TooltipContent side="top">
+                                        <div className="space-y-0.5 font-mono text-[10.5px]">
+                                          {keyProbes.map((p) => (
+                                            <div
+                                              key={p.model}
+                                              className="flex items-center justify-between gap-3"
+                                            >
+                                              <span>{p.model}</span>
+                                              <span
+                                                className={
+                                                  p.usable
+                                                    ? 'text-status-active'
+                                                    : 'text-status-dead'
+                                                }
+                                              >
+                                                {p.usable ? '✓' : '✗'}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </TooltipContent>
+                                    )}
+                                  </Tooltip>
                                 )}
                               </div>
                             )}
@@ -1516,17 +1785,100 @@ export function KeysScreen() {
             {t('keys.bulk.selected', { count: effectiveSelectedIds.length })}
           </span>
           <div className="h-4 w-px bg-border/60" />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1.5 text-[12px]"
-            disabled={probeTask.isBusy}
-            onClick={() => probeTask.runProbe(effectiveSelectedIds, 'selection')}
-          >
-            <Stethoscope className="h-3.5 w-3.5" />
-            <span>{t('keys.probeSelected')}</span>
-          </Button>
+          <div className="inline-flex items-center">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1.5 text-[12px]"
+              disabled={probeTask.isBusy}
+              onClick={() =>
+                probeTask.runProbe(effectiveSelectedIds, 'selection')
+              }
+            >
+              <Stethoscope className="h-3.5 w-3.5" />
+              <span>{t('keys.probeSelected')}</span>
+            </Button>
+            {showClaudeCol && (
+              <DropdownMenu
+                open={bulkProbeMenuOpen}
+                onOpenChange={setBulkProbeMenuOpen}
+              >
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={probeTask.isBusy}
+                    aria-label={t('keys.detail.probeWithModel')}
+                    className="h-7 w-6 text-muted-foreground hover:text-foreground"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="center"
+                  side="top"
+                  className="w-72"
+                >
+                  <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+                    {t('keys.detail.probeWithModel')}
+                  </DropdownMenuLabel>
+                  {QUICK_PROBE_MODELS.map((preset) => (
+                    <DropdownMenuItem
+                      key={preset.id}
+                      onSelect={() => {
+                        probeTask.runProbe(
+                          effectiveSelectedIds,
+                          'selection',
+                          preset.id,
+                        );
+                      }}
+                      className="font-mono text-[11.5px]"
+                    >
+                      {preset.id}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <form
+                    className="flex items-center gap-1.5 p-1.5"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = customProbeModel.trim();
+                      if (!isValidOpenRouterModelId(trimmed)) return;
+                      setBulkProbeMenuOpen(false);
+                      setCustomProbeModel('');
+                      probeTask.runProbe(
+                        effectiveSelectedIds,
+                        'selection',
+                        trimmed,
+                      );
+                    }}
+                  >
+                    <Input
+                      value={customProbeModel}
+                      onChange={(e) => setCustomProbeModel(e.target.value)}
+                      placeholder={t('keys.detail.customModelPlaceholder')}
+                      className="h-7 flex-1 font-mono text-[11px]"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        !isValidOpenRouterModelId(customProbeModel.trim())
+                      }
+                      className="h-7 px-2 text-[11px]"
+                    >
+                      {t('keys.detail.probeCustomSubmit')}
+                    </Button>
+                  </form>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
           <Button
             type="button"
             variant="ghost"
@@ -1592,7 +1944,7 @@ export function KeysScreen() {
         actionsDisabled={probeTask.isBusy || creditTask.isBusy}
         onToggleEnabled={handleToggleEnabled}
         onRefreshCredits={(key) => creditTask.refreshCredits([key.id], 'row')}
-        onProbe={(key) => probeTask.runProbe([key.id], 'row')}
+        onProbe={(key, model) => probeTask.runProbe([key.id], 'row', model)}
         onDelete={requestDeleteOne}
         onCopy={handleCopyOne}
         onViewLogs={(key) => {

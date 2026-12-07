@@ -274,8 +274,13 @@
       },
       "health": {
         "title": "探活与额度",
-        "description": "Claude 可用性检查、冷却恢复和额度刷新策略。",
-        "desc": "池巡检周期、并发与接口验真默认项"
+        "description": "密钥池巡检周期、并发与默认检测模型。",
+        "desc": "池巡检周期、并发与默认检测模型"
+      },
+      "lab": {
+        "title": "接口验真",
+        "description": "Endpoint Lab 默认验真模式、并发数、报告格式与剪贴板行为。",
+        "desc": "默认验真模式、并发、报告格式与剪贴板"
       },
       "desktop": {
         "title": "桌面与外观",
@@ -333,14 +338,22 @@
     },
     "claudeProbeModel": {
       "label": "Claude 检测模型",
-      "help": "从当前上游的 /v1/models 拉取列表，只保留匹配 ^anthropic/claude-[a-z0-9][a-z0-9._-]*$ 的同步模型。下一次导入或手动检测会向所选模型发送 hi，最多生成 1 个 token。",
+      "help": "专用于校验 OpenRouter Key 的 Claude 可用性与 Claude Code 路由资格，仅接受标准 anthropic/claude-* 模型。",
       "refresh": "重新拉取模型列表",
       "loading": "正在从 OpenRouter 拉取模型列表…",
       "loaded": "已筛选出 {{count}} 个 Claude 模型",
       "error": "模型列表拉取失败；当前已保存的模型仍可保留并保存。",
-      "hint": "对 OpenRouter Key 执行 Claude 探活时使用的模型，仅消耗 1 token。",
+      "hint": "对 OpenRouter Key 执行 Claude 探活时使用的模型，决定 Claude Code 路由资格。",
       "pickFromCatalogue": "从 OpenRouter 同步模型目录快捷选择",
       "pickPlaceholder": "选择一个 Claude 模型…"
+    },
+    "openrouterProbeModel": {
+      "label": "OpenRouter 通用检测模型",
+      "hint": "可选。配置后，导入或探活 OpenRouter Key 时会额外用该模型验证 Key 的通用推理可用性（如 GPT、Gemini、DeepSeek 或 :free 免费模型），结果独立记录、不影响 Claude 路由门控。留空则仅测 Claude。",
+      "placeholder": "留空仅测 Claude，例如 openai/gpt-4o-mini",
+      "quickPresets": "常用模型快捷选择",
+      "pickFromCatalogue": "从 OpenRouter 全量模型目录选择",
+      "pickPlaceholder": "选择一个 OpenRouter 模型…"
     },
     "rotation": {
       "label": "轮换策略",
@@ -406,7 +419,7 @@
       "probeLow": "比每 10 秒更频繁的后台刷新是在浪费配额",
       "creditsConcurrencyLow": "并发至少为 1",
       "creditsConcurrencyHigh": "并发上限 50，再高容易被限流",
-      "claudeProbeModel": "请选择 anthropic/claude- 开头的标准 Claude 模型"
+      "claudeProbeModel": "请输入合法的 OpenRouter 模型 ID（如 anthropic/claude-haiku-4.5 或 openai/gpt-4o-mini）"
     },
     "loading": "正在加载设置…",
     "validation": {
@@ -416,7 +429,8 @@
       "openRouterNoV1": "不要以 /v1 结尾，路由会自动拼接 /v1/*",
       "deepSeekNoSuffix": "请填写 DeepSeek 根地址，不要带 /v1 或 /anthropic",
       "proxyApiKey": "留空表示免鉴权，或填写 8–128 位安全字符",
-      "claudeProbeModel": "必须是有效的 anthropic/claude-* 模型 ID"
+      "claudeProbeModel": "必须是有效的 anthropic/claude-* 模型 ID",
+      "openrouterProbeModel": "留空可关闭，或填写合法的 vendor/model 格式（如 openai/gpt-4o-mini 或带 :free 后缀）"
     },
     "bar": {
       "unsaved": "有未保存的更改",
@@ -494,7 +508,7 @@
     "labDefaults": {
       "profile": "默认验真模式",
       "concurrency": "默认并发数",
-      "reportFormat": "默认验货报告格式",
+      "reportFormat": "默认验真报告格式",
       "autoTestTop3": "粘贴后自动测前 3 个模型",
       "autoTestTop3Help": "开启后，在接口验真粘贴新站并探测完模型后自动发起测活。",
       "clipboardPeek": "智能剪贴板识别横幅",
@@ -927,7 +941,8 @@
     },
     "toast": {
       "probed": "已检测 {{count}} 个 key",
-      "probedHint": "全局可用 {{active}} 个 · Claude 可用 {{claude}} 个。",
+      "probedHint": "全局可用 {{active}} 个 · 模型可用 {{claude}} 个。",
+      "probedModelHint": "全局可用 {{active}} 个 · {{model}} 可用 {{usable}} 个。",
       "probeFailed": "探活失败",
       "creditsRefreshed": "额度已更新",
       "creditsBatchRefreshed": "已更新 {{count}} 个 key 的额度",
@@ -951,8 +966,15 @@
       "neverChecked": "尚未获取余额",
       "checkedAt": "检测时间",
       "refreshFailed": "最近一次刷新失败",
-      "claude": "Claude 可用性",
+      "claude": "模型可用性",
       "model": "测试模型",
+      "modelProbesEmpty": "尚未对该 Key 执行模型探测",
+      "testAnotherModel": "使用其他模型测试此 Key",
+      "customModelPlaceholder": "输入 OpenRouter 模型 ID（如 openai/gpt-4o-mini）",
+      "reprobeModel": "重测此模型",
+      "probeWithModel": "指定模型探活",
+      "probeWithDefault": "使用默认模型（{{model}}）",
+      "probeCustomSubmit": "探测",
       "activity": "运行情况",
       "requests": "累计请求",
       "tokens": "累计 Token",
@@ -966,6 +988,7 @@
       "allCurrencies": "全部币种"
     },
     "view": {
+      "modelAvailable": "模型可用",
       "claudeNeedsCheck": "Claude 待检测",
       "creditsRefreshFailed": "余额异常"
     },
