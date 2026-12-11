@@ -220,7 +220,13 @@ impl PendingInner {
         usage: TokenUsage,
         override_error: Option<(ErrorKind, String)>,
     ) {
-        let total_ms = (self.started.elapsed().as_millis() as u64).max(self.latency_ms);
+        // CONTRACT.md §3.1: `total_ms` tracks true end-of-stream duration for
+        // streaming responses, and equals `latency_ms` for non-streaming ones.
+        let total_ms = if self.streamed {
+            (self.started.elapsed().as_millis() as u64).max(self.latency_ms)
+        } else {
+            self.latency_ms
+        };
         let (error_kind, error) = if let Some((kind, msg)) = override_error {
             (Some(kind), Some(msg))
         } else if upstream_status.is_client_error() || upstream_status.is_server_error() {
