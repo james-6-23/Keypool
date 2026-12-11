@@ -4,15 +4,18 @@
 //! so commands never stall the macOS main UI thread.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use orp_core::keypool::{list_openrouter_models, Prober};
+use orp_core::keypool::{list_custom_pool_models, list_openrouter_models, Prober};
 use orp_core::store::LogQuery;
+use orp_core::tester::protocols::validate_http_url;
+use orp_core::tester::{extract_host, EndpointAuth};
 use orp_core::types::{
-    ApiKey, BulkImportResult, CreateCustomPoolInput, CustomPool, DeleteCustomPoolResult,
-    ErrorKindFilter, KeyProvider, OpenRouterModel, PromotePresetToPoolInput,
-    PromotePresetToPoolResult, RequestLog, ServerStatus, UpdateCustomPoolInput, UsageSummary,
+    ApiKey, BulkImportResult, CreateCustomPoolInput, CustomPool, CustomPoolBalanceMode,
+    CustomPoolLivenessMode, DeleteCustomPoolResult, ErrorKindFilter, KeyProvider, OpenRouterModel,
+    PoolListModelsInput, PoolModelOption, PromotePresetToPoolInput, PromotePresetToPoolResult,
+    RequestLog, ServerStatus, UpdateCustomPoolInput, UsageSummary,
 };
 use orp_core::{Config, Language};
 use serde::Serialize;
@@ -441,6 +444,155 @@ pub async fn pools_promote_from_preset(
     let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
     emit_status(&app, &s);
     Ok(result)
+}
+
+/// Fetch selectable models from a custom pool's upstream `/models` endpoint.
+/// Uses stored pool keys (with strict host-binding) or supplied `EndpointAuth`
+/// purely inside Rust so plaintext keys never cross IPC.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn pools_list_models(
+    shared: State<'_, Arc<Shared>>,
+    input: PoolListModelsInput,
+) -> Result<Vec<PoolModelOption>, String> {
+    let s = shared.inner().clone();
+    let trimmed_url = input.base_url.trim().trim_end_matches('/').to_string();
+    validate_http_url(&trimmed_url).map_err(|e| ui(&s, e))?;
+
+    let slug = input
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let auth = input.auth;
+    let target_url = trimmed_url.clone();
+
+    let secrets: Vec<String> = run_blocking(&s, {
+        let s = s.clone();
+        move || {
+            if let Some(auth) = auth {
+                match auth {
+                    EndpointAuth::Ephemeral { api_key } => {
+                        let trimmed = api_key.trim();
+                        return Ok(if trimmed.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![trimmed.to_string()]
+                        });
+                    }
+                    EndpointAuth::Preset { preset_id } => {
+                        let secret = s
+                            .store
+                            .get_endpoint_preset_secret_for(&preset_id, &target_url)
+                            .map_err(|e| ui(&s, e))?;
+                        return Ok(secret
+                            .map(|v| vec![v.expose().to_string()])
+                            .unwrap_or_default());
+                    }
+                    EndpointAuth::HistoryRun { run_id } => {
+                        let secret = s
+                            .store
+                            .get_probe_run_secret_for(&run_id, &target_url)
+                            .map_err(|e| ui(&s, e))?;
+                        return Ok(secret
+                            .map(|v| vec![v.expose().to_string()])
+                            .unwrap_or_default());
+                    }
+                    EndpointAuth::None => {}
+                }
+            }
+
+            if let Some(slug) = slug {
+                if let Some(persisted) = s.store.custom_pools_get(&slug).map_err(|e| ui(&s, e))? {
+                    let host_matches = match (
+                        extract_host(persisted.base_url.trim()),
+                        extract_host(target_url.trim()),
+                    ) {
+                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+                        _ => false,
+                    };
+                    if host_matches {
+                        return s
+                            .store
+                            .keys_secrets_for_provider(&KeyProvider::Custom(slug), 3)
+                            .map_err(|e| ui(&s, e));
+                    }
+                }
+            }
+            Ok(Vec::new())
+        }
+    })
+    .await?;
+
+    let normalize_prefix = |value: Option<String>| -> Option<String> {
+        let trimmed = value?.trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed == "/" {
+            return Some("/".to_string());
+        }
+        let trimmed = trimmed.trim_end_matches('/');
+        if trimmed.is_empty() {
+            Some("/".to_string())
+        } else if trimmed.starts_with('/') {
+            Some(trimmed.to_string())
+        } else {
+            Some(format!("/{trimmed}"))
+        }
+    };
+
+    let now = Utc::now();
+    let temp_pool = CustomPool {
+        slug: input.slug.unwrap_or_else(|| "preview".to_string()),
+        display_name: "Preview".to_string(),
+        base_url: trimmed_url,
+        protocol_preset: input.protocol_preset,
+        openai_auth_scheme: input.openai_auth_scheme,
+        anthropic_auth_scheme: input.anthropic_auth_scheme,
+        openai_path_prefix: normalize_prefix(input.openai_path_prefix),
+        anthropic_messages_path: None,
+        balance_mode: CustomPoolBalanceMode::None,
+        balance_path: None,
+        liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
+        liveness_model: None,
+        key_prefix_hint: None,
+        scheduled_probe_interval_secs: None,
+        last_scheduled_probe_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    list_custom_pool_models(&s.probe_http, &temp_pool, &secrets)
+        .await
+        .map_err(|e| ui(&s, e))
+}
+
+/// Periodic background task that executes due per-pool scheduled probes even
+/// when the local proxy server is stopped (deduplicated with `Prober::sweep`).
+pub(crate) fn spawn_scheduled_pool_probe_loop(app: AppHandle, shared: Arc<Shared>) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Let startup settle before checking for overdue schedules.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let prober = build_prober(&app, &shared);
+            match prober.run_due_scheduled_probes().await {
+                Ok(ran) if !ran.is_empty() => {
+                    if let Ok(all_pools) = shared.reload_custom_pools() {
+                        let _ = app.emit(EV_POOLS_CHANGED, &all_pools);
+                    }
+                    emit_status(&app, &shared);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(error = %err, "scheduled pool probe tick failed");
+                }
+            }
+        }
+    });
 }
 
 // ── settings ────────────────────────────────────────────────────────────────

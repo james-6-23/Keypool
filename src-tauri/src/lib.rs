@@ -134,6 +134,9 @@ pub fn run() {
                 });
             }
 
+            // Periodic scheduler for per-pool scheduled key health checks.
+            commands::spawn_scheduled_pool_probe_loop(app.handle().clone(), shared.clone());
+
             Ok(())
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -193,6 +196,7 @@ pub fn run() {
             commands::pools_update,
             commands::pools_delete,
             commands::pools_promote_from_preset,
+            commands::pools_list_models,
             commands::settings_get,
             commands::models_list,
             commands::settings_update,

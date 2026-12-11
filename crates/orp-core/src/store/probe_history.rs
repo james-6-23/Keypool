@@ -999,6 +999,7 @@ mod tests {
                 liveness_mode: crate::types::CustomPoolLivenessMode::TrafficOnly,
                 liveness_model: None,
                 key_prefix_hint: None,
+                scheduled_probe_interval_secs: None,
             },
             auth: crate::tester::EndpointAuth::HistoryRun {
                 run_id: saved.id.clone(),

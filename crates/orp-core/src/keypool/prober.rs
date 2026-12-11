@@ -4,11 +4,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use chrono::Utc;
 use futures::stream::{self, StreamExt};
+use reqwest::StatusCode;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -22,14 +24,55 @@ use crate::keypool::runner::{
 use crate::provider::{provider_spec, ApiFormat, AuthScheme, CustomPoolRegistry};
 use crate::proxy::KeyObserver;
 use crate::store::Store;
+use crate::tester::protocols::{
+    clean_gemini_model_id, hints_responses_endpoint, looks_like_html, needs_higher_token_limit,
+    rejects_max_tokens, requires_streaming,
+};
 use crate::types::{
     ApiKey, BulkImportResult, CustomPool, CustomPoolBalanceMode, CustomPoolLivenessMode,
     CustomPoolProtocolPreset, KeyProvider, KeyStatus, OpenRouterModel,
 };
 use crate::{is_claude_model_id, is_valid_openrouter_model_id, Config, Error, Result};
 
-const PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const PROBE_RESPONSE_BODY_CAP: usize = 256 * 1024;
+
+/// Process-wide in-flight guard preventing overlapping scheduled probes for the
+/// same custom pool slug (e.g. when `Prober::sweep()` and the desktop shell
+/// scheduler tick concurrently).
+fn active_scheduled_pools() -> &'static Mutex<HashSet<String>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct ScheduledPoolGuard {
+    slug: String,
+}
+
+impl ScheduledPoolGuard {
+    fn try_acquire(slug: &str) -> Option<Self> {
+        let mut guard = active_scheduled_pools()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.insert(slug.to_string()) {
+            Some(Self {
+                slug: slug.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ScheduledPoolGuard {
+    fn drop(&mut self) {
+        let mut guard = active_scheduled_pools()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.slug);
+    }
+}
 
 /// How stale an *unused* key's balance may get before the sweep re-checks it.
 const IDLE_CREDITS_REFRESH: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
@@ -282,28 +325,247 @@ impl Prober {
         }
     }
 
+    async fn read_probe_response(
+        resp: reqwest::Response,
+    ) -> std::result::Result<(StatusCode, Option<String>, String), OneTokenFailure> {
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut buf = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(chunk) => {
+                    let remaining = PROBE_RESPONSE_BODY_CAP.saturating_sub(buf.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    if buf.len() >= PROBE_RESPONSE_BODY_CAP {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
+        Ok((status, content_type, body))
+    }
+
+    /// Inspect an HTTP 2xx probe body for broken-proxy anomalies (HTML error
+    /// pages, embedded JSON `"error"` objects, or SSE `"error"` events),
+    /// matching `tester::protocols::execute_single_probe`.
+    fn verify_success_body(
+        status: StatusCode,
+        content_type: Option<&str>,
+        body: &str,
+    ) -> std::result::Result<(), OneTokenFailure> {
+        if looks_like_html(content_type, body) {
+            return Err((
+                Some(StatusCode::BAD_GATEWAY),
+                body.to_string(),
+                format!(
+                    "HTTP {}: returned HTML instead of API response",
+                    status.as_u16()
+                ),
+            ));
+        }
+        let trimmed = body.trim();
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(err_obj) = val.get("error") {
+                if !err_obj.is_null() {
+                    let detail = concise_error(trimmed)
+                        .unwrap_or_else(|| "upstream returned embedded error".to_string());
+                    return Err((
+                        Some(StatusCode::BAD_REQUEST),
+                        body.to_string(),
+                        format!("HTTP {}: {detail}", status.as_u16()),
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        // Check SSE stream lines for embedded error events (`data: {"error": ...}`).
+        for line in trimmed.lines() {
+            let line = line.trim();
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(data) {
+                if let Some(err_obj) = val.get("error") {
+                    if !err_obj.is_null() {
+                        let detail = concise_error(data)
+                            .unwrap_or_else(|| "upstream returned stream error".to_string());
+                        return Err((
+                            Some(StatusCode::BAD_REQUEST),
+                            data.to_string(),
+                            format!("HTTP {}: {detail}", status.as_u16()),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn format_http_error(status: StatusCode, body: &str) -> OneTokenFailure {
+        let detail = concise_error(body)
+            .or_else(|| status.canonical_reason().map(str::to_string))
+            .unwrap_or_else(|| "upstream rejected the probe".to_string());
+        (
+            Some(status),
+            body.to_string(),
+            format!("HTTP {}: {detail}", status.as_u16()),
+        )
+    }
+
     async fn check_custom_one_token(
         http: &reqwest::Client,
         pool: &CustomPool,
         secret: &str,
         model: &str,
     ) -> std::result::Result<(), OneTokenFailure> {
+        const PROBE_PROMPT: &str = "Reply with OK";
+
         if pool.protocol_preset == CustomPoolProtocolPreset::AnthropicCompatible {
             let url = pool.anthropic_messages_url();
+            let auth = pool.effective_anthropic_auth();
+            let mut max_tokens: u32 = 16;
+            for attempt in 0..2 {
+                let resp = apply_auth_header(
+                    http.post(&url)
+                        .timeout(PROBE_REQUEST_TIMEOUT)
+                        .header("anthropic-version", ANTHROPIC_API_VERSION)
+                        .header("accept", "application/json")
+                        .header("content-type", "application/json"),
+                    auth,
+                    secret,
+                )
+                .json(&serde_json::json!({
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "messages": [{ "role": "user", "content": PROBE_PROMPT }]
+                }))
+                .send()
+                .await
+                .map_err(|e| {
+                    (
+                        None,
+                        String::new(),
+                        format!("could not reach the upstream: {e}"),
+                    )
+                })?;
+                let (status, content_type, body) = Self::read_probe_response(resp).await?;
+                if status.is_success() {
+                    return Self::verify_success_body(status, content_type.as_deref(), &body);
+                }
+                let err_lower = body.to_ascii_lowercase();
+                if attempt == 0 && status.as_u16() == 400 && needs_higher_token_limit(&err_lower) {
+                    max_tokens = 512;
+                    continue;
+                }
+                return Err(Self::format_http_error(status, &body));
+            }
+        }
+
+        if pool.protocol_preset == CustomPoolProtocolPreset::GeminiNative
+            && pool.openai_path_prefix.is_none()
+        {
+            let clean_model = clean_gemini_model_id(model);
+            let url = pool.gemini_native_url(&format!("models/{clean_model}:generateContent"));
+            let mut max_tokens: Option<u32> = Some(64);
+            for attempt in 0..2 {
+                let mut payload = serde_json::json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": PROBE_PROMPT }] }]
+                });
+                if let Some(limit) = max_tokens {
+                    payload["generationConfig"] = serde_json::json!({ "maxOutputTokens": limit });
+                }
+                let resp = apply_auth_header(
+                    http.post(&url)
+                        .timeout(PROBE_REQUEST_TIMEOUT)
+                        .header("accept", "application/json")
+                        .header("content-type", "application/json"),
+                    AuthScheme::GoogApiKey,
+                    secret,
+                )
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    (
+                        None,
+                        String::new(),
+                        format!("could not reach the upstream: {e}"),
+                    )
+                })?;
+                let (status, content_type, body) = Self::read_probe_response(resp).await?;
+                if status.is_success() {
+                    return Self::verify_success_body(status, content_type.as_deref(), &body);
+                }
+                let err_lower = body.to_ascii_lowercase();
+                if attempt == 0 && status.as_u16() == 400 && needs_higher_token_limit(&err_lower) {
+                    max_tokens = None;
+                    continue;
+                }
+                return Err(Self::format_http_error(status, &body));
+            }
+        }
+
+        // OpenAI-compatible & DualRelay pools: mirror Endpoint Lab's adaptive
+        // retry strategy (`tester::protocols::probe_openai_chat_with_retries`):
+        // 1. Start with `/chat/completions` + `max_tokens: 16`.
+        // 2. If 400 rejects `max_tokens`, switch to `max_completion_tokens` (>= 256).
+        // 3. If 400 hits output token limit (reasoning models like o-series / GPT-5 /
+        //    GPT-6), escalate limit `16 -> 512 -> omit`.
+        // 4. If 400 requires streaming, retry with `stream: true`.
+        // 5. If 400/404 hints `/v1/responses` (Responses-only models), fall back to
+        //    `/responses` with `max_output_tokens` escalation (`64 -> 512 -> omit`).
+        let chat_url = pool.openai_endpoint_url("/chat/completions");
+        let auth = pool.effective_openai_auth();
+        let mut use_max_completion = false;
+        let mut token_limit: Option<u32> = Some(16);
+        let mut stream_mode = false;
+
+        for attempt in 0..4 {
+            let mut payload = serde_json::json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": PROBE_PROMPT }]
+            });
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(limit) = token_limit {
+                    if use_max_completion {
+                        obj.insert("max_completion_tokens".into(), serde_json::json!(limit));
+                    } else {
+                        obj.insert("max_tokens".into(), serde_json::json!(limit));
+                    }
+                }
+                if stream_mode {
+                    obj.insert("stream".into(), serde_json::json!(true));
+                }
+            }
+
+            let accept = if stream_mode {
+                "text/event-stream, application/json"
+            } else {
+                "application/json"
+            };
             let resp = apply_auth_header(
-                http.post(&url)
+                http.post(&chat_url)
                     .timeout(PROBE_REQUEST_TIMEOUT)
-                    .header("anthropic-version", ANTHROPIC_API_VERSION)
-                    .header("accept", "application/json")
+                    .header("accept", accept)
                     .header("content-type", "application/json"),
-                pool.effective_anthropic_auth(),
+                auth,
                 secret,
             )
-            .json(&serde_json::json!({
-                "model": model,
-                "max_tokens": 1,
-                "messages": [{ "role": "user", "content": "hi" }]
-            }))
+            .json(&payload)
             .send()
             .await
             .map_err(|e| {
@@ -313,34 +575,82 @@ impl Prober {
                     format!("could not reach the upstream: {e}"),
                 )
             })?;
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+
+            let (status, content_type, body) = Self::read_probe_response(resp).await?;
             if status.is_success() {
-                return Ok(());
+                return Self::verify_success_body(status, content_type.as_deref(), &body);
             }
-            let detail = concise_error(&body)
-                .or_else(|| status.canonical_reason().map(str::to_string))
-                .unwrap_or_else(|| "upstream rejected the probe".to_string());
-            return Err((
-                Some(status),
-                body,
-                format!("HTTP {}: {detail}", status.as_u16()),
-            ));
+
+            let err_lower = body.to_ascii_lowercase();
+            let code = status.as_u16();
+
+            if attempt < 3 {
+                if code == 400 && !use_max_completion && rejects_max_tokens(&err_lower) {
+                    use_max_completion = true;
+                    if let Some(n) = token_limit {
+                        token_limit = Some(n.max(256));
+                    }
+                    continue;
+                }
+
+                if code == 400 && needs_higher_token_limit(&err_lower) {
+                    match token_limit {
+                        Some(n) if n < 512 => {
+                            token_limit = Some(512);
+                            continue;
+                        }
+                        Some(_) => {
+                            token_limit = None;
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
+
+                if code == 400 && !stream_mode && requires_streaming(&err_lower) {
+                    stream_mode = true;
+                    continue;
+                }
+            }
+
+            if matches!(code, 400 | 404)
+                && hints_responses_endpoint(&err_lower)
+                && pool.resolve_endpoint(ApiFormat::Responses).is_some()
+            {
+                return Self::check_openai_responses_fallback(http, pool, auth, secret, model)
+                    .await;
+            }
+
+            return Err(Self::format_http_error(status, &body));
         }
 
-        let url = pool.openai_endpoint_url("/chat/completions");
-        let auth = pool.effective_openai_auth();
-        let send_chat = |use_max_completion: bool| {
+        Err((
+            None,
+            String::new(),
+            "probe exhausted adaptation retries".to_string(),
+        ))
+    }
+
+    async fn check_openai_responses_fallback(
+        http: &reqwest::Client,
+        pool: &CustomPool,
+        auth: AuthScheme,
+        secret: &str,
+        model: &str,
+    ) -> std::result::Result<(), OneTokenFailure> {
+        const PROBE_PROMPT: &str = "Reply with OK";
+        let url = pool.openai_endpoint_url("/responses");
+        let mut token_limit: Option<u32> = Some(64);
+
+        for attempt in 0..3 {
             let mut payload = serde_json::json!({
                 "model": model,
-                "messages": [{ "role": "user", "content": "hi" }]
+                "input": PROBE_PROMPT,
             });
-            if use_max_completion {
-                payload["max_completion_tokens"] = serde_json::json!(1);
-            } else {
-                payload["max_tokens"] = serde_json::json!(1);
+            if let (Some(obj), Some(limit)) = (payload.as_object_mut(), token_limit) {
+                obj.insert("max_output_tokens".into(), serde_json::json!(limit));
             }
-            apply_auth_header(
+            let resp = apply_auth_header(
                 http.post(&url)
                     .timeout(PROBE_REQUEST_TIMEOUT)
                     .header("accept", "application/json")
@@ -350,49 +660,40 @@ impl Prober {
             )
             .json(&payload)
             .send()
-        };
-
-        let resp = send_chat(false).await.map_err(|e| {
-            (
-                None,
-                String::new(),
-                format!("could not reach the upstream: {e}"),
-            )
-        })?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.is_success() {
-            return Ok(());
-        }
-        if status.as_u16() == 400 && body.to_ascii_lowercase().contains("max_completion_tokens") {
-            let retry = send_chat(true).await.map_err(|e| {
+            .await
+            .map_err(|e| {
                 (
                     None,
                     String::new(),
                     format!("could not reach the upstream: {e}"),
                 )
             })?;
-            let retry_status = retry.status();
-            let retry_body = retry.text().await.unwrap_or_default();
-            if retry_status.is_success() {
-                return Ok(());
+
+            let (status, content_type, body) = Self::read_probe_response(resp).await?;
+            if status.is_success() {
+                return Self::verify_success_body(status, content_type.as_deref(), &body);
             }
-            let detail = concise_error(&retry_body)
-                .or_else(|| retry_status.canonical_reason().map(str::to_string))
-                .unwrap_or_else(|| "upstream rejected the probe".to_string());
-            return Err((
-                Some(retry_status),
-                retry_body,
-                format!("HTTP {}: {detail}", retry_status.as_u16()),
-            ));
+            let err_lower = body.to_ascii_lowercase();
+            if attempt < 2 && status.as_u16() == 400 && needs_higher_token_limit(&err_lower) {
+                match token_limit {
+                    Some(n) if n < 512 => {
+                        token_limit = Some(512);
+                        continue;
+                    }
+                    Some(_) => {
+                        token_limit = None;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            return Err(Self::format_http_error(status, &body));
         }
-        let detail = concise_error(&body)
-            .or_else(|| status.canonical_reason().map(str::to_string))
-            .unwrap_or_else(|| "upstream rejected the probe".to_string());
+
         Err((
-            Some(status),
-            body,
-            format!("HTTP {}: {detail}", status.as_u16()),
+            None,
+            String::new(),
+            "responses probe exhausted retries".to_string(),
         ))
     }
 
@@ -620,7 +921,10 @@ impl Prober {
         // Non-Claude OpenRouter models (OpenAI, Google, DeepSeek, Qwen, :free,
         // etc.) use the standard OpenAI-compatible chat completions endpoint.
         let url = format!("{base}/v1/chat/completions");
-        let send_chat = |use_max_completion: bool| {
+        let mut use_max_completion = false;
+        let mut token_limit: Option<u32> = Some(16);
+
+        for attempt in 0..3 {
             let mut payload = serde_json::json!({
                 "model": model,
                 "messages": [{
@@ -628,58 +932,86 @@ impl Prober {
                     "content": "hi"
                 }]
             });
-            if use_max_completion {
-                payload["max_completion_tokens"] = serde_json::json!(16);
-            } else {
-                payload["max_tokens"] = serde_json::json!(16);
+            if let Some(limit) = token_limit {
+                if use_max_completion {
+                    payload["max_completion_tokens"] = serde_json::json!(limit);
+                } else {
+                    payload["max_tokens"] = serde_json::json!(limit);
+                }
             }
-            http.post(&url)
+            let response = match http
+                .post(&url)
                 .timeout(PROBE_REQUEST_TIMEOUT)
                 .header("authorization", format!("Bearer {secret}"))
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
                 .json(&payload)
                 .send()
-        };
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    return (
+                        false,
+                        Some(format!("could not reach the upstream: {error}")),
+                        Some(started.elapsed().as_millis() as u64),
+                    );
+                }
+            };
 
-        let response = match send_chat(false).await {
-            Ok(resp) => resp,
-            Err(error) => {
-                return (
-                    false,
-                    Some(format!("could not reach the upstream: {error}")),
-                    Some(started.elapsed().as_millis() as u64),
-                );
+            let status = response.status();
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    return (
+                        false,
+                        Some(format!("model probe response ended unexpectedly: {error}")),
+                        Some(started.elapsed().as_millis() as u64),
+                    );
+                }
+            };
+
+            if status.is_success() {
+                return (true, None, Some(started.elapsed().as_millis() as u64));
             }
-        };
 
-        let status = response.status();
-        let body = match response.text().await {
-            Ok(body) => body,
-            Err(error) => {
-                return (
-                    false,
-                    Some(format!("model probe response ended unexpectedly: {error}")),
-                    Some(started.elapsed().as_millis() as u64),
-                );
+            let err_lower = body.to_ascii_lowercase();
+            if attempt < 2 && status.as_u16() == 400 {
+                if !use_max_completion && rejects_max_tokens(&err_lower) {
+                    use_max_completion = true;
+                    if let Some(n) = token_limit {
+                        token_limit = Some(n.max(256));
+                    }
+                    continue;
+                }
+                if needs_higher_token_limit(&err_lower) {
+                    match token_limit {
+                        Some(n) if n < 512 => {
+                            token_limit = Some(512);
+                            continue;
+                        }
+                        Some(_) => {
+                            token_limit = None;
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
             }
-        };
 
-        if status.is_success() {
-            return (true, None, Some(started.elapsed().as_millis() as u64));
+            let detail = concise_error(&body)
+                .or_else(|| status.canonical_reason().map(str::to_string))
+                .unwrap_or_else(|| "upstream rejected the request".to_string());
+            return (
+                false,
+                Some(format!("HTTP {}: {detail}", status.as_u16())),
+                Some(started.elapsed().as_millis() as u64),
+            );
         }
 
-        if status.as_u16() == 400 && body.to_ascii_lowercase().contains("max_completion_tokens") {
-            let retry_resp = send_chat(true).await;
-            return Self::interpret_model_probe_response(retry_resp, started, "model").await;
-        }
-
-        let detail = concise_error(&body)
-            .or_else(|| status.canonical_reason().map(str::to_string))
-            .unwrap_or_else(|| "upstream rejected the request".to_string());
         (
             false,
-            Some(format!("HTTP {}: {detail}", status.as_u16())),
+            Some("model probe exhausted retries".to_string()),
             Some(started.elapsed().as_millis() as u64),
         )
     }
@@ -986,6 +1318,193 @@ impl Prober {
         Ok(result)
     }
 
+    async fn probe_scheduled_liveness(
+        &self,
+        id: &str,
+        secret: &str,
+        provider: &KeyProvider,
+        base: Duration,
+    ) -> Result<ApiKey> {
+        // Explicit scheduled testing runs a real upstream check even for
+        // `trafficOnly` pools (via GET /models) while never reviving `dead` or
+        // `disabled` keys.
+        let updated = match self.check(secret, provider, false).await {
+            Ok(()) => self.store.mark_scheduled_probe_success(id)?,
+            Err(ProbeFailure::Auth(e)) => {
+                let threshold = self.current_config().auth_failure_threshold;
+                self.store
+                    .mark_probe_auth_failure(id, base, threshold, &e)?
+            }
+            Err(ProbeFailure::Inconclusive(e)) => {
+                self.store.mark_probe_inconclusive(id, base, &e)?
+            }
+            Err(ProbeFailure::Rejected(e)) => self.store.mark_probe_failure(id, base, &e)?,
+        };
+        self.publish_key(&updated);
+        Ok(updated)
+    }
+
+    /// Execute scheduled key health checks for any custom pool whose configured
+    /// `scheduled_probe_interval_secs` has elapsed since `last_scheduled_probe_at`
+    /// (or `updated_at` if never run yet).
+    ///
+    /// Probes all `active` and `cooling` keys in the pool with bounded concurrency
+    /// while skipping `disabled` and `dead` keys. Returns the pools that ran.
+    pub async fn run_due_scheduled_probes(&self) -> Result<Vec<CustomPool>> {
+        let pools = self.store.custom_pools_list()?;
+        self.custom_pools
+            .store(Arc::new(CustomPoolRegistry::from_pools(pools.clone())));
+
+        let now = Utc::now();
+        let cfg = self.current_config();
+        let base = Duration::from_secs(cfg.cooldown_server_error_secs.max(1));
+        let concurrency = cfg.credits_concurrency.max(1) as usize;
+        let mut ran_pools = Vec::new();
+
+        for pool in pools {
+            let Some(interval_secs) = pool.scheduled_probe_interval_secs.filter(|&v| v > 0) else {
+                continue;
+            };
+            let interval =
+                chrono::TimeDelta::seconds(i64::try_from(interval_secs).unwrap_or(i64::MAX));
+            let anchor = pool.last_scheduled_probe_at.unwrap_or(pool.updated_at);
+            if now < anchor + interval {
+                continue;
+            }
+
+            let Some(_guard) = ScheduledPoolGuard::try_acquire(&pool.slug) else {
+                continue;
+            };
+
+            // Re-read authoritative row under the in-flight guard so two
+            // overlapping ticks can never run the same schedule window twice.
+            let Some(fresh_pool) = self.store.custom_pools_get(&pool.slug)? else {
+                continue;
+            };
+            let Some(fresh_interval_secs) =
+                fresh_pool.scheduled_probe_interval_secs.filter(|&v| v > 0)
+            else {
+                continue;
+            };
+            let fresh_interval =
+                chrono::TimeDelta::seconds(i64::try_from(fresh_interval_secs).unwrap_or(i64::MAX));
+            let fresh_anchor = fresh_pool
+                .last_scheduled_probe_at
+                .unwrap_or(fresh_pool.updated_at);
+            if now < fresh_anchor + fresh_interval {
+                continue;
+            }
+
+            let provider = fresh_pool.provider();
+            let targets = self.store.keys_for_scheduled_probe(&provider)?;
+            if targets.is_empty() {
+                continue;
+            }
+
+            let stamped = self
+                .store
+                .custom_pools_mark_scheduled_probe_at(&fresh_pool.slug, now)?;
+            if let Ok(all_pools) = self.store.custom_pools_list() {
+                self.custom_pools
+                    .store(Arc::new(CustomPoolRegistry::from_pools(all_pools)));
+            }
+
+            let total_keys = targets.len();
+            let run_id = Uuid::new_v4().to_string();
+            self.progress.on_progress(TaskProgress {
+                run_id: run_id.clone(),
+                kind: TaskKind::Probe,
+                provider: Some(provider.clone()),
+                phase: TaskPhase::Liveness,
+                completed: 0,
+                total: total_keys,
+                phase_completed: 0,
+                phase_total: total_keys,
+                done: false,
+            });
+
+            let permits = Arc::new(Semaphore::new(concurrency));
+            let context = ProbeContext {
+                store: self.store.clone(),
+                pool: self.pool.clone(),
+                observer: self.observer.clone(),
+                http: self.http.clone(),
+                permits: permits.clone(),
+            };
+            let custom_pools_snapshot = self.current_custom_pools();
+            let completed_counter = Arc::new(AtomicUsize::new(0));
+            let check_balance = fresh_pool.balance_mode != CustomPoolBalanceMode::None;
+
+            let _: Vec<Result<()>> = stream::iter(targets)
+                .map(|(id, secret, prov)| {
+                    let prober = self.clone();
+                    let permits = permits.clone();
+                    let context = context.clone();
+                    let cfg = cfg.clone();
+                    let custom_pools = custom_pools_snapshot.clone();
+                    let progress = self.progress.clone();
+                    let run_id = run_id.clone();
+                    let provider_for_ev = provider.clone();
+                    let completed_counter = completed_counter.clone();
+                    async move {
+                        let permit = permits
+                            .acquire_owned()
+                            .await
+                            .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
+                        let _ = prober
+                            .probe_scheduled_liveness(&id, &secret, &prov, base)
+                            .await;
+                        drop(permit);
+
+                        if check_balance {
+                            let _ = Self::refresh_one_credits(
+                                context,
+                                cfg,
+                                custom_pools,
+                                prov,
+                                id,
+                                secret,
+                            )
+                            .await;
+                        }
+
+                        let done_count = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        progress.on_progress(TaskProgress {
+                            run_id,
+                            kind: TaskKind::Probe,
+                            provider: Some(provider_for_ev),
+                            phase: if check_balance {
+                                TaskPhase::Credits
+                            } else {
+                                TaskPhase::Liveness
+                            },
+                            completed: done_count.min(total_keys),
+                            total: total_keys,
+                            phase_completed: done_count.min(total_keys),
+                            phase_total: total_keys,
+                            done: done_count >= total_keys,
+                        });
+                        Ok(())
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect()
+                .await;
+
+            tracing::info!(
+                pool = %fresh_pool.slug,
+                keys_probed = total_keys,
+                interval_secs = fresh_interval_secs,
+                "scheduled custom pool probe finished"
+            );
+            if let Some(updated_pool) = stamped {
+                ran_pools.push(updated_pool);
+            }
+        }
+
+        Ok(ran_pools)
+    }
+
     pub async fn sweep(&self) -> Result<usize> {
         let cfg = self.current_config();
         let due = self.store.keys_due_for_probe()?;
@@ -1024,12 +1543,14 @@ impl Prober {
         let credits_attempted = active_ids.len();
         self.refresh_credits(Some(active_ids.as_slice())).await?;
         self.probe_claude(Some(recovered_ids.as_slice())).await?;
+        let scheduled_ran = self.run_due_scheduled_probes().await?;
 
-        if !due.is_empty() || credits_attempted > 0 {
+        if !due.is_empty() || credits_attempted > 0 || !scheduled_ran.is_empty() {
             tracing::info!(
                 liveness_probed = due.len(),
                 credits_attempted,
                 claude_probed = recovered_ids.len(),
+                scheduled_pools = scheduled_ran.len(),
                 "background key sweep finished"
             );
         }
@@ -1488,6 +2009,10 @@ impl ProbeFailure {
         let code = status.as_u16();
         if code == 401 || crate::proxy::policy::body_names_invalid_key(body) {
             Self::Auth(message)
+        } else if code == 402 || crate::proxy::policy::body_names_quota_exhausted(body) {
+            // Quota exhaustion (including OpenAI's `429 insufficient_quota`) is
+            // a real key rejection, not a transient rate-limit blip.
+            Self::Rejected(message)
         } else if code == 408 || code == 429 || status.is_server_error() {
             Self::Inconclusive(message)
         } else {
@@ -1499,13 +2024,38 @@ impl ProbeFailure {
 /// Verdict of a `GET` liveness probe.
 async fn liveness_verdict(resp: reqwest::Response) -> std::result::Result<(), ProbeFailure> {
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = resp.bytes().await.unwrap_or_default();
+    let body_text = String::from_utf8_lossy(&body);
     if status.is_success() {
+        if looks_like_html(content_type.as_deref(), &body_text) {
+            return Err(ProbeFailure::Rejected(format!(
+                "HTTP {}: returned HTML instead of API response",
+                status.as_u16()
+            )));
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(body_text.trim()) {
+            if let Some(err_obj) = val.get("error") {
+                if !err_obj.is_null() {
+                    let detail = concise_error(&body_text)
+                        .unwrap_or_else(|| "upstream returned embedded error".to_string());
+                    return Err(ProbeFailure::from_status(
+                        StatusCode::BAD_REQUEST,
+                        &body,
+                        format!("HTTP {}: {detail}", status.as_u16()),
+                    ));
+                }
+            }
+        }
         return Ok(());
     }
-    let body = resp.bytes().await.unwrap_or_default();
-    Err(ProbeFailure::from_status(
-        status,
-        &body,
-        format!("probe returned {}", status.as_u16()),
-    ))
+    let message = match concise_error(&body_text) {
+        Some(detail) => format!("HTTP {}: {detail}", status.as_u16()),
+        None => format!("probe returned {}", status.as_u16()),
+    };
+    Err(ProbeFailure::from_status(status, &body, message))
 }

@@ -412,6 +412,7 @@ async fn custom_pool_crud_promote_and_cascade_delete_preserves_requests() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         },
         auth: EndpointAuth::Preset {
             preset_id: preset.id.clone(),
@@ -439,6 +440,7 @@ async fn custom_pool_crud_promote_and_cascade_delete_preserves_requests() {
                 liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
                 liveness_model: None,
                 key_prefix_hint: Some("sk-".into()),
+                scheduled_probe_interval_secs: None,
             },
             auth: EndpointAuth::Preset {
                 preset_id: preset.id.clone(),
@@ -472,6 +474,7 @@ async fn custom_pool_crud_promote_and_cascade_delete_preserves_requests() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
     assert_eq!(updated.display_name, "Relay One Updated");

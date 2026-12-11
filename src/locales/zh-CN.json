@@ -27,6 +27,17 @@
     "proxyStoppedPort": "已停止 · :{{port}}",
     "proxyErrorPort": "异常 · :{{port}}",
     "tagline": "接口验真 · 密钥池代理",
+    "replaySplash": "重播开屏动画",
+    "splash": {
+      "aria": "正在启动 Keypool",
+      "stagePool": "初始化多池密钥引擎…",
+      "stageProxy": "挂载本地代理路由…",
+      "stageReady": "神经密钥池已就绪",
+      "chipPool": "密钥池",
+      "chipProxy": "代理路由",
+      "chipProbe": "探活引擎",
+      "skipHint": "点击任意处跳过"
+    },
     "section": {
       "workspace": "工作区",
       "system": "系统"
@@ -1778,6 +1789,18 @@
       "livenessMode": "探活与恢复策略",
       "livenessModel": "1-Token 探活模型",
       "livenessModelPlaceholder": "例如：gpt-4o-mini 或 claude-haiku-4-5",
+      "fetchModels": "拉取模型",
+      "fetchingModels": "拉取中…",
+      "modelsCount": "{{count}} 个模型",
+      "modelsSearchPlaceholder": "筛选模型 ID…",
+      "modelsEmpty": "上游未返回任何模型",
+      "modelsNoMatch": "未找到匹配的模型",
+      "modelsNonChat": "非对话",
+      "modelsSelectHint": "点击选择作为探活测试模型（支持 OpenAI Chat / Responses 与推理模型自动适配）",
+      "scheduledProbe": "定时测试",
+      "scheduledProbeHelp": "按设定间隔自动测试该池中「正常」与「冷却中」的 Key（已停用与已失效的 Key 不会自动测试）。",
+      "scheduledProbeCustomMinutes": "自定义间隔（分钟）",
+      "scheduledProbeLastRun": "上次定时测试：{{time}}",
       "advancedSection": "高级认证头与路径覆写（可选）",
       "openaiAuthScheme": "OpenAI 认证头",
       "anthropicAuthScheme": "Anthropic 认证头",
@@ -1788,7 +1811,20 @@
     },
     "validation": {
       "slug": "需符合 ^[a-z0-9][a-z0-9-]{0,31}$ 格式（仅限小写字母、数字与连字符）",
-      "livenessModel": "使用 1-Token 模型探活时必须填写模型 ID"
+      "livenessModel": "使用 1-Token 模型探活时必须填写模型 ID",
+      "scheduledProbeMinutes": "定时测试间隔需在 1–10080 分钟（1 分钟至 7 天）之间"
+    },
+    "schedule": {
+      "off": "关闭（不定时测试）",
+      "every5m": "每 5 分钟",
+      "every15m": "每 15 分钟",
+      "every30m": "每 30 分钟",
+      "every1h": "每 1 小时",
+      "every6h": "每 6 小时",
+      "every24h": "每 24 小时",
+      "custom": "自定义间隔…",
+      "badgeMinutes": "定时测试 · 每 {{count}} 分钟",
+      "badgeHours": "定时测试 · 每 {{count}} 小时"
     },
     "protocol": {
       "openAiCompatible": {

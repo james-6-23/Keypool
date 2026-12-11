@@ -34,6 +34,8 @@ import type {
   ModelsCatalogRecommendations,
   OpenRouterModel,
   ParsedEndpointInput,
+  PoolListModelsInput,
+  PoolModelOption,
   ProbeRunSummary,
   PromotePresetToPoolInput,
   PromotePresetToPoolResult,
@@ -99,6 +101,8 @@ export function createRealIpc(): IpcApi {
       invoke<DeleteCustomPoolResult>('pools_delete', args),
     poolsPromoteFromPreset: (input: PromotePresetToPoolInput) =>
       invoke<PromotePresetToPoolResult>('pools_promote_from_preset', { input }),
+    poolsListModels: (input: PoolListModelsInput) =>
+      invoke<PoolModelOption[]>('pools_list_models', { input }),
 
     settingsGet: () => invoke<Settings>('settings_get'),
     modelsList: () => invoke<OpenRouterModel[]>('models_list'),

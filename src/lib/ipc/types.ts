@@ -56,6 +56,9 @@ export type CustomPoolBalanceMode = 'none' | 'newApi';
 export type CustomPoolLivenessMode =
   'trafficOnly' | 'modelsEndpoint' | 'oneTokenModel';
 
+export const MIN_SCHEDULED_PROBE_INTERVAL_SECS = 60;
+export const MAX_SCHEDULED_PROBE_INTERVAL_SECS = 7 * 24 * 60 * 60;
+
 export interface CustomPool {
   slug: string;
   displayName: string;
@@ -70,6 +73,8 @@ export interface CustomPool {
   livenessMode: CustomPoolLivenessMode;
   livenessModel: string | null;
   keyPrefixHint: string | null;
+  scheduledProbeIntervalSecs: number | null;
+  lastScheduledProbeAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -88,6 +93,7 @@ export type CreateCustomPoolInput = {
   livenessMode?: CustomPoolLivenessMode;
   livenessModel?: string | null;
   keyPrefixHint?: string | null;
+  scheduledProbeIntervalSecs?: number | null;
 };
 
 export type UpdateCustomPoolInput = {
@@ -104,7 +110,24 @@ export type UpdateCustomPoolInput = {
   livenessMode: CustomPoolLivenessMode;
   livenessModel?: string | null;
   keyPrefixHint?: string | null;
+  scheduledProbeIntervalSecs?: number | null;
 };
+
+export type PoolListModelsInput = {
+  slug?: string | null;
+  baseUrl: string;
+  protocolPreset: CustomPoolProtocolPreset;
+  openaiAuthScheme?: CustomPoolAuthScheme | null;
+  anthropicAuthScheme?: CustomPoolAuthScheme | null;
+  openaiPathPrefix?: string | null;
+  auth?: EndpointAuth | null;
+};
+
+export interface PoolModelOption {
+  id: string;
+  ownedBy: string | null;
+  skipByDefault: boolean;
+}
 
 export interface DeleteCustomPoolResult {
   slug: string;
@@ -1139,6 +1162,7 @@ export interface IpcApi {
   poolsPromoteFromPreset(
     input: PromotePresetToPoolInput,
   ): Promise<PromotePresetToPoolResult>;
+  poolsListModels(input: PoolListModelsInput): Promise<PoolModelOption[]>;
 
   settingsGet(): Promise<Settings>;
   modelsList(): Promise<OpenRouterModel[]>;

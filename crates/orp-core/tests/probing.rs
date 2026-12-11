@@ -791,6 +791,7 @@ async fn custom_pool_none_balance_and_traffic_only_liveness() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -879,6 +880,7 @@ async fn custom_pool_new_api_balance_and_one_token_liveness() {
             liveness_mode: CustomPoolLivenessMode::OneTokenModel,
             liveness_model: Some("gpt-4o-mini".into()),
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
     let key_id = store
@@ -946,6 +948,7 @@ async fn anthropic_compatible_models_liveness_probe_sends_version_and_anthropic_
             liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
             liveness_model: None,
             key_prefix_hint: Some("sk-ant-".into()),
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -967,6 +970,7 @@ async fn anthropic_compatible_models_liveness_probe_sends_version_and_anthropic_
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -1095,4 +1099,359 @@ async fn repeated_auth_failures_on_probe_kill_at_the_threshold() {
         KeyStatus::Dead,
         "second consecutive auth strike kills"
     );
+}
+
+#[tokio::test]
+async fn openai_one_token_probe_adapts_reasoning_output_limits_and_responses_api() {
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    // 1. Reasoning model hitting the exact OpenAI 400 error:
+    //    "Could not finish the message because max_tokens or model output limit
+    //     was reached. Please try again with higher max_tokens."
+    //    Should retry with higher token limit (512), then omit limit and pass!
+    let mock_reasoning = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 400,
+            body: r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}"#.into(),
+        },
+        Behavior::Json {
+            status: 400,
+            body: r#"{"error":{"message":"Could not finish the message because max_tokens or model output limit was reached. Please try again with higher max_tokens."}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#.into(),
+        },
+    ]))
+    .await;
+
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai-reasoning".into(),
+            display_name: "OpenAI".into(),
+            base_url: mock_reasoning.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-6-luna".into()),
+            key_prefix_hint: Some("sk-".into()),
+            scheduled_probe_interval_secs: None,
+        })
+        .unwrap();
+    let key_id = store
+        .keys_add_bulk_for(
+            "sk-proj-officialkey123456",
+            KeyProvider::Custom("openai-reasoning".into()),
+        )
+        .unwrap()
+        .added[0]
+        .clone();
+
+    let (p, _) = prober(&mock_reasoning.base, store.clone(), Config::default());
+    let updated = p.probe(Some(std::slice::from_ref(&key_id))).await.unwrap();
+    assert_eq!(updated[0].status, KeyStatus::Active);
+    assert!(updated[0].last_error.is_none());
+
+    let reqs = mock_reasoning.requests();
+    assert_eq!(reqs.len(), 3);
+    let body0: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    let body1: serde_json::Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    let body2: serde_json::Value = serde_json::from_slice(&reqs[2].body).unwrap();
+    assert_eq!(body0["max_tokens"], 16);
+    assert!(body1.get("max_tokens").is_none());
+    assert_eq!(body1["max_completion_tokens"], 256);
+    assert_eq!(body2["max_completion_tokens"], 512);
+
+    // 2. Responses-only model falls back automatically to `/v1/responses`.
+    let mock_responses = MockUpstream::start(Behavior::Sequence(vec![
+        Behavior::Json {
+            status: 404,
+            body: r#"{"error":{"message":"This model is only supported in v1/responses and not in v1/chat/completions."}}"#.into(),
+        },
+        Behavior::Json {
+            status: 400,
+            body: r#"{"error":{"message":"Could not finish the message because max_tokens or model output limit was reached. Please try again with higher max_output_tokens."}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"id":"resp_1","output_text":"OK"}"#.into(),
+        },
+    ]))
+    .await;
+
+    let store2 = Store::open(temp_db()).unwrap();
+    store2
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai-resp".into(),
+            display_name: "OpenAI Resp".into(),
+            base_url: mock_responses.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-5-pro".into()),
+            key_prefix_hint: Some("sk-".into()),
+            scheduled_probe_interval_secs: None,
+        })
+        .unwrap();
+    let key_id2 = store2
+        .keys_add_bulk_for(
+            "sk-proj-responseskey12345",
+            KeyProvider::Custom("openai-resp".into()),
+        )
+        .unwrap()
+        .added[0]
+        .clone();
+
+    let (p2, _) = prober(&mock_responses.base, store2.clone(), Config::default());
+    let updated2 = p2.probe(Some(std::slice::from_ref(&key_id2))).await.unwrap();
+    assert_eq!(updated2[0].status, KeyStatus::Active);
+    let reqs2 = mock_responses.requests();
+    assert_eq!(reqs2.len(), 3);
+    assert_eq!(reqs2[0].path, "/v1/chat/completions");
+    assert_eq!(reqs2[1].path, "/v1/responses");
+    assert_eq!(reqs2[2].path, "/v1/responses");
+    let rbody1: serde_json::Value = serde_json::from_slice(&reqs2[1].body).unwrap();
+    let rbody2: serde_json::Value = serde_json::from_slice(&reqs2[2].body).unwrap();
+    assert_eq!(rbody1["max_output_tokens"], 64);
+    assert_eq!(rbody2["max_output_tokens"], 512);
+
+    // 3. OpenAI 429 `insufficient_quota` is treated as Rejected (escalates failures),
+    //    not Inconclusive rate-limit.
+    let mock_quota = MockUpstream::start(Behavior::Json {
+        status: 429,
+        body: r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#.into(),
+    })
+    .await;
+    let store3 = Store::open(temp_db()).unwrap();
+    store3
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai-quota".into(),
+            display_name: "OpenAI Quota".into(),
+            base_url: mock_quota.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-4o-mini".into()),
+            key_prefix_hint: Some("sk-".into()),
+            scheduled_probe_interval_secs: None,
+        })
+        .unwrap();
+    let key_id3 = store3
+        .keys_add_bulk_for(
+            "sk-proj-noquotakey123456",
+            KeyProvider::Custom("openai-quota".into()),
+        )
+        .unwrap()
+        .added[0]
+        .clone();
+    let (p3, _) = prober(&mock_quota.base, store3.clone(), Config::default());
+    p3.probe(Some(std::slice::from_ref(&key_id3))).await.unwrap();
+    let after1 = store3.key_by_id(&key_id3).unwrap();
+    assert_eq!(after1.status, KeyStatus::Cooling);
+    assert_eq!(after1.consecutive_failures, 1);
+    p3.probe(Some(std::slice::from_ref(&key_id3))).await.unwrap();
+    let after2 = store3.key_by_id(&key_id3).unwrap();
+    assert_eq!(after2.status, KeyStatus::Cooling);
+    assert_eq!(
+        after2.consecutive_failures, 2,
+        "insufficient_quota must escalate failures instead of staying inconclusive"
+    );
+}
+
+#[tokio::test]
+async fn custom_pool_list_models_sorts_chat_first_and_falls_back_across_keys() {
+    use orp_core::keypool::list_custom_pool_models;
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        // First key fails with 401 -> should fall back to second key
+        Behavior::Json {
+            status: 401,
+            body: r#"{"error":{"message":"Incorrect API key"}}"#.into(),
+        },
+        Behavior::Json {
+            status: 200,
+            body: r#"{"data":[
+                {"id":"text-embedding-3-small","owned_by":"system"},
+                {"id":"gpt-5-mini","owned_by":"openai"},
+                {"id":"dall-e-3","owned_by":"openai"},
+                {"id":"gpt-4o-mini","owned_by":"openai"}
+            ]}"#
+            .into(),
+        },
+    ]))
+    .await;
+
+    let store = Store::open(temp_db()).unwrap();
+    let pool = store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai".into(),
+            display_name: "OpenAI".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-4o-mini".into()),
+            key_prefix_hint: Some("sk-".into()),
+            scheduled_probe_interval_secs: None,
+        })
+        .unwrap();
+
+    let models = list_custom_pool_models(
+        &reqwest::Client::new(),
+        &pool,
+        &["sk-bad-key".to_string(), "sk-good-key".to_string()],
+    )
+    .await
+    .unwrap();
+
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    // Chat models sorted first alphabetically, non-chat models after.
+    assert_eq!(
+        ids,
+        vec![
+            "gpt-4o-mini",
+            "gpt-5-mini",
+            "dall-e-3",
+            "text-embedding-3-small"
+        ]
+    );
+    assert!(!models[0].skip_by_default);
+    assert!(!models[1].skip_by_default);
+    assert!(models[2].skip_by_default);
+    assert!(models[3].skip_by_default);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].header("authorization"), Some("Bearer sk-bad-key"));
+    assert_eq!(reqs[1].header("authorization"), Some("Bearer sk-good-key"));
+}
+
+#[tokio::test]
+async fn scheduled_pool_probe_checks_active_and_cooling_skips_dead_and_disabled() {
+    use orp_core::types::{
+        CreateCustomPoolInput, CustomPoolBalanceMode, CustomPoolLivenessMode,
+        CustomPoolProtocolPreset,
+    };
+
+    let mock = MockUpstream::start(Behavior::Sequence(vec![
+        // Active key fails with 401 -> moves to cooling (auth strike 1)
+        Behavior::Json {
+            status: 401,
+            body: r#"{"error":{"message":"Incorrect API key"}}"#.into(),
+        },
+        // Cooling key succeeds -> recovers to active
+        Behavior::Json {
+            status: 200,
+            body: r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#.into(),
+        },
+    ]))
+    .await;
+
+    let store = Store::open(temp_db()).unwrap();
+    store
+        .custom_pools_create(CreateCustomPoolInput {
+            slug: "openai-sched".into(),
+            display_name: "OpenAI Scheduled".into(),
+            base_url: mock.base.clone(),
+            protocol_preset: CustomPoolProtocolPreset::OpenAiCompatible,
+            openai_auth_scheme: None,
+            anthropic_auth_scheme: None,
+            openai_path_prefix: None,
+            anthropic_messages_path: None,
+            balance_mode: CustomPoolBalanceMode::None,
+            balance_path: None,
+            liveness_mode: CustomPoolLivenessMode::OneTokenModel,
+            liveness_model: Some("gpt-4o-mini".into()),
+            key_prefix_hint: Some("sk-".into()),
+            scheduled_probe_interval_secs: Some(300),
+        })
+        .unwrap();
+
+    let provider = KeyProvider::Custom("openai-sched".into());
+    let ids = store
+        .keys_add_bulk_for(
+            "sk-active-key-1111\nsk-cooling-key-2222\nsk-disabled-key-3333\nsk-dead-key-4444",
+            provider,
+        )
+        .unwrap()
+        .added;
+    // ids[0]: active
+    // ids[1]: cooling (far in future so normal sweep wouldn't touch it)
+    store
+        .apply_key_action_for_test(&ids[1], Duration::from_secs(3600))
+        .unwrap();
+    // ids[2]: disabled
+    store.keys_set_enabled(&ids[2], false).unwrap();
+    // ids[3]: dead
+    store.mark_dead_for_test(&ids[3]).unwrap();
+
+    let (p, _) = prober(
+        &mock.base,
+        store.clone(),
+        Config {
+            credits_concurrency: 1,
+            ..Config::default()
+        },
+    );
+
+    // Just created -> not due yet!
+    let ran_early = p.run_due_scheduled_probes().await.unwrap();
+    assert!(ran_early.is_empty());
+    assert!(mock.requests().is_empty());
+
+    // Backdate `last_scheduled_probe_at` by 10 minutes -> now due!
+    store
+        .custom_pools_mark_scheduled_probe_at(
+            "openai-sched",
+            chrono::Utc::now() - chrono::TimeDelta::minutes(10),
+        )
+        .unwrap();
+
+    let ran = p.run_due_scheduled_probes().await.unwrap();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].slug, "openai-sched");
+    assert!(ran[0].last_scheduled_probe_at.is_some());
+
+    // Only the active & cooling keys were probed (disabled & dead untouched).
+    assert_eq!(mock.requests().len(), 2);
+    assert_eq!(store.key_by_id(&ids[0]).unwrap().status, KeyStatus::Cooling);
+    assert_eq!(store.key_by_id(&ids[1]).unwrap().status, KeyStatus::Active);
+    assert_eq!(
+        store.key_by_id(&ids[2]).unwrap().status,
+        KeyStatus::Disabled
+    );
+    assert_eq!(store.key_by_id(&ids[3]).unwrap().status, KeyStatus::Dead);
+
+    // Calling again immediately must NOT re-run since `last_scheduled_probe_at` was stamped.
+    let ran_again = p.run_due_scheduled_probes().await.unwrap();
+    assert!(ran_again.is_empty());
+    assert_eq!(mock.requests().len(), 2);
 }

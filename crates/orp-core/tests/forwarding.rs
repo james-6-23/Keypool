@@ -1504,6 +1504,7 @@ async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -1523,6 +1524,7 @@ async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -1542,6 +1544,7 @@ async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -1561,6 +1564,7 @@ async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
 
@@ -1768,6 +1772,7 @@ async fn custom_pool_presets_auth_overrides_hot_reload_and_isolation() {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
     registry.store(Arc::new(
@@ -1830,6 +1835,7 @@ async fn anthropic_compatible_models_route_uses_anthropic_auth_override() {
             liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
         })
         .unwrap();
     store
@@ -1931,6 +1937,7 @@ async fn gemini_native_pool_routes_native_and_openai_compat_with_goog_auth() {
         liveness_mode: CustomPoolLivenessMode::ModelsEndpoint,
         liveness_model: None,
         key_prefix_hint: None,
+        scheduled_probe_interval_secs: None,
     };
     store
         .custom_pools_create(make_pool("gemini", CustomPoolProtocolPreset::GeminiNative))

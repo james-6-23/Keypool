@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  Clock,
   Copy,
   Loader2,
   Lock,
+  RefreshCw,
+  Search,
   SlidersHorizontal,
   Terminal,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { BrandIcon, PoolIcon } from '@/components/PoolIcon';
@@ -30,6 +34,7 @@ import {
 } from '@/components/ui/select';
 import {
   useCreatePool,
+  usePoolModelsList,
   usePools,
   usePromotePresetToPool,
   useServerStatus,
@@ -54,6 +59,7 @@ import {
   type CustomPoolLivenessMode,
   type CustomPoolProtocolPreset,
   type EndpointAuth,
+  type PoolModelOption,
   type PromotePresetToPoolResult,
 } from '@/lib/ipc';
 import {
@@ -139,6 +145,56 @@ const LIVENESS_MODES: readonly CustomPoolLivenessMode[] = [
   'oneTokenModel',
 ];
 
+type SchedulePresetValue =
+  | 'off'
+  | '300'
+  | '900'
+  | '1800'
+  | '3600'
+  | '21600'
+  | '86400'
+  | 'custom';
+
+const SCHEDULE_PRESETS: readonly {
+  value: Exclude<SchedulePresetValue, 'custom'>;
+  labelKey: string;
+}[] = [
+  { value: 'off', labelKey: 'pools.schedule.off' },
+  { value: '300', labelKey: 'pools.schedule.every5m' },
+  { value: '900', labelKey: 'pools.schedule.every15m' },
+  { value: '1800', labelKey: 'pools.schedule.every30m' },
+  { value: '3600', labelKey: 'pools.schedule.every1h' },
+  { value: '21600', labelKey: 'pools.schedule.every6h' },
+  { value: '86400', labelKey: 'pools.schedule.every24h' },
+];
+
+const SCHEDULE_PRESET_SET = new Set<string>(
+  SCHEDULE_PRESETS.map((p) => p.value),
+);
+
+const MIN_SCHEDULE_MINUTES = 1;
+const MAX_SCHEDULE_MINUTES = 7 * 24 * 60;
+
+function scheduleStateFromSecs(secs: number | null | undefined): {
+  preset: SchedulePresetValue;
+  customMinutes: string;
+} {
+  if (!secs || secs <= 0) {
+    return { preset: 'off', customMinutes: '30' };
+  }
+  const key = String(secs);
+  if (SCHEDULE_PRESET_SET.has(key)) {
+    return {
+      preset: key as SchedulePresetValue,
+      customMinutes: String(Math.max(1, Math.round(secs / 60))),
+    };
+  }
+  return {
+    preset: 'custom',
+    customMinutes: String(Math.max(1, Math.round(secs / 60))),
+  };
+}
+
 function ChannelPresetIcon({
   icon,
   size = 14,
@@ -174,6 +230,7 @@ export function CustomPoolDialog({
   const createPool = useCreatePool();
   const updatePool = useUpdatePool();
   const promotePool = usePromotePresetToPool();
+  const fetchPoolModels = usePoolModelsList();
 
   const isEdit = editingPool !== null;
   const isPromote = !isEdit && promoteContext !== null;
@@ -198,6 +255,14 @@ export function CustomPoolDialog({
   const [livenessMode, setLivenessMode] =
     useState<CustomPoolLivenessMode>('trafficOnly');
   const [livenessModel, setLivenessModel] = useState('');
+  const [fetchedModels, setFetchedModels] = useState<PoolModelOption[]>([]);
+  const [hasFetchedModels, setHasFetchedModels] = useState(false);
+  const [modelsPickerOpen, setModelsPickerOpen] = useState(false);
+  const [modelsSearch, setModelsSearch] = useState('');
+  const [modelsFetchError, setModelsFetchError] = useState<string | null>(null);
+  const [schedulePreset, setSchedulePreset] =
+    useState<SchedulePresetValue>('off');
+  const [customScheduleMinutes, setCustomScheduleMinutes] = useState('30');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [openaiAuthScheme, setOpenaiAuthScheme] =
     useState<AuthSchemeOption>('default');
@@ -217,6 +282,11 @@ export function CustomPoolDialog({
     if (!open) return;
     setCopiedTarget(null);
     setSelectedPresetId('custom');
+    setFetchedModels([]);
+    setHasFetchedModels(false);
+    setModelsPickerOpen(false);
+    setModelsSearch('');
+    setModelsFetchError(null);
     if (editingPool) {
       setDisplayName(editingPool.displayName);
       setSlug(editingPool.slug);
@@ -226,6 +296,11 @@ export function CustomPoolDialog({
       setBalanceMode(editingPool.balanceMode);
       setLivenessMode(editingPool.livenessMode);
       setLivenessModel(editingPool.livenessModel ?? '');
+      const sched = scheduleStateFromSecs(
+        editingPool.scheduledProbeIntervalSecs,
+      );
+      setSchedulePreset(sched.preset);
+      setCustomScheduleMinutes(sched.customMinutes);
       setOpenaiAuthScheme(editingPool.openaiAuthScheme ?? 'default');
       setAnthropicAuthScheme(editingPool.anthropicAuthScheme ?? 'default');
       setOpenaiPathPrefix(editingPool.openaiPathPrefix ?? '');
@@ -255,6 +330,8 @@ export function CustomPoolDialog({
       setBalanceMode(promoteContext.defaultBalanceMode ?? 'none');
       setLivenessMode('trafficOnly');
       setLivenessModel('');
+      setSchedulePreset('off');
+      setCustomScheduleMinutes('30');
       setOpenaiAuthScheme('default');
       setAnthropicAuthScheme('default');
       setOpenaiPathPrefix('');
@@ -275,6 +352,8 @@ export function CustomPoolDialog({
       setBalanceMode('none');
       setLivenessMode('trafficOnly');
       setLivenessModel('');
+      setSchedulePreset('off');
+      setCustomScheduleMinutes('30');
       setOpenaiAuthScheme('default');
       setAnthropicAuthScheme('default');
       setOpenaiPathPrefix('');
@@ -319,6 +398,15 @@ export function CustomPoolDialog({
     );
   }, [protocolPreset]);
 
+  // Clear previously fetched models when target endpoint or protocol changes.
+  useEffect(() => {
+    setFetchedModels([]);
+    setHasFetchedModels(false);
+    setModelsPickerOpen(false);
+    setModelsSearch('');
+    setModelsFetchError(null);
+  }, [baseUrl, protocolPreset]);
+
   const port = status.data?.port ?? settings.data?.port ?? 3100;
   const proxyApiKey = settings.data?.proxyApiKey ?? '';
 
@@ -343,6 +431,66 @@ export function CustomPoolDialog({
   const livenessValid =
     livenessMode !== 'oneTokenModel' || trimmedLivenessModel.length > 0;
 
+  const parsedCustomMinutes = Number(customScheduleMinutes.trim());
+  const customScheduleValid =
+    schedulePreset !== 'custom' ||
+    (customScheduleMinutes.trim().length > 0 &&
+      Number.isInteger(parsedCustomMinutes) &&
+      parsedCustomMinutes >= MIN_SCHEDULE_MINUTES &&
+      parsedCustomMinutes <= MAX_SCHEDULE_MINUTES);
+
+  const resolvedScheduledProbeSecs: number | null =
+    schedulePreset === 'off'
+      ? null
+      : schedulePreset === 'custom'
+        ? customScheduleValid
+          ? parsedCustomMinutes * 60
+          : null
+        : Number(schedulePreset);
+
+  const filteredFetchedModels = useMemo(() => {
+    const q = modelsSearch.trim().toLowerCase();
+    if (!q) return fetchedModels;
+    return fetchedModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.ownedBy?.toLowerCase().includes(q) ?? false),
+    );
+  }, [fetchedModels, modelsSearch]);
+
+  const handleFetchModels = () => {
+    if (!urlValid || fetchPoolModels.isPending) return;
+    setModelsFetchError(null);
+    fetchPoolModels.mutate(
+      {
+        slug: isEdit ? editingPool.slug : null,
+        baseUrl: trimmedUrl,
+        protocolPreset,
+        openaiAuthScheme:
+          openaiAuthScheme === 'default' ? null : openaiAuthScheme,
+        anthropicAuthScheme:
+          anthropicAuthScheme === 'default' ? null : anthropicAuthScheme,
+        openaiPathPrefix: openaiPathPrefix.trim() || null,
+        auth: isPromote && promoteContext ? promoteContext.auth : null,
+      },
+      {
+        onSuccess: (models) => {
+          setFetchedModels(models);
+          setHasFetchedModels(true);
+          setModelsSearch('');
+          setModelsPickerOpen(true);
+          if (models.length === 0) {
+            setModelsFetchError(t('pools.field.modelsEmpty'));
+          }
+        },
+        onError: (err) => {
+          setModelsFetchError(err.message);
+          toast.error(err.message);
+        },
+      },
+    );
+  };
+
   const isPending =
     createPool.isPending || updatePool.isPending || promotePool.isPending;
 
@@ -351,7 +499,8 @@ export function CustomPoolDialog({
     trimmedName.length > 0 &&
     slugValid &&
     urlValid &&
-    livenessValid;
+    livenessValid &&
+    customScheduleValid;
 
   const previewSlug = trimmedSlug || 'my-relay';
   const localOpenAiRoute = `http://127.0.0.1:${port}/p/${previewSlug}/v1`;
@@ -464,6 +613,7 @@ export function CustomPoolDialog({
     livenessModel:
       livenessMode === 'oneTokenModel' ? trimmedLivenessModel : null,
     keyPrefixHint: keyPrefixHint.trim() || null,
+    scheduledProbeIntervalSecs: resolvedScheduledProbeSecs,
   });
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -851,16 +1001,152 @@ export function CustomPoolDialog({
 
             {livenessMode === 'oneTokenModel' && (
               <div className="space-y-1.5">
-                <Label htmlFor="pool-liveness-model">
-                  {t('pools.field.livenessModel')}
-                </Label>
-                <Input
-                  id="pool-liveness-model"
-                  value={livenessModel}
-                  onChange={(e) => setLivenessModel(e.target.value)}
-                  placeholder={t('pools.field.livenessModelPlaceholder')}
-                  className="font-mono text-[12px]"
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="pool-liveness-model">
+                    {t('pools.field.livenessModel')}
+                  </Label>
+                  {hasFetchedModels && fetchedModels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setModelsPickerOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+                    >
+                      <span>
+                        {t('pools.field.modelsCount', {
+                          count: fetchedModels.length,
+                        })}
+                      </span>
+                      <ChevronDown
+                        className={cn(
+                          'h-3 w-3 transition-transform duration-150',
+                          !modelsPickerOpen && '-rotate-90',
+                        )}
+                        aria-hidden
+                      />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="pool-liveness-model"
+                    value={livenessModel}
+                    onChange={(e) => setLivenessModel(e.target.value)}
+                    placeholder={t('pools.field.livenessModelPlaceholder')}
+                    className="min-w-0 flex-1 font-mono text-[12px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!urlValid || fetchPoolModels.isPending}
+                    onClick={handleFetchModels}
+                    className="h-9 shrink-0 gap-1.5 px-3 text-[12px]"
+                  >
+                    {fetchPoolModels.isPending ? (
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden
+                      />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                    )}
+                    <span>
+                      {fetchPoolModels.isPending
+                        ? t('pools.field.fetchingModels')
+                        : t('pools.field.fetchModels')}
+                    </span>
+                  </Button>
+                </div>
+
+                {modelsPickerOpen && fetchedModels.length > 0 && (
+                  <div className="overflow-hidden rounded-xl border border-border/65 bg-background/70">
+                    <div className="flex items-center gap-1.5 border-b border-border/50 px-2.5 py-1.5">
+                      <Search
+                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <input
+                        type="text"
+                        value={modelsSearch}
+                        onChange={(e) => setModelsSearch(e.target.value)}
+                        placeholder={t('pools.field.modelsSearchPlaceholder')}
+                        aria-label={t('pools.field.modelsSearchPlaceholder')}
+                        className="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                      />
+                      {modelsSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setModelsSearch('')}
+                          aria-label={t('common.clear')}
+                          className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      role="listbox"
+                      aria-label={t('pools.field.livenessModel')}
+                      className="max-h-44 overflow-y-auto p-1"
+                    >
+                      {filteredFetchedModels.length === 0 ? (
+                        <div className="py-3 text-center text-[11px] text-muted-foreground">
+                          {t('pools.field.modelsNoMatch')}
+                        </div>
+                      ) : (
+                        filteredFetchedModels.map((model) => {
+                          const selected =
+                            trimmedLivenessModel.toLowerCase() ===
+                            model.id.toLowerCase();
+                          return (
+                            <button
+                              key={model.id}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              onClick={() => {
+                                setLivenessModel(model.id);
+                                setModelsPickerOpen(false);
+                              }}
+                              className={cn(
+                                'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors',
+                                selected
+                                  ? 'bg-primary/12 text-primary'
+                                  : 'text-foreground/90 hover:bg-foreground/[0.05]',
+                              )}
+                            >
+                              <span className="min-w-0 truncate font-mono text-[11.5px]">
+                                {model.id}
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1.5">
+                                {model.skipByDefault && (
+                                  <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[9.5px] text-muted-foreground">
+                                    {t('pools.field.modelsNonChat')}
+                                  </span>
+                                )}
+                                {selected && (
+                                  <Check
+                                    className="h-3.5 w-3.5 text-primary"
+                                    aria-hidden
+                                  />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    <div className="border-t border-border/40 px-2.5 py-1 text-[10px] text-muted-foreground">
+                      {t('pools.field.modelsSelectHint')}
+                    </div>
+                  </div>
+                )}
+
+                {modelsFetchError && (
+                  <p className="text-[11px] text-status-dead">
+                    {modelsFetchError}
+                  </p>
+                )}
                 {!livenessValid && (
                   <p className="text-[11px] text-status-dead">
                     {t('pools.validation.livenessModel')}
@@ -868,6 +1154,85 @@ export function CustomPoolDialog({
                 )}
               </div>
             )}
+
+            {/* Scheduled Testing */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <Label
+                  htmlFor="pool-scheduled-probe"
+                  className="flex items-center gap-1.5"
+                >
+                  <Clock
+                    className="h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span>{t('pools.field.scheduledProbe')}</span>
+                </Label>
+                {isEdit && editingPool.lastScheduledProbeAt && (
+                  <span className="tabular text-[10.5px] text-muted-foreground">
+                    {t('pools.field.scheduledProbeLastRun', {
+                      time: new Date(
+                        editingPool.lastScheduledProbeAt,
+                      ).toLocaleString(),
+                    })}
+                  </span>
+                )}
+              </div>
+              <div
+                className={cn(
+                  'grid grid-cols-1 gap-2',
+                  schedulePreset === 'custom' && 'sm:grid-cols-2',
+                )}
+              >
+                <Select
+                  value={schedulePreset}
+                  onValueChange={(v) =>
+                    setSchedulePreset(v as SchedulePresetValue)
+                  }
+                >
+                  <SelectTrigger
+                    id="pool-scheduled-probe"
+                    className="h-9 text-[12px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SCHEDULE_PRESETS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {t(opt.labelKey)}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="custom">
+                      {t('pools.schedule.custom')}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+
+                {schedulePreset === 'custom' && (
+                  <Input
+                    id="pool-scheduled-probe-custom"
+                    type="number"
+                    min={MIN_SCHEDULE_MINUTES}
+                    max={MAX_SCHEDULE_MINUTES}
+                    step={1}
+                    value={customScheduleMinutes}
+                    onChange={(e) => setCustomScheduleMinutes(e.target.value)}
+                    placeholder={t('pools.field.scheduledProbeCustomMinutes')}
+                    aria-label={t('pools.field.scheduledProbeCustomMinutes')}
+                    className="h-9 font-mono text-[12px]"
+                  />
+                )}
+              </div>
+              {!customScheduleValid ? (
+                <p className="text-[11px] text-status-dead">
+                  {t('pools.validation.scheduledProbeMinutes')}
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('pools.field.scheduledProbeHelp')}
+                </p>
+              )}
+            </div>
 
             {isPromote &&
               promoteContext &&

@@ -575,6 +575,8 @@ describe('CustomPoolDialog channel presets', () => {
       livenessMode: 'modelsEndpoint',
       livenessModel: null,
       keyPrefixHint: 'sk-',
+      scheduledProbeIntervalSecs: null,
+      lastScheduledProbeAt: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -634,5 +636,116 @@ describe('CustomPoolDialog channel presets', () => {
     );
     expect(screen.getByLabelText(/池名称/)).toHaveValue('Ollama 本地');
     expect(screen.getByLabelText(/路由标识/)).toHaveValue('ollama');
+  });
+
+  it('keeps en.json and zh-CN.json pools keys in 100% parity', () => {
+    expect(collectLeafKeys(enLocale.pools)).toEqual(
+      collectLeafKeys(zhLocale.pools),
+    );
+  });
+
+  it('fetches upstream models and lets the user pick a 1-token probe model', async () => {
+    const user = userEvent.setup();
+    const onSaved = vi.fn();
+    const created = await ipc.poolsCreate({
+      slug: 'openai',
+      displayName: 'OpenAI',
+      baseUrl: 'https://api.openai.com',
+      protocolPreset: 'openAiCompatible',
+      openaiAuthScheme: 'bearer',
+      balanceMode: 'none',
+      livenessMode: 'oneTokenModel',
+      livenessModel: 'gpt-4o-mini',
+    });
+
+    renderDialog({ editingPool: created, onSaved });
+
+    const modelInput = await screen.findByLabelText(/1-Token Probe Model/i);
+    expect(modelInput).toHaveValue('gpt-4o-mini');
+
+    await user.click(screen.getByRole('button', { name: /Fetch Models/i }));
+
+    const listbox = await screen.findByRole('listbox', {
+      name: /1-Token Probe Model/i,
+    });
+    expect(within(listbox).getByText('gpt-5-mini')).toBeInTheDocument();
+    expect(
+      within(listbox).getByText('text-embedding-3-small'),
+    ).toBeInTheDocument();
+
+    // Filter down to gpt-5-mini and pick it
+    const filterInput = screen.getByPlaceholderText(/Filter model IDs/i);
+    await user.type(filterInput, 'gpt-5-mini');
+    await user.click(within(listbox).getByRole('option', { name: /gpt-5-mini/i }));
+
+    expect(modelInput).toHaveValue('gpt-5-mini');
+
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(async () => {
+      const pools = await ipc.poolsList();
+      expect(pools[0]?.livenessModel).toBe('gpt-5-mini');
+    });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists preset and custom scheduled test intervals on a pool', async () => {
+    const user = userEvent.setup();
+    const existing = await ipc.poolsCreate({
+      slug: 'openai-sched',
+      displayName: 'OpenAI Scheduled',
+      baseUrl: 'https://api.openai.com',
+      protocolPreset: 'openAiCompatible',
+      balanceMode: 'none',
+      livenessMode: 'modelsEndpoint',
+      scheduledProbeIntervalSecs: 900,
+    });
+
+    const view1 = renderDialog({ editingPool: existing });
+    expect(await screen.findByText(/Edit Custom Pool/i)).toBeInTheDocument();
+    // Existing 900s interval loads as "Every 15 minutes"
+    expect(
+      screen.getByRole('combobox', { name: /Scheduled Testing/i }),
+    ).toHaveTextContent(/Every 15 minutes/i);
+    view1.unmount();
+
+    // Also verify updating a pool with a custom interval works via update
+    const updated = await ipc.poolsUpdate({
+      slug: existing.slug,
+      displayName: existing.displayName,
+      baseUrl: existing.baseUrl,
+      protocolPreset: existing.protocolPreset,
+      balanceMode: existing.balanceMode,
+      livenessMode: existing.livenessMode,
+      scheduledProbeIntervalSecs: 1800,
+    });
+    expect(updated.scheduledProbeIntervalSecs).toBe(1800);
+
+    // Re-open dialog with a non-preset interval (45 minutes = 2700s) -> custom input appears
+    const customPool = await ipc.poolsUpdate({
+      slug: existing.slug,
+      displayName: existing.displayName,
+      baseUrl: existing.baseUrl,
+      protocolPreset: existing.protocolPreset,
+      balanceMode: existing.balanceMode,
+      livenessMode: existing.livenessMode,
+      scheduledProbeIntervalSecs: 2700,
+    });
+    renderDialog({ editingPool: customPool });
+    const customMinutesInput = await screen.findByLabelText(
+      /Custom interval \(minutes\)/i,
+    );
+    expect(customMinutesInput).toHaveValue(45);
+
+    await user.clear(customMinutesInput);
+    await user.type(customMinutesInput, '120');
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
+
+    await waitFor(async () => {
+      const pools = await ipc.poolsList();
+      expect(
+        pools.find((p) => p.slug === 'openai-sched')
+          ?.scheduledProbeIntervalSecs,
+      ).toBe(7200);
+    });
   });
 });

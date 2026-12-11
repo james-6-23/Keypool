@@ -20,6 +20,8 @@ function makePool(overrides: Partial<CustomPool>): CustomPool {
     livenessMode: 'modelsEndpoint',
     livenessModel: null,
     keyPrefixHint: null,
+    scheduledProbeIntervalSecs: null,
+    lastScheduledProbeAt: null,
     createdAt: now,
     updatedAt: now,
     ...overrides,

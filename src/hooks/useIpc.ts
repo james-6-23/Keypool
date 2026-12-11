@@ -22,6 +22,8 @@ import type {
   LogsListArgs,
   LogsListResult,
   OpenRouterModel,
+  PoolListModelsInput,
+  PoolModelOption,
   ProbeHistoryPage,
   ProbeHistoryQuery,
   ProbeRunDetail,
@@ -297,6 +299,16 @@ export function usePromotePresetToPool(): UseMutationResult<
       void qc.invalidateQueries({ queryKey: queryKeys.keys });
       void qc.invalidateQueries({ queryKey: queryKeys.serverStatus });
     },
+  });
+}
+
+export function usePoolModelsList(): UseMutationResult<
+  PoolModelOption[],
+  Error,
+  PoolListModelsInput
+> {
+  return useMutation({
+    mutationFn: (input: PoolListModelsInput) => getIpc().poolsListModels(input),
   });
 }
 

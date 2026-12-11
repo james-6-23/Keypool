@@ -328,6 +328,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE keys ADD COLUMN auth_failures INTEGER NOT NULL DEFAULT 0;
     "#,
+    // v16 — per-pool scheduled key health testing. `scheduled_probe_interval_secs`
+    // is NULL when disabled; `last_scheduled_probe_at` tracks the last automatic
+    // scheduled run across app restarts.
+    r#"
+    ALTER TABLE custom_pools ADD COLUMN scheduled_probe_interval_secs INTEGER;
+    ALTER TABLE custom_pools ADD COLUMN last_scheduled_probe_at TEXT;
+    "#,
 ];
 
 /// Create the database file as 0600 *before* SQLite opens it, so there is no

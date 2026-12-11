@@ -255,6 +255,7 @@ fn run_pool_command(store: &Store, args: PoolCommandArgs) -> Result<()> {
                 liveness_mode: liveness_mode.into(),
                 liveness_model,
                 key_prefix_hint,
+                scheduled_probe_interval_secs: None,
             })?;
             println!(
                 "created custom pool `{}` ({}) -> /p/{}/v1/* => {}",

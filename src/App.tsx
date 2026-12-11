@@ -34,6 +34,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/BrandLogo';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { LaunchSplash } from '@/components/LaunchSplash';
 import { ScreenErrorBoundary } from '@/components/ScreenErrorBoundary';
 import { UpdateDialog } from '@/components/UpdateDialog';
 import { TopBar } from '@/components/layout/TopBar';
@@ -256,6 +257,8 @@ function AppShell() {
   const sidebarCollapsed = narrowWindow || sidebarPrefCollapsed;
   // Keep EndpointLabScreen mounted once visited so switching to Logs/Keys/Settings preserves active session & probes
   const [labMounted, setLabMounted] = useState<boolean>(wb.screen === 'lab');
+  const [splashReplayKey, setSplashReplayKey] = useState(0);
+  const { data: splashPort } = useSettings(selectSettingsPort);
 
   useEffect(() => {
     if (wb.screen === 'lab') {
@@ -421,10 +424,15 @@ function AppShell() {
             </div>
           )}
 
-          {/* Brand identity */}
+          {/* Brand identity (click to replay launch splash) */}
           {!sidebarCollapsed && (
-            <div className="mb-3 flex items-center gap-2.5 px-3.5">
-              <BrandLogo className="h-[34px] w-[34px] shrink-0" />
+            <button
+              type="button"
+              onClick={() => setSplashReplayKey((k) => k + 1)}
+              title={t('app.replaySplash')}
+              className="group mb-3 flex items-center gap-2.5 rounded-xl px-3.5 py-1 text-left transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BrandLogo className="h-[34px] w-[34px] shrink-0 transition-transform duration-200 group-hover:scale-[1.04]" />
               <div className="min-w-0">
                 <div className="truncate text-[13.5px] font-semibold leading-tight tracking-tight">
                   Keypool
@@ -433,7 +441,7 @@ function AppShell() {
                   {t('app.tagline')}
                 </div>
               </div>
-            </div>
+            </button>
           )}
 
           {/* Primary navigation */}
@@ -514,6 +522,11 @@ function AppShell() {
           className="app-toaster"
           closeButton
           icons={TOAST_ICONS}
+        />
+
+        <LaunchSplash
+          replayKey={splashReplayKey}
+          port={splashPort ?? 3100}
         />
       </div>
     </TooltipProvider>

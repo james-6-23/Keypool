@@ -274,6 +274,14 @@ pub(crate) fn body_names_invalid_key(body: &[u8]) -> bool {
     matches!(body_verdict(&lower), Some(BodyVerdict::InvalidKey))
 }
 
+/// Whether an error body names an exhausted balance or quota (such as OpenAI's
+/// `429 insufficient_quota` or Anthropic's `400 credit balance is too low`).
+pub(crate) fn body_names_quota_exhausted(body: &[u8]) -> bool {
+    let lower =
+        String::from_utf8_lossy(&body[..body.len().min(ERROR_BODY_PEEK_LIMIT)]).to_lowercase();
+    matches!(body_verdict(&lower), Some(BodyVerdict::QuotaExhausted))
+}
+
 fn body_verdict(body_lower: &str) -> Option<BodyVerdict> {
     if body_lower.is_empty() {
         return None;

@@ -7,7 +7,7 @@ pub mod pool;
 pub mod prober;
 pub mod runner;
 
-pub use catalog::list_openrouter_models;
+pub use catalog::{list_custom_pool_models, list_openrouter_models};
 pub use housekeeping::run_log_retention_forever;
 pub use pool::InMemoryKeyPool;
 pub use prober::{build_probe_http_client, CreditsRefreshOutcome, Prober};

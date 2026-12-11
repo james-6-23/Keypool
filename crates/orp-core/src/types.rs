@@ -238,6 +238,10 @@ impl FromStr for CustomPoolLivenessMode {
     }
 }
 
+/// Minimum and maximum bounds for a custom pool's scheduled probe interval.
+pub const MIN_SCHEDULED_PROBE_INTERVAL_SECS: u64 = 60;
+pub const MAX_SCHEDULED_PROBE_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomPool {
@@ -254,6 +258,10 @@ pub struct CustomPool {
     pub liveness_mode: CustomPoolLivenessMode,
     pub liveness_model: Option<String>,
     pub key_prefix_hint: Option<String>,
+    #[serde(default)]
+    pub scheduled_probe_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub last_scheduled_probe_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -289,6 +297,8 @@ pub struct CreateCustomPoolInput {
     pub liveness_model: Option<String>,
     #[serde(default)]
     pub key_prefix_hint: Option<String>,
+    #[serde(default)]
+    pub scheduled_probe_interval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +324,39 @@ pub struct UpdateCustomPoolInput {
     pub liveness_model: Option<String>,
     #[serde(default)]
     pub key_prefix_hint: Option<String>,
+    #[serde(default)]
+    pub scheduled_probe_interval_secs: Option<u64>,
+}
+
+/// Request payload for fetching selectable models from a custom pool's upstream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolListModelsInput {
+    /// Existing pool slug (when editing a pool, Rust looks up stored keys with host-binding).
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub base_url: String,
+    pub protocol_preset: CustomPoolProtocolPreset,
+    #[serde(default)]
+    pub openai_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub anthropic_auth_scheme: Option<CustomPoolAuthScheme>,
+    #[serde(default)]
+    pub openai_path_prefix: Option<String>,
+    /// Optional auth (e.g. when promoting from Endpoint Lab or supplying a one-off key).
+    #[serde(default)]
+    pub auth: Option<crate::tester::EndpointAuth>,
+}
+
+/// One model returned by `pools_list_models` for selecting a pool's probe model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolModelOption {
+    pub id: String,
+    #[serde(default)]
+    pub owned_by: Option<String>,
+    #[serde(default)]
+    pub skip_by_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

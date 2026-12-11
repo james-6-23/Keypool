@@ -679,6 +679,62 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// `(id, secret, provider)` for a pool's scheduled health check.
+    ///
+    /// Includes `active` and `cooling` keys, deliberately excluding `dead`
+    /// (§2.3: only explicit manual re-check rescues dead keys) and `disabled`
+    /// (user-parked keys must never be quietly touched).
+    pub fn keys_for_scheduled_probe(
+        &self,
+        provider: &KeyProvider,
+    ) -> Result<Vec<(String, String, KeyProvider)>> {
+        let provider_wire = provider.as_wire_str();
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, secret, provider FROM keys \
+             WHERE provider = ?1 AND status IN ('active', 'cooling') \
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![provider_wire.as_ref()], |r| {
+            let provider: String = r.get(2)?;
+            let provider = provider_from_str(&provider).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok((r.get(0)?, r.get(1)?, provider))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Up to `limit` plaintext secrets for a provider, ordered with `active`
+    /// keys first so backend-only model discovery prefers healthy credentials.
+    /// Never leaves Rust.
+    pub fn keys_secrets_for_provider(
+        &self,
+        provider: &KeyProvider,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let provider_wire = provider.as_wire_str();
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT secret FROM keys WHERE provider = ?1 \
+             ORDER BY CASE status \
+               WHEN 'active' THEN 0 \
+               WHEN 'cooling' THEN 1 \
+               WHEN 'disabled' THEN 2 \
+               ELSE 3 END, rowid ASC \
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![provider_wire.as_ref(), limit as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// `(id, secret, provider)` for an explicit probe. Includes `dead` and
     /// `disabled`, because a manual re-check is exactly how a user rescues those.
     pub fn keys_for_manual_probe(
@@ -732,6 +788,22 @@ impl Store {
                  WHERE id = ?1 AND status = 'cooling' \
                  AND (cooldown_until IS NULL OR cooldown_until <= ?2)",
                 params![id, encode_ts(Utc::now())],
+            )?;
+        }
+        self.key_by_id(id)
+    }
+
+    /// Scheduled-probe variant of [`Self::mark_probe_success`]: marks an
+    /// `active` or `cooling` key healthy without ever reviving a key the user
+    /// disabled or that was killed while the probe was in flight.
+    pub fn mark_scheduled_probe_success(&self, id: &str) -> Result<ApiKey> {
+        {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE keys SET status = 'active', cooldown_until = NULL, \
+                 consecutive_failures = 0, auth_failures = 0, last_error = NULL \
+                 WHERE id = ?1 AND status IN ('active', 'cooling')",
+                params![id],
             )?;
         }
         self.key_by_id(id)

@@ -25,6 +25,8 @@ import { API_KEY_PLACEHOLDER } from '@/lib/tester/report';
 import {
   ALLOWED_METHOD,
   CUSTOM_POOL_SLUG_RE,
+  MAX_SCHEDULED_PROBE_INTERVAL_SECS,
+  MIN_SCHEDULED_PROBE_INTERVAL_SECS,
   USAGE_DEFAULT_BUCKETS,
   USAGE_MAX_BUCKETS,
   customPoolSlug,
@@ -63,6 +65,8 @@ import type {
   LogsListResult,
   OpenRouterModel,
   ParsedEndpointInput,
+  PoolListModelsInput,
+  PoolModelOption,
   ProbeModelResult,
   ProbeHistoryPage,
   ProbeRunDetail,
@@ -1447,11 +1451,13 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
     baseUrl: string;
     livenessMode?: CustomPool['livenessMode'];
     livenessModel?: string | null;
+    scheduledProbeIntervalSecs?: number | null;
   }): {
     slug: string;
     displayName: string;
     baseUrl: string;
     livenessModel: string | null;
+    scheduledProbeIntervalSecs: number | null;
   } {
     const slug = input.slug.trim();
     if (!CUSTOM_POOL_SLUG_RE.test(slug)) {
@@ -1473,7 +1479,31 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         'A liveness model is required when using 1-token model probing.',
       );
     }
-    return { slug, displayName, baseUrl, livenessModel };
+    let scheduledProbeIntervalSecs: number | null = null;
+    if (
+      input.scheduledProbeIntervalSecs !== undefined &&
+      input.scheduledProbeIntervalSecs !== null &&
+      input.scheduledProbeIntervalSecs !== 0
+    ) {
+      const secs = Math.floor(input.scheduledProbeIntervalSecs);
+      if (
+        !Number.isFinite(secs) ||
+        secs < MIN_SCHEDULED_PROBE_INTERVAL_SECS ||
+        secs > MAX_SCHEDULED_PROBE_INTERVAL_SECS
+      ) {
+        throw new Error(
+          `Scheduled test interval must be between ${MIN_SCHEDULED_PROBE_INTERVAL_SECS} and ${MAX_SCHEDULED_PROBE_INTERVAL_SECS} seconds.`,
+        );
+      }
+      scheduledProbeIntervalSecs = secs;
+    }
+    return {
+      slug,
+      displayName,
+      baseUrl,
+      livenessModel,
+      scheduledProbeIntervalSecs,
+    };
   }
 
   function findPoolByProvider(
@@ -2360,6 +2390,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         livenessMode: input.livenessMode ?? 'trafficOnly',
         livenessModel: validated.livenessModel,
         keyPrefixHint: normalizeOptionalString(input.keyPrefixHint),
+        scheduledProbeIntervalSecs: validated.scheduledProbeIntervalSecs,
+        lastScheduledProbeAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -2391,6 +2423,12 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         livenessMode: input.livenessMode,
         livenessModel: validated.livenessModel,
         keyPrefixHint: normalizeOptionalString(input.keyPrefixHint),
+        scheduledProbeIntervalSecs: validated.scheduledProbeIntervalSecs,
+        lastScheduledProbeAt:
+          existing.scheduledProbeIntervalSecs === null &&
+          validated.scheduledProbeIntervalSecs !== null
+            ? null
+            : existing.lastScheduledProbeAt,
         updatedAt: new Date().toISOString(),
       };
       customPools = customPools.map((p) =>
@@ -2492,6 +2530,8 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
         livenessMode: input.pool.livenessMode ?? 'trafficOnly',
         livenessModel: validated.livenessModel,
         keyPrefixHint: normalizeOptionalString(input.pool.keyPrefixHint),
+        scheduledProbeIntervalSecs: validated.scheduledProbeIntervalSecs,
+        lastScheduledProbeAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -2538,6 +2578,73 @@ export function createMockIpc(options: MockOptions = {}): IpcApi {
       emit('pools:changed', sortedPools());
       emit('server:status', status());
       return { pool: { ...created }, importedKeys };
+    },
+
+    async poolsListModels(
+      input: PoolListModelsInput,
+    ): Promise<PoolModelOption[]> {
+      await lag();
+      const baseUrl = input.baseUrl.trim();
+      if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+        throw new Error('Pool base URL must start with http:// or https://.');
+      }
+      const lower = baseUrl.toLowerCase();
+      if (
+        input.protocolPreset === 'anthropicCompatible' ||
+        lower.includes('anthropic.com')
+      ) {
+        return [
+          {
+            id: 'claude-haiku-4-5-20251001',
+            ownedBy: 'anthropic',
+            skipByDefault: false,
+          },
+          {
+            id: 'claude-sonnet-4-5-20250929',
+            ownedBy: 'anthropic',
+            skipByDefault: false,
+          },
+          {
+            id: 'claude-opus-4-1-20250805',
+            ownedBy: 'anthropic',
+            skipByDefault: false,
+          },
+        ];
+      }
+      if (
+        input.protocolPreset === 'geminiNative' ||
+        lower.includes('googleapis.com')
+      ) {
+        return [
+          {
+            id: 'gemini-2.5-flash',
+            ownedBy: 'google',
+            skipByDefault: false,
+          },
+          {
+            id: 'gemini-2.5-pro',
+            ownedBy: 'google',
+            skipByDefault: false,
+          },
+          {
+            id: 'text-embedding-004',
+            ownedBy: 'google',
+            skipByDefault: true,
+          },
+        ];
+      }
+      return [
+        { id: 'gpt-4o-mini', ownedBy: 'openai', skipByDefault: false },
+        { id: 'gpt-4.1-mini', ownedBy: 'openai', skipByDefault: false },
+        { id: 'gpt-5-mini', ownedBy: 'openai', skipByDefault: false },
+        { id: 'gpt-5', ownedBy: 'openai', skipByDefault: false },
+        { id: 'o4-mini', ownedBy: 'openai', skipByDefault: false },
+        {
+          id: 'text-embedding-3-small',
+          ownedBy: 'openai',
+          skipByDefault: true,
+        },
+      ];
     },
 
     async settingsGet() {

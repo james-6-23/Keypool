@@ -1151,3 +1151,746 @@
   opacity: 1;
   box-shadow: 0 0 0 2px hsl(var(--ring) / 0.45);
 }
+
+/* ---------- Tech Launch Splash ----------
+   Compositor-only transforms/opacity/clip-path/stroke-dashoffset with
+   @starting-style entry, discrete display exit support, and strict
+   prefers-reduced-motion respect. */
+.launch-splash {
+  background:
+    radial-gradient(
+      64% 52% at 50% 42%,
+      hsl(206 96% 93% / 0.94),
+      hsl(224 40% 95.5% / 0.99) 68%
+    ),
+    hsl(var(--background));
+  color: hsl(var(--foreground));
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 500ms cubic-bezier(0.22, 1, 0.36, 1),
+    display 500ms;
+  transition-behavior: allow-discrete;
+}
+
+.dark .launch-splash {
+  background:
+    radial-gradient(
+      56% 48% at 50% 42%,
+      hsl(224 48% 13% / 0.96),
+      hsl(232 34% 5.5% / 0.99) 70%
+    ),
+    #040712;
+}
+
+@starting-style {
+  .launch-splash {
+    opacity: 0;
+  }
+}
+
+.launch-splash[data-closing] {
+  opacity: 0;
+  transform: scale(1.045);
+  pointer-events: none;
+}
+
+.launch-splash[data-closing] .launch-splash-stage {
+  transform: scale(1.06);
+  opacity: 0;
+  transition:
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 360ms ease-out;
+}
+
+.launch-splash-grid {
+  background-image:
+    linear-gradient(to right, hsl(212 90% 56% / 0.075) 1px, transparent 1px),
+    linear-gradient(to bottom, hsl(212 90% 56% / 0.075) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 64% 60% at 50% 46%,
+    rgba(0, 0, 0, 0.9) 0%,
+    rgba(0, 0, 0, 0.22) 56%,
+    transparent 86%
+  );
+  mask-image: radial-gradient(
+    ellipse 64% 60% at 50% 46%,
+    rgba(0, 0, 0, 0.9) 0%,
+    rgba(0, 0, 0, 0.22) 56%,
+    transparent 86%
+  );
+}
+
+.dark .launch-splash-grid {
+  background-image:
+    linear-gradient(to right, rgba(56, 214, 255, 0.085) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(99, 102, 241, 0.085) 1px, transparent 1px);
+}
+
+/* 3D perspective cyber floor */
+.launch-splash-floor-stage {
+  perspective: 620px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.55) 45%,
+    rgba(0, 0, 0, 0.9) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.55) 45%,
+    rgba(0, 0, 0, 0.9) 100%
+  );
+}
+
+.launch-splash-floor-grid {
+  transform-origin: 50% 0%;
+  transform: rotateX(68deg) translateY(0);
+  background-image:
+    linear-gradient(to right, hsl(212 95% 56% / 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, hsl(245 84% 64% / 0.14) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.dark .launch-splash-floor-grid {
+  background-image:
+    linear-gradient(to right, rgba(56, 214, 255, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(124, 58, 237, 0.16) 1px, transparent 1px);
+}
+
+/* Twin ambient nebula pools */
+.launch-splash-nebula {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(78px);
+  will-change: transform, opacity;
+}
+
+.launch-splash-nebula-cyan {
+  width: 440px;
+  height: 440px;
+  top: 46%;
+  left: 50%;
+  translate: -74% -62%;
+  background: radial-gradient(
+    circle,
+    rgba(56, 214, 255, 0.28) 0%,
+    rgba(56, 214, 255, 0) 70%
+  );
+}
+
+.launch-splash-nebula-violet {
+  width: 460px;
+  height: 460px;
+  top: 46%;
+  left: 50%;
+  translate: -22% -34%;
+  background: radial-gradient(
+    circle,
+    rgba(139, 92, 246, 0.26) 0%,
+    rgba(99, 102, 241, 0) 70%
+  );
+}
+
+/* Volumetric 4-point starlight rays echoing Keypool's keyhole star */
+.launch-splash-starburst {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  top: 46%;
+  left: 50%;
+  translate: -50% -50%;
+  background:
+    conic-gradient(
+      from 0deg,
+      transparent 0deg,
+      rgba(56, 214, 255, 0.08) 12deg,
+      transparent 28deg,
+      transparent 82deg,
+      rgba(139, 92, 246, 0.08) 92deg,
+      transparent 108deg,
+      transparent 172deg,
+      rgba(56, 214, 255, 0.07) 182deg,
+      transparent 198deg,
+      transparent 262deg,
+      rgba(139, 92, 246, 0.08) 272deg,
+      transparent 288deg,
+      transparent 360deg
+    );
+  -webkit-mask-image: radial-gradient(circle, black 0%, transparent 66%);
+  mask-image: radial-gradient(circle, black 0%, transparent 66%);
+  opacity: 0.7;
+  will-change: transform, opacity;
+}
+
+.launch-splash-scanbeam {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 136px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(56, 214, 255, 0.08) 64%,
+    rgba(56, 214, 255, 0.3) 97%,
+    transparent 100%
+  );
+  opacity: 0;
+  transform: translateY(-100%);
+  will-change: transform, opacity;
+}
+
+/* Floating ambient photon particles */
+.launch-splash-particle {
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.launch-splash-particle-cyan {
+  background: #38d6ff;
+  box-shadow: 0 0 8px rgba(56, 214, 255, 0.9);
+}
+.launch-splash-particle-violet {
+  background: #a78bfa;
+  box-shadow: 0 0 8px rgba(167, 139, 250, 0.85);
+}
+.launch-splash-particle-ice {
+  background: #bae6fd;
+  box-shadow: 0 0 7px rgba(186, 230, 253, 0.85);
+}
+
+/* Corner HUD brackets */
+.launch-splash-corner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-color: hsl(var(--primary) / 0.58);
+}
+.launch-splash-corner-tl {
+  border-top: 1.5px solid;
+  border-left: 1.5px solid;
+}
+.launch-splash-corner-tr {
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+}
+.launch-splash-corner-bl {
+  border-bottom: 1.5px solid;
+  border-left: 1.5px solid;
+}
+.launch-splash-corner-br {
+  border-bottom: 1.5px solid;
+  border-right: 1.5px solid;
+}
+
+/* Dual 3D tilted holographic orbital rings */
+.launch-splash-orbit-3d {
+  transform-style: preserve-3d;
+}
+.launch-splash-orbit-3d-a {
+  transform: rotateX(68deg) rotateY(-24deg);
+}
+.launch-splash-orbit-3d-b {
+  transform: rotateX(68deg) rotateY(24deg);
+}
+
+.launch-splash-orbit-track {
+  position: relative;
+  border: 1.5px solid transparent;
+  will-change: transform;
+}
+.launch-splash-orbit-track-cyan {
+  border-color: rgba(56, 214, 255, 0.34);
+  box-shadow:
+    inset 0 0 12px rgba(56, 214, 255, 0.12),
+    0 0 18px rgba(56, 214, 255, 0.14);
+}
+.launch-splash-orbit-track-violet {
+  border-color: rgba(167, 139, 250, 0.32);
+  box-shadow:
+    inset 0 0 12px rgba(139, 92, 246, 0.12),
+    0 0 18px rgba(139, 92, 246, 0.14);
+}
+
+.launch-splash-comet {
+  position: absolute;
+  top: -3.5px;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border-radius: 9999px;
+}
+.launch-splash-comet-cyan {
+  background: #7dd3fc;
+  box-shadow:
+    0 0 10px #38d6ff,
+    0 0 22px rgba(56, 214, 255, 0.9);
+}
+.launch-splash-comet-violet {
+  background: #ddd6fe;
+  box-shadow:
+    0 0 10px #a78bfa,
+    0 0 22px rgba(167, 139, 250, 0.9);
+}
+
+/* Twin shockwave ripples */
+.launch-splash-pulse {
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.launch-splash-pulse-cyan {
+  border: 1.5px solid rgba(56, 214, 255, 0.56);
+}
+.launch-splash-pulse-violet {
+  border: 1.5px solid rgba(167, 139, 250, 0.45);
+}
+
+/* Liquid Glass core halo + rotating iridescent conic rim */
+.launch-splash-core-glow {
+  background: radial-gradient(
+    circle,
+    rgba(56, 214, 255, 0.48) 0%,
+    rgba(99, 102, 241, 0.3) 44%,
+    transparent 74%
+  );
+  filter: blur(26px);
+}
+
+.launch-splash-logo-shell {
+  background: rgba(56, 214, 255, 0.12);
+  box-shadow:
+    0 14px 44px -10px rgba(56, 214, 255, 0.42),
+    0 24px 64px -14px rgba(99, 102, 241, 0.46);
+}
+
+.launch-splash-conic-rim {
+  background: conic-gradient(
+    from 0deg,
+    rgba(56, 214, 255, 0.95) 0deg,
+    rgba(59, 130, 246, 0.25) 75deg,
+    rgba(167, 139, 250, 0.9) 180deg,
+    rgba(56, 214, 255, 0.2) 265deg,
+    rgba(56, 214, 255, 0.95) 360deg
+  );
+  will-change: transform;
+}
+
+.launch-splash-logo-inner {
+  background: linear-gradient(
+    145deg,
+    hsl(var(--background) / 0.88),
+    hsl(var(--background) / 0.65)
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+
+.dark .launch-splash-logo-inner {
+  background: linear-gradient(
+    145deg,
+    rgba(12, 18, 36, 0.94),
+    rgba(8, 12, 28, 0.86)
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.launch-splash-sheen {
+  background: linear-gradient(
+    115deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.5) 48%,
+    rgba(56, 214, 255, 0.32) 55%,
+    transparent 74%
+  );
+  transform: translateX(-145%);
+  will-change: transform;
+}
+
+.launch-splash-title {
+  background: linear-gradient(
+    110deg,
+    hsl(var(--foreground)) 10%,
+    #0284c7 48%,
+    #6366f1 88%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .launch-splash-title {
+  background: linear-gradient(
+    110deg,
+    #f8fafc 10%,
+    #7dd3fc 48%,
+    #c4b5fd 88%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 18px rgba(56, 214, 255, 0.22));
+}
+
+.launch-splash-bar {
+  background: linear-gradient(90deg, #38d6ff 0%, #3b82f6 50%, #a855f7 100%);
+  box-shadow: 0 0 14px rgba(56, 214, 255, 0.72);
+  transform: scaleX(1);
+}
+
+.launch-splash-bar-spark {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.85) 65%,
+    transparent 100%
+  );
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .launch-splash-floor-grid {
+    animation: launch-floor-advance 2.6s linear infinite;
+  }
+
+  .launch-splash-starburst {
+    animation:
+      launch-fade-in 650ms ease-out both,
+      launch-spin-cw 28s linear infinite;
+  }
+
+  .launch-splash-scanbeam {
+    animation: launch-scan-sweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
+  }
+
+  .launch-splash-particle {
+    animation-name: launch-particle-float;
+    animation-timing-function: ease-in-out;
+    animation-fill-mode: both;
+    animation-iteration-count: infinite;
+  }
+
+  .launch-splash-orbit-track-cyan {
+    animation: launch-spin-cw 3.8s linear infinite;
+  }
+
+  .launch-splash-orbit-track-violet {
+    animation: launch-spin-ccw 4.6s linear infinite;
+  }
+
+  .launch-splash-ring-compass {
+    animation:
+      launch-ring-appear 560ms cubic-bezier(0.22, 1, 0.36, 1) both,
+      launch-spin-cw 26s linear infinite;
+  }
+
+  .launch-splash-ring-outer {
+    animation:
+      launch-ring-appear 540ms cubic-bezier(0.22, 1, 0.36, 1) 50ms both,
+      launch-spin-cw 12s linear infinite;
+  }
+
+  .launch-splash-ring-inner {
+    animation:
+      launch-ring-appear 580ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both,
+      launch-spin-ccw 8.5s linear infinite;
+  }
+
+  .launch-splash-filament {
+    stroke-dashoffset: 36;
+    animation: launch-filament-flow 720ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .launch-splash-node-dot {
+    opacity: 0;
+    animation: launch-node-ignite 420ms ease-out both;
+  }
+
+  .launch-splash-pulse-cyan {
+    animation: launch-radar-pulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) 160ms both;
+  }
+
+  .launch-splash-pulse-violet {
+    animation: launch-radar-pulse 1.45s cubic-bezier(0.16, 1, 0.3, 1) 420ms both;
+  }
+
+  .launch-splash-logo-shell {
+    animation: launch-core-enter 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .launch-splash-conic-rim {
+    animation: launch-spin-cw 3.6s linear infinite;
+  }
+
+  .launch-splash-sheen {
+    animation: launch-sheen-sweep 920ms cubic-bezier(0.22, 1, 0.36, 1) 360ms
+      both;
+  }
+
+  .launch-splash-letter {
+    animation: launch-letter-in 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .launch-splash-tagline {
+    animation: launch-rise-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 460ms both;
+  }
+
+  .launch-splash-chips {
+    animation: launch-rise-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 520ms both;
+  }
+
+  .launch-splash-telemetry {
+    animation: launch-rise-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 560ms both;
+  }
+
+  .launch-splash-hud {
+    animation: launch-fade-in 540ms ease-out 220ms both;
+  }
+
+  .launch-splash-bar {
+    animation: launch-bar-fill 2.02s cubic-bezier(0.22, 0.85, 0.3, 1) 120ms
+      both;
+  }
+
+  .launch-splash-bar-spark {
+    animation: launch-spark-run 1.4s cubic-bezier(0.4, 0, 0.2, 1) 320ms
+      infinite;
+  }
+
+  .launch-splash-nebula-cyan {
+    animation: launch-nebula-drift 2.8s ease-out both;
+  }
+
+  .launch-splash-nebula-violet {
+    animation: launch-nebula-drift 2.8s ease-out reverse both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-splash {
+    transition-duration: 160ms;
+  }
+
+  .launch-splash[data-closing] {
+    transform: none;
+  }
+
+  .launch-splash[data-closing] .launch-splash-stage {
+    transform: none;
+    transition-duration: 140ms;
+  }
+}
+
+@keyframes launch-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes launch-spin-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes launch-floor-advance {
+  from {
+    transform: rotateX(68deg) translateY(0);
+  }
+  to {
+    transform: rotateX(68deg) translateY(48px);
+  }
+}
+
+@keyframes launch-ring-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes launch-core-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.68) rotate(-5deg) translateY(10px);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(1.035) rotate(0.6deg) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg) translateY(0);
+  }
+}
+
+@keyframes launch-filament-flow {
+  from {
+    stroke-dashoffset: 36;
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.95;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 0.72;
+  }
+}
+
+@keyframes launch-node-ignite {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes launch-radar-pulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  20% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.08);
+  }
+}
+
+@keyframes launch-scan-sweep {
+  0% {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+  18% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(100vh);
+  }
+}
+
+@keyframes launch-sheen-sweep {
+  0% {
+    transform: translateX(-145%);
+  }
+  100% {
+    transform: translateX(145%);
+  }
+}
+
+@keyframes launch-letter-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes launch-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes launch-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes launch-bar-fill {
+  0% {
+    transform: scaleX(0.06);
+  }
+  28% {
+    transform: scaleX(0.44);
+  }
+  58% {
+    transform: scaleX(0.74);
+  }
+  82% {
+    transform: scaleX(0.91);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes launch-spark-run {
+  0% {
+    opacity: 0;
+    transform: translateX(-64px);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  75% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(280px);
+  }
+}
+
+@keyframes launch-particle-float {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.6);
+  }
+  30% {
+    opacity: 0.85;
+  }
+  70% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(1.1);
+  }
+}
+
+@keyframes launch-nebula-drift {
+  from {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}

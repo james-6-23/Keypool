@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Row};
 
 use super::{decode_ts, encode_ts, Store};
@@ -12,14 +12,14 @@ use crate::types::{
     is_valid_custom_pool_slug, CreateCustomPoolInput, CustomPool, CustomPoolAuthScheme,
     CustomPoolBalanceMode, CustomPoolLivenessMode, CustomPoolProtocolPreset,
     DeleteCustomPoolResult, KeyProvider, PromotePresetToPoolInput, PromotePresetToPoolResult,
-    UpdateCustomPoolInput,
+    UpdateCustomPoolInput, MAX_SCHEDULED_PROBE_INTERVAL_SECS, MIN_SCHEDULED_PROBE_INTERVAL_SECS,
 };
 use crate::{Error, Result};
 
 const SELECT_CUSTOM_POOL_COLUMNS: &str = "slug, display_name, base_url, protocol_preset, \
     openai_auth_scheme, anthropic_auth_scheme, openai_path_prefix, anthropic_messages_path, \
     balance_mode, balance_path, liveness_mode, liveness_model, key_prefix_hint, \
-    created_at, updated_at";
+    scheduled_probe_interval_secs, last_scheduled_probe_at, created_at, updated_at";
 
 struct NormalizedPoolFields {
     slug: String,
@@ -35,6 +35,7 @@ struct NormalizedPoolFields {
     liveness_mode: CustomPoolLivenessMode,
     liveness_model: Option<String>,
     key_prefix_hint: Option<String>,
+    scheduled_probe_interval_secs: Option<u64>,
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
@@ -82,6 +83,21 @@ fn validate_base_url(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+fn normalize_scheduled_probe_interval(value: Option<u64>) -> Result<Option<u64>> {
+    match value {
+        None | Some(0) => Ok(None),
+        Some(secs)
+            if (MIN_SCHEDULED_PROBE_INTERVAL_SECS..=MAX_SCHEDULED_PROBE_INTERVAL_SECS)
+                .contains(&secs) =>
+        {
+            Ok(Some(secs))
+        }
+        Some(secs) => Err(Error::Config(format!(
+            "scheduledProbeIntervalSecs must be between {MIN_SCHEDULED_PROBE_INTERVAL_SECS} and {MAX_SCHEDULED_PROBE_INTERVAL_SECS} seconds (got {secs})"
+        ))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn normalize_fields(
     slug: String,
@@ -97,6 +113,7 @@ fn normalize_fields(
     liveness_mode: CustomPoolLivenessMode,
     liveness_model: Option<String>,
     key_prefix_hint: Option<String>,
+    scheduled_probe_interval_secs: Option<u64>,
 ) -> Result<NormalizedPoolFields> {
     let slug = slug.trim().to_string();
     if !is_valid_custom_pool_slug(&slug) {
@@ -117,6 +134,8 @@ fn normalize_fields(
             "livenessModel is required when livenessMode is oneTokenModel".into(),
         ));
     }
+    let scheduled_probe_interval_secs =
+        normalize_scheduled_probe_interval(scheduled_probe_interval_secs)?;
 
     Ok(NormalizedPoolFields {
         slug,
@@ -132,6 +151,7 @@ fn normalize_fields(
         liveness_mode,
         liveness_model,
         key_prefix_hint: normalize_optional_text(key_prefix_hint),
+        scheduled_probe_interval_secs,
     })
 }
 
@@ -144,8 +164,10 @@ fn row_to_custom_pool(row: &Row<'_>) -> rusqlite::Result<CustomPool> {
     let anthropic_auth_raw: Option<String> = row.get(5)?;
     let balance_mode_raw: String = row.get(8)?;
     let liveness_mode_raw: String = row.get(10)?;
-    let created_at_raw: String = row.get(13)?;
-    let updated_at_raw: String = row.get(14)?;
+    let scheduled_interval_raw: Option<i64> = row.get(13)?;
+    let last_scheduled_raw: Option<String> = row.get(14)?;
+    let created_at_raw: String = row.get(15)?;
+    let updated_at_raw: String = row.get(16)?;
 
     Ok(CustomPool {
         slug: row.get(0)?,
@@ -175,6 +197,14 @@ fn row_to_custom_pool(row: &Row<'_>) -> rusqlite::Result<CustomPool> {
             .map_err(conv)?,
         liveness_model: row.get(11)?,
         key_prefix_hint: row.get(12)?,
+        scheduled_probe_interval_secs: scheduled_interval_raw
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|&v| v > 0),
+        last_scheduled_probe_at: last_scheduled_raw
+            .as_deref()
+            .map(decode_ts)
+            .transpose()
+            .map_err(conv)?,
         created_at: decode_ts(&created_at_raw).map_err(conv)?,
         updated_at: decode_ts(&updated_at_raw).map_err(conv)?,
     })
@@ -219,10 +249,14 @@ impl Store {
             input.liveness_mode,
             input.liveness_model,
             input.key_prefix_hint,
+            input.scheduled_probe_interval_secs,
         )?;
 
         let now = Utc::now();
         let now_str = encode_ts(now);
+        let scheduled_i64 = f
+            .scheduled_probe_interval_secs
+            .and_then(|v| i64::try_from(v).ok());
         let conn = self.lock();
         let inserted = conn.execute(
             "INSERT INTO custom_pools (
@@ -231,8 +265,9 @@ impl Store {
                 openai_path_prefix, anthropic_messages_path,
                 balance_mode, balance_path,
                 liveness_mode, liveness_model, key_prefix_hint,
+                scheduled_probe_interval_secs, last_scheduled_probe_at,
                 created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16)",
             params![
                 &f.slug,
                 &f.display_name,
@@ -247,6 +282,7 @@ impl Store {
                 f.liveness_mode.as_wire_str(),
                 &f.liveness_model,
                 &f.key_prefix_hint,
+                scheduled_i64,
                 &now_str,
                 &now_str,
             ],
@@ -267,6 +303,8 @@ impl Store {
                 liveness_mode: f.liveness_mode,
                 liveness_model: f.liveness_model,
                 key_prefix_hint: f.key_prefix_hint,
+                scheduled_probe_interval_secs: f.scheduled_probe_interval_secs,
+                last_scheduled_probe_at: None,
                 created_at: now,
                 updated_at: now,
             }),
@@ -298,12 +336,29 @@ impl Store {
             input.liveness_mode,
             input.liveness_model,
             input.key_prefix_hint,
+            input.scheduled_probe_interval_secs,
         )?;
 
         let now = Utc::now();
         let now_str = encode_ts(now);
+        let scheduled_i64 = f
+            .scheduled_probe_interval_secs
+            .and_then(|v| i64::try_from(v).ok());
         {
             let conn = self.lock();
+            // Reset `last_scheduled_probe_at` when transitioning from disabled -> enabled
+            // so the new schedule anchors cleanly to `updated_at` instead of firing
+            // immediately due to a stale timestamp from before it was disabled.
+            let prev_interval: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT scheduled_probe_interval_secs FROM custom_pools WHERE slug = ?1",
+                    params![&f.slug],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let reset_last_scheduled =
+                prev_interval.flatten().is_none() && f.scheduled_probe_interval_secs.is_some();
+
             let affected = conn.execute(
                 "UPDATE custom_pools SET
                     display_name = ?1,
@@ -318,8 +373,10 @@ impl Store {
                     liveness_mode = ?10,
                     liveness_model = ?11,
                     key_prefix_hint = ?12,
-                    updated_at = ?13
-                 WHERE slug = ?14",
+                    scheduled_probe_interval_secs = ?13,
+                    last_scheduled_probe_at = CASE WHEN ?14 != 0 THEN NULL ELSE last_scheduled_probe_at END,
+                    updated_at = ?15
+                 WHERE slug = ?16",
                 params![
                     &f.display_name,
                     &f.base_url,
@@ -333,6 +390,8 @@ impl Store {
                     f.liveness_mode.as_wire_str(),
                     &f.liveness_model,
                     &f.key_prefix_hint,
+                    scheduled_i64,
+                    i64::from(reset_last_scheduled),
                     &now_str,
                     &f.slug,
                 ],
@@ -343,6 +402,23 @@ impl Store {
         }
         self.custom_pools_get(&f.slug)?
             .ok_or_else(|| Error::Config(format!("custom pool `{}` not found", f.slug)))
+    }
+
+    /// Record the timestamp of a custom pool's scheduled probe run.
+    pub fn custom_pools_mark_scheduled_probe_at(
+        &self,
+        slug: &str,
+        ts: DateTime<Utc>,
+    ) -> Result<Option<CustomPool>> {
+        let ts_str = encode_ts(ts);
+        {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE custom_pools SET last_scheduled_probe_at = ?1 WHERE slug = ?2",
+                params![&ts_str, slug],
+            )?;
+        }
+        self.custom_pools_get(slug)
     }
 
     /// Transactionally delete a custom pool and cascade-delete all keys under

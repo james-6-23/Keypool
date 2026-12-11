@@ -1784,24 +1784,48 @@ async fn probe_model_inner(
                 .await
         }
         ProtocolKind::OpenAiResponses => {
-            execute_single_probe(
-                http,
-                base,
-                req.raw_url_mode,
-                req.secret.as_ref(),
-                ProtocolKind::OpenAiResponses,
-                &req.model_id,
-                json!({
+            let mut token_limit: Option<u32> = Some(max_tokens.max(16));
+            for attempt in 0..3 {
+                let mut payload = json!({
                     "model": req.model_id,
                     "input": prompt,
                     "stream": true,
-                    "max_output_tokens": max_tokens,
-                }),
-                false,
-                cancel,
-                started,
-            )
-            .await
+                });
+                if let (Some(obj), Some(limit)) = (payload.as_object_mut(), token_limit) {
+                    obj.insert("max_output_tokens".into(), json!(limit));
+                }
+                let res = execute_single_probe(
+                    http,
+                    base,
+                    req.raw_url_mode,
+                    req.secret.as_ref(),
+                    ProtocolKind::OpenAiResponses,
+                    &req.model_id,
+                    payload,
+                    false,
+                    cancel,
+                    started,
+                )
+                .await;
+                if res.status == ProbeModelStatus::Passed || *cancel.borrow() || attempt >= 2 {
+                    return res;
+                }
+                let err_lower = res
+                    .error_detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if res.http_status == Some(400) && needs_higher_token_limit(&err_lower) {
+                    token_limit = match token_limit {
+                        Some(n) if n < 512 => Some(512),
+                        Some(_) => None,
+                        None => return res,
+                    };
+                    continue;
+                }
+                return res;
+            }
+            unreachable!()
         }
         ProtocolKind::AnthropicMessages => {
             execute_single_probe(
@@ -1875,6 +1899,7 @@ async fn probe_openai_chat_with_retries(
 ) -> ProbeModelResult {
     let mut use_max_completion_tokens = false;
     let mut include_stream_options = true;
+    let mut token_limit: Option<u32> = Some(max_tokens);
 
     let mut attempt = 0;
     loop {
@@ -1884,10 +1909,12 @@ async fn probe_openai_chat_with_retries(
             "stream": true,
         });
         if let Some(obj) = payload.as_object_mut() {
-            if use_max_completion_tokens {
-                obj.insert("max_completion_tokens".into(), json!(max_tokens));
-            } else {
-                obj.insert("max_tokens".into(), json!(max_tokens));
+            if let Some(limit) = token_limit {
+                if use_max_completion_tokens {
+                    obj.insert("max_completion_tokens".into(), json!(limit));
+                } else {
+                    obj.insert("max_tokens".into(), json!(limit));
+                }
             }
             if include_stream_options {
                 obj.insert("stream_options".into(), json!({ "include_usage": true }));
@@ -1908,7 +1935,7 @@ async fn probe_openai_chat_with_retries(
         )
         .await;
 
-        if res.status == ProbeModelStatus::Passed || *cancel.borrow() || attempt >= 2 {
+        if res.status == ProbeModelStatus::Passed || *cancel.borrow() || attempt >= 3 {
             return res;
         }
 
@@ -1924,11 +1951,26 @@ async fn probe_openai_chat_with_retries(
             && rejects_max_tokens(&err_lower)
         {
             use_max_completion_tokens = true;
+            if let Some(n) = token_limit {
+                token_limit = Some(n.max(256));
+            }
             attempt += 1;
             continue;
         }
 
-        // Retry 2: 400 complaining about `stream_options` -> omit `stream_options`
+        // Retry 2: 400 complaining about output limit / max_tokens too small (reasoning models)
+        if res.http_status == Some(400) && needs_higher_token_limit(&err_lower) {
+            let next_limit = match token_limit {
+                Some(n) if n < 512 => Some(512),
+                Some(_) => None,
+                None => return res,
+            };
+            token_limit = next_limit;
+            attempt += 1;
+            continue;
+        }
+
+        // Retry 3: 400 complaining about `stream_options` -> omit `stream_options`
         if res.http_status == Some(400)
             && include_stream_options
             && err_lower.contains("stream_options")
@@ -1938,26 +1980,55 @@ async fn probe_openai_chat_with_retries(
             continue;
         }
 
-        // Auto-fallback: 400/404 hinting `/v1/responses` or non-chat model -> try OpenAiResponses once
+        // Auto-fallback: 400/404 hinting `/v1/responses` or non-chat model -> try OpenAiResponses
         if matches!(res.http_status, Some(400 | 404)) && hints_responses_endpoint(&err_lower) {
-            let mut resp_res = execute_single_probe(
-                http,
-                base,
-                req.raw_url_mode,
-                req.secret.as_ref(),
-                ProtocolKind::OpenAiResponses,
-                &req.model_id,
-                json!({
+            let mut resp_limit: Option<u32> = Some(max_tokens.max(64));
+            let mut resp_res = loop {
+                let mut resp_payload = json!({
                     "model": req.model_id,
                     "input": prompt,
                     "stream": true,
-                    "max_output_tokens": max_tokens,
-                }),
-                false,
-                cancel,
-                started,
-            )
-            .await;
+                });
+                if let (Some(obj), Some(limit)) = (resp_payload.as_object_mut(), resp_limit) {
+                    obj.insert("max_output_tokens".into(), json!(limit));
+                }
+                let out = execute_single_probe(
+                    http,
+                    base,
+                    req.raw_url_mode,
+                    req.secret.as_ref(),
+                    ProtocolKind::OpenAiResponses,
+                    &req.model_id,
+                    resp_payload,
+                    false,
+                    cancel,
+                    started,
+                )
+                .await;
+                let resp_err = out
+                    .error_detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if out.status != ProbeModelStatus::Passed
+                    && out.http_status == Some(400)
+                    && !*cancel.borrow()
+                    && needs_higher_token_limit(&resp_err)
+                {
+                    match resp_limit {
+                        Some(n) if n < 512 => {
+                            resp_limit = Some(512);
+                            continue;
+                        }
+                        Some(_) => {
+                            resp_limit = None;
+                            continue;
+                        }
+                        None => break out,
+                    }
+                }
+                break out;
+            };
             resp_res.suggested_protocol = Some(ProtocolKind::OpenAiResponses);
             return resp_res;
         }
@@ -1966,7 +2037,7 @@ async fn probe_openai_chat_with_retries(
     }
 }
 
-fn hints_responses_endpoint(err_lower: &str) -> bool {
+pub(crate) fn hints_responses_endpoint(err_lower: &str) -> bool {
     err_lower.contains("/v1/responses")
         || err_lower.contains("responses api")
         || err_lower.contains("responses endpoint")
@@ -2516,6 +2587,34 @@ pub(crate) fn rejects_max_tokens(err_lower: &str) -> bool {
             && (err_lower.contains("unsupported")
                 || err_lower.contains("not supported")
                 || err_lower.contains("invalid")))
+}
+
+/// An OpenAI-style 400 saying the output token cap was too small for the model
+/// (common on reasoning models like o-series / GPT-5 / GPT-6, or Responses API
+/// enforcing `max_output_tokens >= 16`). `err_lower` must be lowercase.
+pub(crate) fn needs_higher_token_limit(err_lower: &str) -> bool {
+    err_lower.contains("output limit was reached")
+        || err_lower.contains("could not finish the message")
+        || err_lower.contains("higher max_tokens")
+        || err_lower.contains("higher max_completion_tokens")
+        || err_lower.contains("higher max_output_tokens")
+        || err_lower.contains("max_tokens or model output limit")
+        || ((err_lower.contains("max_tokens")
+            || err_lower.contains("max_completion_tokens")
+            || err_lower.contains("max_output_tokens")
+            || err_lower.contains("maxoutputtokens"))
+            && (err_lower.contains("below minimum")
+                || err_lower.contains("must be at least")
+                || err_lower.contains("too small")
+                || err_lower.contains("at least")))
+}
+
+/// An OpenAI-compatible 400 saying the upstream only accepts streaming requests.
+pub(crate) fn requires_streaming(err_lower: &str) -> bool {
+    err_lower.contains("stream must be true")
+        || err_lower.contains("stream must be set to true")
+        || err_lower.contains("streaming is required")
+        || err_lower.contains("only supports streaming")
 }
 
 /// An OpenAI-style 400 rejecting a non-default `temperature` (reasoning

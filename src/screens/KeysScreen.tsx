@@ -16,6 +16,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Copy,
   Loader2,
   Minus,
@@ -959,6 +960,28 @@ export function KeysScreen() {
               >
                 → {activeCustomPool.baseUrl}
               </span>
+              {activeCustomPool.scheduledProbeIntervalSecs && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-background/60 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                  <Clock className="h-3 w-3 shrink-0" aria-hidden />
+                  <span>
+                    {activeCustomPool.scheduledProbeIntervalSecs >= 3600 &&
+                    activeCustomPool.scheduledProbeIntervalSecs % 3600 === 0
+                      ? t('pools.schedule.badgeHours', {
+                          count: Math.round(
+                            activeCustomPool.scheduledProbeIntervalSecs / 3600,
+                          ),
+                        })
+                      : t('pools.schedule.badgeMinutes', {
+                          count: Math.max(
+                            1,
+                            Math.round(
+                              activeCustomPool.scheduledProbeIntervalSecs / 60,
+                            ),
+                          ),
+                        })}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">

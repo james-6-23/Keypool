@@ -27,6 +27,17 @@
     "proxyStoppedPort": "Stopped · :{{port}}",
     "proxyErrorPort": "Error · :{{port}}",
     "tagline": "Endpoint Lab & key-pool proxy",
+    "replaySplash": "Replay launch animation",
+    "splash": {
+      "aria": "Launching Keypool",
+      "stagePool": "INITIALIZING KEY POOL ENGINE…",
+      "stageProxy": "MOUNTING LOCAL PROXY ROUTES…",
+      "stageReady": "NEURAL KEYPOOL READY",
+      "chipPool": "KEY POOL",
+      "chipProxy": "PROXY ROUTE",
+      "chipProbe": "PROBE CORE",
+      "skipHint": "CLICK ANYWHERE TO SKIP"
+    },
     "section": {
       "workspace": "Workspace",
       "system": "System"
@@ -1781,6 +1792,18 @@
       "livenessMode": "Liveness & Recovery",
       "livenessModel": "1-Token Probe Model",
       "livenessModelPlaceholder": "e.g. gpt-4o-mini or claude-haiku-4-5",
+      "fetchModels": "Fetch Models",
+      "fetchingModels": "Fetching…",
+      "modelsCount": "{{count}} models",
+      "modelsSearchPlaceholder": "Filter model IDs…",
+      "modelsEmpty": "Upstream returned no models",
+      "modelsNoMatch": "No matching models",
+      "modelsNonChat": "Non-chat",
+      "modelsSelectHint": "Click a model to use for probing (auto-adapts OpenAI Chat / Responses & reasoning limits)",
+      "scheduledProbe": "Scheduled Testing",
+      "scheduledProbeHelp": "Automatically probes Active and Cooling keys in this pool on a schedule (Disabled and Dead keys are skipped).",
+      "scheduledProbeCustomMinutes": "Custom interval (minutes)",
+      "scheduledProbeLastRun": "Last scheduled test: {{time}}",
       "advancedSection": "Advanced auth & path overrides (optional)",
       "openaiAuthScheme": "OpenAI Auth Header",
       "anthropicAuthScheme": "Anthropic Auth Header",
@@ -1791,7 +1814,20 @@
     },
     "validation": {
       "slug": "Must match ^[a-z0-9][a-z0-9-]{0,31}$ (lowercase letters, digits, hyphens)",
-      "livenessModel": "Enter a model ID for 1-token probing"
+      "livenessModel": "Enter a model ID for 1-token probing",
+      "scheduledProbeMinutes": "Scheduled interval must be between 1 and 10080 minutes (1 min – 7 days)"
+    },
+    "schedule": {
+      "off": "Off (manual & cooldown recovery only)",
+      "every5m": "Every 5 minutes",
+      "every15m": "Every 15 minutes",
+      "every30m": "Every 30 minutes",
+      "every1h": "Every 1 hour",
+      "every6h": "Every 6 hours",
+      "every24h": "Every 24 hours",
+      "custom": "Custom interval…",
+      "badgeMinutes": "Scheduled · every {{count}}m",
+      "badgeHours": "Scheduled · every {{count}}h"
     },
     "protocol": {
       "openAiCompatible": {

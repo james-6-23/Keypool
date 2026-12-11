@@ -579,6 +579,8 @@ mod tests {
             liveness_mode: CustomPoolLivenessMode::TrafficOnly,
             liveness_model: None,
             key_prefix_hint: None,
+            scheduled_probe_interval_secs: None,
+            last_scheduled_probe_at: None,
             created_at: now,
             updated_at: now,
         }
