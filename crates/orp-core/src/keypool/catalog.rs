@@ -93,7 +93,9 @@ fn parse_standard_models_json(body: &str) -> Result<Vec<PoolModelOption>> {
         .and_then(Value::as_array)
         .or_else(|| parsed.get("models").and_then(Value::as_array))
         .or_else(|| parsed.as_array())
-        .ok_or_else(|| Error::Config("upstream /models response did not contain a models array".into()))?;
+        .ok_or_else(|| {
+            Error::Config("upstream /models response did not contain a models array".into())
+        })?;
 
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(items.len());
@@ -186,8 +188,12 @@ async fn fetch_gemini_native_models(
             ));
         }
 
-        let val: Value = serde_json::from_str(body.trim())
-            .map_err(|e| (Some(status.as_u16()), format!("invalid JSON from /models: {e}")))?;
+        let val: Value = serde_json::from_str(body.trim()).map_err(|e| {
+            (
+                Some(status.as_u16()),
+                format!("invalid JSON from /models: {e}"),
+            )
+        })?;
         if let Some(models) = val.get("models").and_then(Value::as_array) {
             for item in models {
                 let Some(raw_name) = item
@@ -244,9 +250,12 @@ async fn fetch_standard_models(
     pool: &CustomPool,
     secret: Option<&str>,
 ) -> std::result::Result<Vec<PoolModelOption>, (Option<u16>, String)> {
-    let endpoint = pool
-        .resolve_endpoint(ApiFormat::Models)
-        .ok_or_else(|| (None, "models endpoint is unavailable for this pool".to_string()))?;
+    let endpoint = pool.resolve_endpoint(ApiFormat::Models).ok_or_else(|| {
+        (
+            None,
+            "models endpoint is unavailable for this pool".to_string(),
+        )
+    })?;
     let mut rb = http
         .get(&endpoint.upstream_url)
         .header("accept", "application/json")
@@ -321,8 +330,8 @@ pub async fn list_custom_pool_models(
         match attempt {
             Ok(models) => return Ok(models),
             Err((status, msg)) => {
-                let try_next = idx + 1 < candidates.len()
-                    && matches!(status, Some(401 | 403 | 429));
+                let try_next =
+                    idx + 1 < candidates.len() && matches!(status, Some(401 | 403 | 429));
                 last_err = Some(msg);
                 if !try_next {
                     break;
@@ -331,7 +340,7 @@ pub async fn list_custom_pool_models(
         }
     }
 
-    Err(Error::Config(
-        last_err.unwrap_or_else(|| "failed to fetch models from upstream".into()),
-    ))
+    Err(Error::Config(last_err.unwrap_or_else(|| {
+        "failed to fetch models from upstream".into()
+    })))
 }

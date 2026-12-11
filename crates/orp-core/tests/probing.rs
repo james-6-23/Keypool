@@ -1217,7 +1217,10 @@ async fn openai_one_token_probe_adapts_reasoning_output_limits_and_responses_api
         .clone();
 
     let (p2, _) = prober(&mock_responses.base, store2.clone(), Config::default());
-    let updated2 = p2.probe(Some(std::slice::from_ref(&key_id2))).await.unwrap();
+    let updated2 = p2
+        .probe(Some(std::slice::from_ref(&key_id2)))
+        .await
+        .unwrap();
     assert_eq!(updated2[0].status, KeyStatus::Active);
     let reqs2 = mock_responses.requests();
     assert_eq!(reqs2.len(), 3);
@@ -1264,11 +1267,15 @@ async fn openai_one_token_probe_adapts_reasoning_output_limits_and_responses_api
         .added[0]
         .clone();
     let (p3, _) = prober(&mock_quota.base, store3.clone(), Config::default());
-    p3.probe(Some(std::slice::from_ref(&key_id3))).await.unwrap();
+    p3.probe(Some(std::slice::from_ref(&key_id3)))
+        .await
+        .unwrap();
     let after1 = store3.key_by_id(&key_id3).unwrap();
     assert_eq!(after1.status, KeyStatus::Cooling);
     assert_eq!(after1.consecutive_failures, 1);
-    p3.probe(Some(std::slice::from_ref(&key_id3))).await.unwrap();
+    p3.probe(Some(std::slice::from_ref(&key_id3)))
+        .await
+        .unwrap();
     let after2 = store3.key_by_id(&key_id3).unwrap();
     assert_eq!(after2.status, KeyStatus::Cooling);
     assert_eq!(

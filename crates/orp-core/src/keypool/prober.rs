@@ -1447,10 +1447,9 @@ impl Prober {
                     let provider_for_ev = provider.clone();
                     let completed_counter = completed_counter.clone();
                     async move {
-                        let permit = permits
-                            .acquire_owned()
-                            .await
-                            .map_err(|_| Error::Config("probe concurrency limiter closed".into()))?;
+                        let permit = permits.acquire_owned().await.map_err(|_| {
+                            Error::Config("probe concurrency limiter closed".into())
+                        })?;
                         let _ = prober
                             .probe_scheduled_liveness(&id, &secret, &prov, base)
                             .await;
